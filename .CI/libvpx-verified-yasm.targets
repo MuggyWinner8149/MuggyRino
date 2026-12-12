@@ -1,0 +1,13 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Target Name="MuggyRinoUseVerifiedLibvpxYasm" BeforeTargets="CustomBuild"
+          Condition="('$(MSBuildProjectName)' == 'vpx' Or '$(MSBuildProjectName)' == 'vpxrc') And '$(Platform)' == 'x64'">
+    <Error Condition="!Exists('$(MUGGYRINO_YASM_EXE)')"
+           Text="The verified libvpx Yasm executable was not found." />
+    <ItemGroup>
+      <CustomBuild Condition="$([System.String]::Copy('%(CustomBuild.Command)').StartsWith('yasm '))">
+        <Command>&quot;$(MUGGYRINO_YASM_EXE)&quot;$([System.String]::Copy('%(CustomBuild.Command)').Substring(4))</Command>
+      </CustomBuild>
+    </ItemGroup>
+    <Message Importance="high" Text="libvpx: using verified Yasm $(MUGGYRINO_YASM_EXE)" />
+  </Target>
+</Project>

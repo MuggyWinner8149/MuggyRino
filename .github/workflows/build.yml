@@ -407,6 +407,11 @@ jobs:
                   throw 'The Visual Studio build environment did not find the verified Yasm executable.'
               }
               $resolved | Select-Object -First 2
+
+              # The generated libvpx project runs assembly under MSBuild's own
+              # tool environment. Give its assembly commands the absolute path.
+              $env:MUGGYRINO_YASM_EXE = [IO.Path]::GetFullPath($assembler)
+              $env:ForceImportAfterCppTargets = (Resolve-Path -LiteralPath '.CI/libvpx-verified-yasm.targets').Path
           }
 
           $conanArch = if ($architecture -eq 'arm64') { 'armv8' } else { 'x86_64' }
