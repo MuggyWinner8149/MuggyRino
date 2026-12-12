@@ -422,6 +422,36 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not register the libwebm build recipe.' }
           New-Item -ItemType Directory -Path build | Out-Null
           Set-Location build
+          $sourceOptions = @()
+          if ($architecture -eq 'arm64') {
+              # Seed Conan's source cache with the archive pinned by libjpeg/9f.
+              # Some Windows ARM64 runners fail TLS negotiation with ijg.org.
+              $jpegSha256 = '04705c110cb2469caa79fb71fba3d7bf834914706e9641a4589485c1f832565b'
+              $sourceCache = Join-Path $env:RUNNER_TEMP 'muggyrino-conan-sources'
+              $sourceDir = Join-Path $sourceCache 's'
+              New-Item -ItemType Directory -Path $sourceDir -Force | Out-Null
+              $archive = Join-Path $sourceCache 'jpegsrc.v9f.tar.gz'
+              $sourceUrls = @(
+                  'https://www.ijg.org/files/jpegsrc.v9f.tar.gz',
+                  'https://distfiles.macports.org/jpeg/jpegsrc.v9f.tar.gz',
+                  'https://sources.buildroot.net/libjpeg/jpegsrc.v9f.tar.gz'
+              )
+              foreach ($sourceUrl in $sourceUrls) {
+                  try {
+                      Invoke-WebRequest -Uri $sourceUrl -OutFile $archive -TimeoutSec 20 -MaximumRedirection 3
+                      if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $jpegSha256) {
+                          throw 'JPEG 9f source archive did not match the Conan recipe checksum.'
+                      }
+                      Move-Item -LiteralPath $archive -Destination (Join-Path $sourceDir $jpegSha256) -Force
+                      $sourceOptions = @('-cc', "core.sources:download_cache=$sourceCache")
+                      break
+                  } catch {
+                      Write-Warning "Could not prefetch JPEG 9f from $sourceUrl ($($_.Exception.Message))."
+                  } finally {
+                      Remove-Item -LiteralPath $archive -ErrorAction SilentlyContinue
+                  }
+              }
+          }
           $dependencyBuildStartedAt = [DateTime]::UtcNow
           try {
               conan install .. `
@@ -431,7 +461,7 @@ jobs:
                   -b missing `
                   -c tools.build:jobs=4 `
                   --output-folder=. `
-                  -o with_openssl3=True
+                  -o with_openssl3=True @sourceOptions
               if ($LASTEXITCODE -ne 0) { throw 'Conan could not install the Windows build dependencies.' }
           } catch {
               $conanHome = if ($env:CONAN_HOME) { $env:CONAN_HOME } else { Join-Path $env:USERPROFILE '.conan2' }
