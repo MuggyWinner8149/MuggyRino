@@ -514,7 +514,7 @@ jobs:
               -G Ninja `
               -DCMAKE_BUILD_TYPE=RelWithDebInfo `
               -DCMAKE_TOOLCHAIN_FILE="conan_toolchain.cmake" `
-              -DUSE_PRECOMPILED_HEADERS=OFF `
+              -DUSE_PRECOMPILED_HEADERS=${{ matrix.arch == 'arm64' && 'OFF' || 'ON' }} `
               -DBUILD_WITH_CRASHPAD=Off `
               -DCHATTERINO_LTO="$Env:C2_ENABLE_LTO" `
               -DSKIP_JSON_GENERATION=${{ matrix.arch == 'arm64' && 'On' || 'Off' }} `
