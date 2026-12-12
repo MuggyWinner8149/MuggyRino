@@ -9,6 +9,17 @@ on:
         type: string
         required: false
         default: ""
+      platform:
+        description: "Platforms to build in a manual test run"
+        type: choice
+        default: all
+        options:
+          - all
+          - macos
+          - windows-x64
+          - windows-arm64
+          - linux-x64
+          - linux-arm64
   push:
     tags: ['v*']
 
@@ -36,7 +47,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.verify.outputs.commit }}
+      native-matrix: ${{ steps.matrix.outputs.native }}
     steps:
+      - name: Select the platform build matrix
+        id: matrix
+        shell: bash
+        env:
+          BUILD_PLATFORM: ${{ inputs.platform || 'all' }}
+        run: |
+          native=$(jq -cn --arg target "$BUILD_PLATFORM" '
+            [
+              {platform:"windows-x64", os:"windows-2022", arch:"x64", "qt-arch":"win64_msvc2022_64"},
+              {platform:"windows-arm64", os:"windows-11-arm", arch:"arm64", "qt-arch":"win64_msvc2022_arm64"},
+              {platform:"macos", os:"macos-15", arch:"universal", "qt-arch":"clang_64"}
+            ] | map(select($target == "all" or .platform == $target) + {"qt-version":"6.9.3", "force-lto":true})
+            | {include: .}')
+          echo "native=$native" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v6
         if: github.event_name == 'push'
         with:
@@ -61,6 +87,7 @@ jobs:
     # in the https://github.com/Chatterino/docker repository first.
     name: "Build Ubuntu in Docker"
     needs: release-preflight
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux-x64'
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
     strategy:
@@ -164,6 +191,7 @@ jobs:
   build-linux-arm64:
     name: Build Linux ARM64 AppImage
     needs: release-preflight
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'linux-arm64'
     runs-on: ubuntu-24.04-arm
     env:
       QT_QPA_PLATFORM: minimal
@@ -226,29 +254,10 @@ jobs:
   build:
     name: "Build ${{ matrix.os }}, Qt ${{ matrix.qt-version }} (LTO:${{ matrix.force-lto }})"
     needs: release-preflight
+    if: github.event_name == 'push' || !startsWith(inputs.platform, 'linux-')
     runs-on: ${{ matrix.os }}
     strategy:
-      matrix:
-        include:
-          # Windows
-          - os: windows-2022
-            arch: x64
-            qt-arch: win64_msvc2022_64
-            qt-version: 6.9.3
-            force-lto: true
-          # Windows on ARM
-          - os: windows-11-arm
-            arch: arm64
-            qt-arch: win64_msvc2022_arm64
-            qt-version: 6.9.3
-            force-lto: true
-          # macOS (ARM)
-          - os: macos-15
-            arch: universal
-            qt-arch: clang_64
-            qt-version: 6.9.3
-            force-lto: true
-
+      matrix: ${{ fromJSON(needs.release-preflight.outputs.native-matrix) }}
       fail-fast: false
     env:
       C2_ENABLE_LTO: ${{ matrix.force-lto }}
@@ -338,14 +347,35 @@ jobs:
         run: |
           $assemblerDir = Join-Path $env:RUNNER_TEMP 'muggyrino-yasm'
           New-Item -ItemType Directory -Path $assemblerDir -Force | Out-Null
-          $yasm = Join-Path $assemblerDir 'yasm.exe'
-          Invoke-WebRequest 'https://github.com/yasm/yasm/releases/download/v1.3.0/yasm-1.3.0-win64.exe' -OutFile $yasm
-          if ((Get-FileHash $yasm -Algorithm SHA256).Hash -ne 'D160B1D97266F3F28A71B4420A0AD2CD088A7977C2DD3B25AF155652D8D8D91F') {
-            throw 'The Yasm download did not match its pinned SHA-256.'
+
+          # The original Yasm Windows binaries need the legacy MSVCR100.dll.
+          # Use the MinGW64 build and stage only its two companion DLLs.
+          $packages = @(
+              @{ Name = 'yasm-1.3.0-7'; Sha256 = '217ca2e18d7221b9e5644f7bdabee531f42f2c6a9821d046f17fca4c66c5c9f2'; File = 'yasm.exe' }
+              @{ Name = 'gettext-runtime-1.0-1'; Sha256 = 'be68d7f260633284b910c588c6d82ee304a81c8817a686d2cd9df83f872c27af'; File = 'libintl-8.dll' }
+              @{ Name = 'libiconv-1.19.1-1'; Sha256 = '50e915aa36fdbe6c84acc8954e939275609ba051cdb4eeeff3884453c28efde0'; File = 'libiconv-2.dll' }
+          )
+          foreach ($package in $packages) {
+              $name = "mingw-w64-x86_64-$($package.Name)-any.pkg.tar.zst"
+              $archive = Join-Path $assemblerDir $name
+              $archiveTar = [IO.Path]::ChangeExtension($archive, $null)
+              Invoke-WebRequest "https://mirror.msys2.org/mingw/mingw64/$name" -OutFile $archive -TimeoutSec 90
+              if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $package.Sha256) {
+                  throw "The $name download did not match its pinned SHA-256."
+              }
+              & zstd.exe -q -d -f $archive -o $archiveTar
+              if ($LASTEXITCODE -ne 0) { throw "Could not decompress $name." }
+              & tar.exe -xf $archiveTar -C $assemblerDir "mingw64/bin/$($package.File)"
+              if ($LASTEXITCODE -ne 0) { throw "Could not extract $($package.File) from $name." }
           }
-          & $yasm --version
-          if ($LASTEXITCODE -ne 0) { throw 'Yasm failed its version check.' }
-          Add-Content -Path $env:GITHUB_PATH -Value $assemblerDir -Encoding utf8
+
+          $assemblerBin = Join-Path $assemblerDir 'mingw64/bin'
+          $version = & (Join-Path $assemblerBin 'yasm.exe') --version
+          if ($LASTEXITCODE -ne 0 -or ($version -join "`n") -notmatch '^yasm 1\.3\.0\b') {
+              throw "Yasm failed its version check (exit $LASTEXITCODE)."
+          }
+          $version | Select-Object -First 1
+          Add-Content -Path $env:GITHUB_PATH -Value $assemblerBin -Encoding utf8
 
       - name: Install dependencies (Windows)
         if: startsWith(matrix.os, 'windows')
@@ -422,6 +452,15 @@ jobs:
           if-no-files-found: error
 
       # MACOS
+      - name: Select Xcode 26.3 (MacOS)
+        if: startsWith(matrix.os, 'macos')
+        shell: bash
+        run: |
+          # Xcode 26 ships the C++20 stop-token API without experimental flags.
+          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          xcodebuild -version
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+
       - name: Install dependencies (MacOS)
         if: startsWith(matrix.os, 'macos')
         run: |
@@ -516,6 +555,7 @@ jobs:
   smoke-macos:
     name: Smoke-test universal package on ${{ matrix.os }}
     needs: build
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

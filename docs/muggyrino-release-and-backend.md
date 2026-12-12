@@ -2,7 +2,7 @@
 
 ## Release packages
 
-[MuggyRino native packages](../.github/workflows/build.yml) builds macOS, Windows, and Linux packages. A manual run uploads packages to the workflow run for testing. In a public GitHub repository named `MuggyRino`, pushing a stable tag such as `v1.2.3` starts a public release build. The tag must match the version in `CMakeLists.txt`. The tagged builds use that repository as their update feed.
+[MuggyRino native packages](../.github/workflows/build.yml) builds macOS, Windows, and Linux packages. A manual run builds all targets or one selected platform and uploads the packages to the workflow run for testing. In a public GitHub repository named `MuggyRino`, pushing a stable tag such as `v1.2.3` starts a public release build. The tag must match the version in `CMakeLists.txt`. The tagged builds use that repository as their update feed.
 
 | OS target | Release files |
 | --- | --- |
