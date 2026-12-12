@@ -185,7 +185,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y g++-14 nasm meson ninja-build pkg-config libboost-dev \
-            libssl-dev libwebp-dev libwebkit2gtk-4.1-dev libjson-glib-dev libsecret-1-dev \
+            libssl-dev libwebp-dev libwebkit2gtk-4.1-dev libjson-glib-dev libsecret-1-dev libnotify-dev \
             libgl-dev libegl-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
             libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
           pkg-config --atleast-version=2.42 webkit2gtk-4.1
