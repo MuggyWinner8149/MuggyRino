@@ -37,7 +37,7 @@ class MuggyRinoLibwebm(ConanFile):
             sha256="7fd5e085bda9f8031cf2ad2a1e52d9b7b29cba9c0b96ad2ce794ce89e4249eb8",
             strip_root=True,
         )
-        patch(self, patch_file="msvc-parser-access.patch", strip=1)
+        patch(self, patch_file="msvc-parser-access.patch")
 
     def generate(self):
         toolchain = CMakeToolchain(self)
