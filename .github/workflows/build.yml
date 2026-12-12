@@ -359,7 +359,12 @@ jobs:
               $name = "mingw-w64-x86_64-$($package.Name)-any.pkg.tar.zst"
               $archive = Join-Path $assemblerDir $name
               $archiveTar = [IO.Path]::ChangeExtension($archive, $null)
-              Invoke-WebRequest "https://mirror.msys2.org/mingw/mingw64/$name" -OutFile $archive -TimeoutSec 90
+              try {
+                  Invoke-WebRequest "https://repo.msys2.org/mingw/mingw64/$name" -OutFile $archive -TimeoutSec 60
+              } catch {
+                  Write-Warning "The primary MSYS2 server is unavailable for $name. Trying the University of Maryland mirror."
+                  Invoke-WebRequest "https://mirror.umd.edu/msys2/mingw/mingw64/$name" -OutFile $archive -TimeoutSec 60
+              }
               if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $package.Sha256) {
                   throw "The $name download did not match its pinned SHA-256."
               }
