@@ -332,6 +332,21 @@ jobs:
           conan profile detect -f
         shell: bash
 
+      - name: Install the assembler used by libvpx (Windows x64)
+        if: startsWith(matrix.os, 'windows') && matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $assemblerDir = Join-Path $env:RUNNER_TEMP 'muggyrino-yasm'
+          New-Item -ItemType Directory -Path $assemblerDir -Force | Out-Null
+          $yasm = Join-Path $assemblerDir 'yasm.exe'
+          Invoke-WebRequest 'https://github.com/yasm/yasm/releases/download/v1.3.0/yasm-1.3.0-win64.exe' -OutFile $yasm
+          if ((Get-FileHash $yasm -Algorithm SHA256).Hash -ne 'D160B1D97266F3F28A71B4420A0AD2CD088A7977C2DD3B25AF155652D8D8D91F') {
+            throw 'The Yasm download did not match its pinned SHA-256.'
+          }
+          & $yasm --version
+          if ($LASTEXITCODE -ne 0) { throw 'Yasm failed its version check.' }
+          Add-Content -Path $env:GITHUB_PATH -Value $assemblerDir -Encoding utf8
+
       - name: Install dependencies (Windows)
         if: startsWith(matrix.os, 'windows')
         run: |
