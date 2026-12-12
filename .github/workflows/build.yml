@@ -382,23 +382,48 @@ jobs:
           }
           $version | Select-Object -First 1
           Add-Content -Path $env:GITHUB_PATH -Value $assemblerBin -Encoding utf8
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "MUGGYRINO_YASM_BIN=$assemblerBin" -Encoding utf8
 
       - name: Install dependencies (Windows)
         if: startsWith(matrix.os, 'windows')
+        shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $architecture = '${{ matrix.arch }}'
+          if ($architecture -eq 'x64') {
+              $assemblerBin = $env:MUGGYRINO_YASM_BIN
+              $assembler = Join-Path $assemblerBin 'yasm.exe'
+              if (!(Test-Path -LiteralPath $assembler -PathType Leaf)) {
+                  throw 'The verified Yasm executable is missing.'
+              }
+
+              # Conan reruns vcvarsall.bat, which restores this saved PATH.
+              $env:Path = "$assemblerBin;$env:Path"
+              $env:__VSCMD_PREINIT_PATH = "$assemblerBin;$env:__VSCMD_PREINIT_PATH"
+              $vcvars = Join-Path $env:VCINSTALLDIR 'Auxiliary\Build\vcvarsall.bat'
+              $resolved = @(cmd.exe /d /c "call `"$vcvars`" amd64 >nul && where.exe yasm && yasm --version")
+              if ($LASTEXITCODE -ne 0 -or $resolved.Count -lt 2 -or [IO.Path]::GetFullPath($resolved[0]) -ne [IO.Path]::GetFullPath($assembler)) {
+                  throw 'The Visual Studio build environment did not find the verified Yasm executable.'
+              }
+              $resolved | Select-Object -First 2
+          }
+
+          $conanArch = if ($architecture -eq 'arm64') { 'armv8' } else { 'x86_64' }
           conan export .CI/conan/libwebm
-          mkdir build
-          cd build
-          conan install .. \
-              -s build_type=RelWithDebInfo \
-              -s arch=${{ matrix.arch == 'arm64' && 'armv8' || 'x86_64' }} \
-              -c tools.cmake.cmaketoolchain:generator="Ninja" \
-              -b missing \
-              -c tools.build:jobs=4 \
-              --output-folder=. \
+          if ($LASTEXITCODE -ne 0) { throw 'Could not register the libwebm build recipe.' }
+          New-Item -ItemType Directory -Path build | Out-Null
+          Set-Location build
+          conan install .. `
+              -s build_type=RelWithDebInfo `
+              -s "arch=$conanArch" `
+              -c tools.cmake.cmaketoolchain:generator=Ninja `
+              -b missing `
+              -c tools.build:jobs=4 `
+              --output-folder=. `
               -o with_openssl3=True
+          if ($LASTEXITCODE -ne 0) { throw 'Conan could not install the Windows build dependencies.' }
           conan cache clean --source --build --download "*"
-        shell: bash
 
       - name: Build (Windows)
         if: startsWith(matrix.os, 'windows')
