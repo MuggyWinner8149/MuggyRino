@@ -7,7 +7,10 @@ set -x
 
 _QT_DIR=""
 
-if [ -f ./bin/Moltorino7 ] && [ -x ./bin/Moltorino7 ]; then
+if [ -x ./bin/MuggyRino ]; then
+    app_binary="./bin/MuggyRino"
+    app_executable="MuggyRino"
+elif [ -x ./bin/Moltorino7 ]; then
     app_binary="./bin/Moltorino7"
     app_executable="Moltorino7"
 elif [ -f ./bin/chatterino ] && [ -x ./bin/chatterino ]; then
@@ -26,7 +29,11 @@ elif [ "${Qt5_DIR:-}" != "" ]; then
     _QT_DIR="$(dirname "$(dirname "$(dirname "$Qt5_DIR")")")"
 elif [ "${Qt6_DIR:-}" != "" ]; then
     echo "Using Qt DIR from Qt6_DIR: $Qt6_DIR"
-    _QT_DIR="$(dirname "$(dirname "$(dirname "$Qt6_DIR")")")"
+    if [ -x "$Qt6_DIR/bin/qmake" ]; then
+        _QT_DIR="$Qt6_DIR"
+    else
+        _QT_DIR="$(dirname "$(dirname "$(dirname "$Qt6_DIR")")")"
+    fi
 fi
 
 if [ -n "$_QT_DIR" ]; then
@@ -42,10 +49,6 @@ if [ -n "${OPENSSL_1_1_1_DIR:-}" ]; then
 else
     echo "No OpenSSL environment variable set, assuming system-installed OpenSSL"
 fi
-
-script_path=$(readlink -f "$0")
-script_dir=$(dirname "$script_path")
-chatterino_dir=$(dirname "$script_dir")
 
 echo "Running LDD on app binary:"
 ldd "$app_binary"
@@ -65,35 +68,61 @@ if [ -z "$desktop_file_name" ]; then
 fi
 desktop_file_base=$(basename "$desktop_file_name")
 
-cp "$chatterino_dir"/resources/icon.png ./appdir/"$app_executable".png
+icon_name=$(sed -n 's/^Icon=//p' "$desktop_file_name")
+case "$icon_name" in
+    "" | *[!A-Za-z0-9._-]*)
+        echo "ERROR: Invalid desktop icon name." >&2
+        exit 1
+        ;;
+esac
+cp "appdir/usr/share/icons/hicolor/256x256/apps/$icon_name.png" "appdir/$icon_name.png"
 
-linuxdeployqt_path="${LINUXDEPLOYQT_PATH:-linuxdeployqt-x86_64.AppImage}"
-linuxdeployqt_url="https://github.com/probonopd/linuxdeployqt/releases/download/continuous/linuxdeployqt-continuous-x86_64.AppImage"
+# Pin the tools by release and content. Overrides let offline package builds use
+# a pre-provisioned local executable.
+download_tool() {
+    tool_path=$1
+    tool_url=$2
+    tool_hash=$3
+    if [ ! -f "$tool_path" ]; then
+        curl --proto '=https' --proto-redir '=https' --location --fail --silent --show-error \
+            --retry 2 --connect-timeout 20 --max-time 180 "$tool_url" -o "$tool_path.download"
+        mv "$tool_path.download" "$tool_path"
+    fi
+    printf '%s  %s\n' "$tool_hash" "$tool_path" | sha256sum -c -
+    chmod a+x "$tool_path"
+}
 
-if [ ! -f "$linuxdeployqt_path" ]; then
-    echo "Downloading LinuxDeployQT from $linuxdeployqt_url to $linuxdeployqt_path"
-    curl --location --fail --silent "$linuxdeployqt_url" -o "$linuxdeployqt_path"
-    chmod a+x "$linuxdeployqt_path"
-fi
-
-case "$linuxdeployqt_path" in
-    /* | ./* | ../*) ;;
-    *) linuxdeployqt_path="./$linuxdeployqt_path" ;;
+package_arch=$(uname -m)
+case "$package_arch" in
+    x86_64)
+        linuxdeployqt_hash=65192b29bee5f8da8820672aeee91f217896b08ca6236c84d996813129fb3510
+        appimagetool_hash=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+        ;;
+    aarch64)
+        linuxdeployqt_hash=c6c078d9ceb90e78bdcf099fd31805715ac6a5ad362fb824d0edeff7f4c869f7
+        appimagetool_hash=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+        ;;
+    *)
+        echo "Unsupported AppImage architecture: $package_arch" >&2
+        exit 1
+        ;;
 esac
 
-appimagetool_path="${APPIMAGETOOL_PATH:-appimagetool-x86_64.AppImage}"
-appimagetool_url="https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage"
-
-if [ ! -f "$appimagetool_path" ]; then
-    echo "Downloading AppImageTool from $appimagetool_url to $appimagetool_path"
-    curl --location --fail --silent "$appimagetool_url" -o "$appimagetool_path"
-    chmod a+x "$appimagetool_path"
+linuxdeployqt_path=${LINUXDEPLOYQT_PATH:-./linuxdeployqt-$package_arch.AppImage}
+if [ -z "${LINUXDEPLOYQT_PATH:-}" ]; then
+    download_tool "$linuxdeployqt_path" \
+        "https://github.com/probonopd/linuxdeployqt/releases/download/11/linuxdeployqt-continuous-$package_arch.AppImage" \
+        "$linuxdeployqt_hash"
 fi
+linuxdeployqt_path="$(readlink -f "$linuxdeployqt_path")"
 
-case "$appimagetool_path" in
-    /* | ./* | ../*) ;;
-    *) appimagetool_path="./$appimagetool_path" ;;
-esac
+appimagetool_path=${APPIMAGETOOL_PATH:-./appimagetool-$package_arch.AppImage}
+if [ -z "${APPIMAGETOOL_PATH:-}" ]; then
+    download_tool "$appimagetool_path" \
+        "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$package_arch.AppImage" \
+        "$appimagetool_hash"
+fi
+appimagetool_path="$(readlink -f "$appimagetool_path")"
 
 # For some reason, the copyright file for libc was not found. We need to manually copy it from the host system
 mkdir -p appdir/usr/share/doc/libc6/
@@ -137,23 +166,14 @@ cd "$here/usr"
 exec "$here/usr/bin/'"$app_executable"'" "$@"' > appdir/AppRun
 chmod a+x appdir/AppRun
 
-find . -maxdepth 1 -type f -name '*.AppImage' \
-    ! -name "$linuxdeployqt_path" \
-    ! -name "$appimagetool_path" \
-    -delete
-export ARCH=x86_64
+if [ "$app_executable" = MuggyRino ]; then
+    output_path="MuggyRino-linux-$package_arch.AppImage"
+else
+    output_path="${app_executable}-$package_arch.AppImage"
+fi
+export ARCH="$package_arch"
 "$appimagetool_path" \
     --appimage-extract-and-run \
-    appdir
-
-created_appimage=$(find . -maxdepth 1 -type f -name '*.AppImage' \
-    ! -name "$linuxdeployqt_path" \
-    ! -name "$appimagetool_path" \
-    ! -name "${app_executable}-x86_64.AppImage" \
-    | head -n 1)
-if [ -n "$created_appimage" ]; then
-    mv "$created_appimage" "./${app_executable}-x86_64.AppImage"
-fi
-
-# TODO: Create appimage in a unique directory instead maybe idk?
+    appdir "$output_path"
+test -s "$output_path"
 rm -rf appdir

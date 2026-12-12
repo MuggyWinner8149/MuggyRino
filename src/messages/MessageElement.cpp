@@ -1789,8 +1789,10 @@ void TextElement::addWordsToContainer(const QStringList &words,
             this->getFlags().has(MessageElementFlag::Username)
                 ? FontStyle::ChatUsername
                 : this->style_;
-        auto metrics = app->getFonts()->getFontMetrics(effectiveStyle,
-                                                       container.getScale());
+        const auto textScale = effectiveStyle == FontStyle::TimestampMedium
+                                   ? container.getTimestampScale()
+                                   : container.getTextScale();
+        auto metrics = app->getFonts()->getFontMetrics(effectiveStyle, textScale);
 #ifdef Q_OS_WIN
         const bool measureUsernameWithLayout = false;
 #else
@@ -1800,7 +1802,7 @@ void TextElement::addWordsToContainer(const QStringList &words,
         const auto usernameFont = measureUsernameWithLayout
                                       ? app->getFonts()->getFont(
                                             effectiveStyle,
-                                            container.getScale())
+                                            textScale)
                                       : QFont{};
         const QFont *layoutFont =
             measureUsernameWithLayout ? &usernameFont : nullptr;
@@ -1838,8 +1840,8 @@ void TextElement::addWordsToContainer(const QStringList &words,
                 app->getThemes()->normalizeColor(color);
 
                 auto *e = new TextLayoutElement(
-                    *this, text, size, color,
-                    effectiveStyle, this->color_.type(), container.getScale(),
+                    *this, text, size, color, effectiveStyle,
+                    this->color_.type(), textScale,
                     container.getImageScale() / container.getScale());
                 e->setTrailingSpace(hasTrailingSpace);
                 e->setText(text);
@@ -1927,7 +1929,7 @@ void TextElement::addWordsToContainer(const QStringList &words,
             // corner cases when processing whole words (see #5944).
 #ifdef CHATTERINO_WITH_PRIVATE_QT_API
             auto font =
-                app->getFonts()->getFont(effectiveStyle, container.getScale());
+                app->getFonts()->getFont(effectiveStyle, textScale);
 
             // This code is similar to the one from QTextEngine::elidedText in
             // the mode Qt::ElideRight (because that's essentially what we're
@@ -2292,8 +2294,8 @@ void SingleLineTextElement::addToContainer(MessageLayoutContainer &container,
 
     if (this->matchesFlags(ctx.flags))
     {
-        auto metrics =
-            app->getFonts()->getFontMetrics(this->style_, container.getScale());
+        const auto textScale = container.getTextScale();
+        auto metrics = app->getFonts()->getFontMetrics(this->style_, textScale);
 
         auto getTextLayoutElement = [&](QString text, qreal width,
                                         bool hasTrailingSpace) {
@@ -2302,7 +2304,7 @@ void SingleLineTextElement::addToContainer(MessageLayoutContainer &container,
 
             auto *e = new TextLayoutElement(
                 *this, text, QSizeF(width, metrics.height()), color,
-                this->style_, this->color_.type(), container.getScale());
+                this->style_, this->color_.type(), textScale);
             e->setTrailingSpace(hasTrailingSpace);
             e->setText(text);
 

@@ -5,11 +5,13 @@
 #include "providers/twitch/TwitchChannel.hpp"
 
 #include "controllers/accounts/AccountController.hpp"
+#include "controllers/commands/builtin/twitch/ModVipActions.hpp"
 #include "controllers/highlights/HighlightController.hpp"
 #include "messages/Message.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/Logging.hpp"
 #include "mocks/TwitchIrcServer.hpp"
+#include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/ChannelPointReward.hpp"
 #include "providers/twitch/PubSubManager.hpp"
 #include "Test.hpp"
@@ -150,6 +152,74 @@ public:
     HighlightController highlights;
     PubSub pubSub;
 };
+
+TEST(TwitchChannel, UsercardRoleActionsRejectAnUnselectedActingAccount)
+{
+    MockApplication app;
+    auto channel = std::make_shared<TwitchChannel>(QStringLiteral("fixture_owner"));
+    TwitchChannelTestAccess::setRoomId(*channel, QStringLiteral("1234"));
+
+    using commands::ModVipAction;
+    const auto actions = {ModVipAction::AddModerator, ModVipAction::AddVIP,
+                          ModVipAction::AddLeadModerator, ModVipAction::AddEditor};
+    for (const auto action : actions)
+    {
+        bool succeeded = false;
+        QString failure;
+        commands::runUsercardRoleAction(
+            channel, action, QStringLiteral("fixture_guest"), QStringLiteral("5678"),
+            QStringLiteral("1234"), QStringLiteral("1234"),
+            [&] { succeeded = true; },
+            [&](const QString &error) { failure = error; });
+        EXPECT_FALSE(succeeded);
+        EXPECT_TRUE(failure.contains(QStringLiteral("selected Twitch account")));
+    }
+}
+
+TEST(TwitchChannel, RoleStatusRejectsUnselectedAccount)
+{
+    MockApplication app;
+    auto channel = std::make_shared<TwitchChannel>(QStringLiteral("fixture_owner"));
+    TwitchChannelTestAccess::setRoomId(*channel, QStringLiteral("1234"));
+
+    std::optional<commands::UsercardRoleStatus> status;
+    commands::loadUsercardRoleStatus(
+        channel, QStringLiteral("5678"), QStringLiteral("1234"),
+        QStringLiteral("1234"), [&](auto result) { status = result; });
+    ASSERT_TRUE(status.has_value());
+    EXPECT_FALSE(status->moderator.has_value());
+    EXPECT_FALSE(status->vip.has_value());
+    EXPECT_FALSE(status->leadModerator.has_value());
+}
+
+TEST(TwitchChannel, RoleStatusRequiresAnExactFilteredResponse)
+{
+    static const auto target = QStringLiteral("5678");
+    const QJsonObject matchingUser{{"user_id", target}};
+    const QJsonObject differentUser{{"user_id", "5679"}};
+    using detail::parseHelixChannelRoleAssignment;
+
+    EXPECT_EQ(parseHelixChannelRoleAssignment(
+                  QJsonObject{{"data", QJsonArray{matchingUser}}}, target),
+              true);
+    EXPECT_EQ(parseHelixChannelRoleAssignment(
+                  QJsonObject{{"data", QJsonArray{}}}, target),
+              false);
+    EXPECT_EQ(parseHelixChannelRoleAssignment(QJsonObject{}, target),
+              std::nullopt);
+    EXPECT_EQ(parseHelixChannelRoleAssignment(
+                  QJsonObject{{"data", QJsonArray{differentUser}}}, target),
+              std::nullopt);
+    EXPECT_EQ(parseHelixChannelRoleAssignment(
+                  QJsonObject{{"data", QJsonArray{matchingUser, differentUser}}},
+                  target),
+              std::nullopt);
+    EXPECT_EQ(parseHelixChannelRoleAssignment(
+                  QJsonObject{{"data", QJsonArray{}},
+                              {"pagination", QJsonObject{{"cursor", "next"}}}},
+                  target),
+              std::nullopt);
+}
 
 QJsonObject makeChannelPointRedemption(QString redemptionId,
                                        QString cursor = "cursor-1")

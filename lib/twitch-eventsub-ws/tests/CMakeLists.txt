@@ -25,4 +25,4 @@ if(MSVC)
 endif()
 
 include(GoogleTest)
-gtest_discover_tests(${PROJECT_NAME})
+gtest_discover_tests(${PROJECT_NAME} WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")

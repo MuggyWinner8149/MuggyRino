@@ -2178,6 +2178,7 @@ HighlightingPage::HighlightingPage()
     {
 
         auto tabs = layout.emplace<QTabWidget>();
+        this->highlightTabs_ = tabs.getElement();
         {
 
             auto highlights = tabs.appendTab(new QVBoxLayout, "Messages");
@@ -2195,6 +2196,7 @@ HighlightingPage::HighlightingPage()
                                 ->initialized(
                                     &getSettings()->highlightedMessages))
                         .getElement();
+                this->messageRules_ = view->getTableView();
                 this->addChannelScopeButton(view);
                 view->addRegexHelpLink();
                 view->setTitles({"Pattern", "Show in\nMentions",
@@ -2767,6 +2769,44 @@ void HighlightingPage::openChannelScopeDialog(const QModelIndex &clicked,
         target,
         highlightChannelScopeDescription(updated.mode(), updated.targets()),
         Qt::ToolTipRole);
+}
+
+void HighlightingPage::selectRecordedRule(const HighlightMatch &match)
+{
+    const auto showTabContaining = [this](QWidget *widget) {
+        for (auto *parent = widget; parent != nullptr;
+             parent = parent->parentWidget())
+        {
+            const int tab = this->highlightTabs_->indexOf(parent);
+            if (tab >= 0)
+            {
+                this->highlightTabs_->setCurrentIndex(tab);
+                return;
+            }
+        }
+    };
+    if (match.source == HighlightMatchSource::WordList && !match.ruleName.isEmpty())
+    {
+        const auto found = this->wordLists_->findItems(match.ruleName, Qt::MatchExactly);
+        if (!found.isEmpty())
+        {
+            showTabContaining(this->wordLists_);
+            this->wordLists_->setCurrentItem(found.front());
+            this->wordLists_->scrollToItem(found.front());
+        }
+    }
+    if (match.source == HighlightMatchSource::Phrase && !match.pattern.isEmpty())
+    {
+        auto *model = this->messageRules_->model();
+        const auto found = model->match(model->index(0, 0), Qt::DisplayRole,
+                                        match.pattern, 2, Qt::MatchExactly);
+        showTabContaining(this->messageRules_);
+        if (found.size() == 1)
+        {
+            this->messageRules_->selectRow(found.front().row());
+            this->messageRules_->scrollTo(found.front());
+        }
+    }
 }
 
 void HighlightingPage::addChannelScopeButton(EditableModelView *view)

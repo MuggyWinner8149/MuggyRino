@@ -93,6 +93,15 @@ void DrawnButton::paintContent(QPainter &painter)
         painter.fillRect(this->rect(), bg);
     }
 
+    painter.save();
+    if (this->iconScale() != 1.0)
+    {
+        const auto center = QRectF(this->rect()).center();
+        painter.translate(center);
+        painter.scale(this->iconScale(), this->iconScale());
+        painter.translate(-center);
+    }
+
     auto thickness = this->getThickness();
     auto padding = this->getPadding();
 
@@ -190,6 +199,7 @@ void DrawnButton::paintContent(QPainter &painter)
         }
         break;
     }
+    painter.restore();
 }
 
 int DrawnButton::getPadding() const

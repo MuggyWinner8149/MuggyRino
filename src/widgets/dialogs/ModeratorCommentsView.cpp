@@ -41,6 +41,13 @@ namespace chatterino {
 namespace {
 
 constexpr int MAX_RENDERED_COMMENTS = 500;
+constexpr qreal COMMENT_UI_DEFAULT_POINT_SIZE = 12.0;
+
+QFont commentMetadataFont(QFont font)
+{
+    font.setPointSizeF(std::max<qreal>(1, font.pointSizeF() * 0.92));
+    return font;
+}
 
 void openCommentLink(const QString &target)
 {
@@ -337,10 +344,8 @@ public:
         const auto bodyHeight = wrappedTextHeight(
             index.data(ModeratorCommentsModel::CommentText).toString(),
             option.font, contentWidth);
-        auto metadataFont = option.font;
-        metadataFont.setPointSizeF(
-            std::max<qreal>(7, metadataFont.pointSizeF() - 1));
-        const auto metadataHeight = QFontMetricsF(metadataFont).height();
+        const auto metadataHeight =
+            QFontMetricsF(commentMetadataFont(option.font)).height();
         return {width,
                 std::max(40, qCeil(7 + bodyHeight + 3 + metadataHeight + 7))};
     }
@@ -381,9 +386,7 @@ public:
             comment, option.font, contentWidth, formats, painter,
             QPointF(contentLeft, contentTop));
 
-        auto metadataFont = option.font;
-        metadataFont.setPointSizeF(
-            std::max<qreal>(7, metadataFont.pointSizeF() - 1));
+        const auto metadataFont = commentMetadataFont(option.font);
         painter->setFont(metadataFont);
         const QFontMetricsF metadataMetrics(metadataFont);
         const auto metadataY = contentTop + bodyHeight + 3;
@@ -447,11 +450,13 @@ ModeratorCommentsView::ModeratorCommentsView(QWidget *parent)
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(5);
+    layout->setSpacing(7);
 
     auto *statusRow = new QHBoxLayout;
-    statusRow->setContentsMargins(7, 0, 7, 0);
+    statusRow->setContentsMargins(8, 2, 8, 0);
+    statusRow->setSpacing(8);
     this->statusLabel_ = new QLabel(this);
+    this->statusLabel_->setTextFormat(Qt::PlainText);
     this->statusLabel_->setSizePolicy(QSizePolicy::Expanding,
                                       QSizePolicy::Preferred);
     this->statusLabel_->setWordWrap(true);
@@ -477,10 +482,12 @@ ModeratorCommentsView::ModeratorCommentsView(QWidget *parent)
     layout->addWidget(this->list_, 1);
 
     auto *composer = new QHBoxLayout;
-    composer->setContentsMargins(0, 0, 0, 0);
-    composer->setSpacing(6);
+    composer->setContentsMargins(8, 0, 8, 0);
+    composer->setSpacing(8);
     this->commentInput_ = new QLineEdit(this);
     this->commentInput_->setPlaceholderText("Write a moderator comment");
+    this->commentInput_->setAccessibleName("Moderator comment");
+    this->commentInput_->setTextMargins(5, 0, 5, 0);
     this->commentInput_->setMaxLength(500);
     composer->addWidget(this->commentInput_, 1);
     this->addButton_ = new QPushButton("Add comment", this);
@@ -489,13 +496,14 @@ ModeratorCommentsView::ModeratorCommentsView(QWidget *parent)
     layout->addLayout(composer);
 
     auto *options = new QHBoxLayout;
-    options->setContentsMargins(7, 0, 7, 0);
+    options->setContentsMargins(8, 0, 8, 2);
     this->shareComment_ = new QCheckBox("Share this comment", this);
     this->shareComment_->setToolTip("Shared comments are visible to moderators "
                                     "in channels that share ban information.");
     options->addWidget(this->shareComment_);
     options->addStretch(1);
     this->characterCount_ = new QLabel("0/500", this);
+    this->characterCount_->setAccessibleName("Comment character count");
     options->addWidget(this->characterCount_);
     layout->addLayout(options);
 
@@ -532,7 +540,7 @@ ModeratorCommentsView::ModeratorCommentsView(QWidget *parent)
                          }
                      });
 
-    this->setMinimumSize(400, 275);
+    this->setMinimumSize(340, 245);
     this->updateState();
     getSettings()->customPinAuthToken.connect(
         [this] {
@@ -594,9 +602,14 @@ void ModeratorCommentsView::authenticationChanged()
 
 void ModeratorCommentsView::refreshStyle(float scale)
 {
-    const auto uiFont =
+    auto uiFont =
         getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
     const auto *theme = getTheme();
+    if (theme->customization.interfaceFontSize <= 0)
+    {
+        uiFont.setPointSizeF(COMMENT_UI_DEFAULT_POINT_SIZE * scale);
+    }
+    const auto actionFont = makeResolvedFont(uiFont, QFont::DemiBold);
 
     auto palette = this->palette();
     palette.setColor(QPalette::Window, theme->window.background);
@@ -654,6 +667,13 @@ void ModeratorCommentsView::refreshStyle(float scale)
 
     this->setFont(uiFont);
     this->list_->setFont(uiFont);
+    this->stateButton_->setFont(actionFont);
+    this->addButton_->setFont(actionFont);
+    const int fieldHeight = qRound(34 * scale);
+    this->stateButton_->setMinimumHeight(fieldHeight);
+    this->commentInput_->setMinimumHeight(fieldHeight);
+    this->addButton_->setMinimumHeight(fieldHeight);
+    this->shareComment_->setMinimumHeight(qRound(28 * scale));
     this->list_->doItemsLayout();
     this->list_->viewport()->update();
 }
@@ -1028,12 +1048,14 @@ void ModeratorCommentsView::updateState()
     else if (this->authToken_.isEmpty() && this->activated_)
     {
         this->statusLabel_->setText(
-            this->error_.isEmpty()
-                ? QStringLiteral(
-                      "Connect a moderator account for #%1 to view comments.")
-                      .arg(this->channelLogin_)
-                : this->error_);
-        this->statusLabel_->setToolTip(this->error_);
+            this->hasModerationAccess_
+                ? "Connect or refresh your moderator login to view and write "
+                  "comments."
+                : "Switch to the broadcaster or a moderator account to view "
+                  "and write comments.");
+        this->statusLabel_->setToolTip(QStringLiteral(
+            "Comments are available to moderators of #%1 and its broadcaster.")
+                                           .arg(this->channelLogin_));
         this->stateButton_->setText("Open settings");
         this->stateButton_->show();
     }

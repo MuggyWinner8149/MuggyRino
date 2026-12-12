@@ -47,6 +47,7 @@ public:
     [[nodiscard]] QColor borderColor() const noexcept;
 
     void setBorderColor(const QColor &color);
+    void setIconScale(qreal scale);
 
     [[nodiscard]] std::optional<QColor> mouseEffectColor() const;
 
@@ -78,6 +79,7 @@ protected:
     void fancyPaint(QPainter &painter);
 
     void invalidateContent();
+    qreal iconScale() const;
 
     [[nodiscard]] bool contentCacheEnabled() const noexcept;
 
@@ -128,6 +130,7 @@ private:
     bool menuVisible_ = false;
 
     QPixmap cachedPixmap_;
+    qreal iconScale_ = 1.0;
     bool pixmapValid_ = false;
     bool cachePixmap_ = false;
     bool opaqueContent_ = false;

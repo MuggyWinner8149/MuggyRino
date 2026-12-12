@@ -4,6 +4,8 @@
 
 #include "widgets/splits/Split.hpp"
 
+#include "widgets/dialogs/RoomToolsDialog.hpp"
+
 #include "Application.hpp"
 #include "common/Common.hpp"
 #include "common/QLogging.hpp"
@@ -35,6 +37,7 @@
 #include "util/CustomPlayer.hpp"
 #include "util/IncognitoBrowser.hpp"
 #include "util/MultiChannel.hpp"
+#include "util/QMagicEnum.hpp"
 #include "util/StreamLink.hpp"
 #include "widgets/ChatterListWidget.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
@@ -65,12 +68,14 @@
 #include <QDrag>
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QListWidget>
 #include <QMimeData>
 #include <QMovie>
 #include <QPainter>
 #include <QSet>
+#include <QStringList>
 #include <QVector>
 #include <QVBoxLayout>
 
@@ -79,6 +84,40 @@
 
 namespace chatterino {
 namespace {
+constexpr auto GLOBAL_APPEARANCE_KEY = "*";
+constexpr ChatAppearance READING_APPEARANCE = {
+    .textSize = 130,
+    .lineSpacing = 2,
+    .stillEmotes = 1,
+    .backgroundDimming = 50,
+};
+
+QString chatAppearanceKey(const Channel &channel)
+{
+    if (channel.isEmpty() || channel.getName().isEmpty())
+    {
+        return {};
+    }
+
+    auto key = qmagicenum::enumNameString(channel.getType()) + u':';
+    if (const auto *multi = dynamic_cast<const MultiChannel *>(&channel))
+    {
+        // The display name alone can collide across providers, and the send
+        // destination can change without changing which chat is on screen.
+        QStringList sources;
+        for (const auto &source : multi->channels())
+        {
+            sources.append(chatAppearanceKey(*source.channel));
+        }
+        sources.sort();
+        sources.removeDuplicates();
+        return key + QString::fromUtf8(
+                         QJsonDocument(QJsonArray::fromStringList(sources))
+                             .toJson(QJsonDocument::Compact));
+    }
+    return key + channel.getName();
+}
+
 constexpr int DEFERRED_TWITCH_FEATURE_REFRESH_DELAY_MS = 3500;
 constexpr int DEFERRED_TWITCH_POLL_REFRESH_OFFSET_MS = 250;
 constexpr int DEFERRED_TWITCH_POINTS_REFRESH_OFFSET_MS = 500;
@@ -200,6 +239,24 @@ Split::Split(QWidget *parent)
     this->themeChangedEvent();
 
     this->vbox_->addWidget(this->view_, 1);
+
+    getSettings()->chatAppearance.connect(
+        [this] {
+            this->updateChatAppearance();
+        },
+        this->signalHolder_, false);
+    this->signalHolder_.managedConnect(roomPresetChanged(), [this](const QString &key) {
+        if (key == this->roomPresetKey())
+        {
+            this->updateChatAppearance();
+        }
+    });
+    getSettings()->chatControlIconSize.connect(
+        [this] {
+            this->updateChatControlIcons();
+        },
+        this->signalHolder_, false);
+    this->updateChatAppearance();
 
     // update placeholder text on Twitch account change and channel change
     this->signalHolder_.managedConnect(
@@ -428,6 +485,7 @@ SplitHeader *Split::ensureHeader()
 
     this->header_ = new SplitHeader(this);
     this->applyScaleToLazyChild(this->header_);
+    this->header_->setControlIconScale(this->chatControlIconScale());
     this->vbox_->insertWidget(0, this->header_);
     this->header_->setAddButtonVisible(this->isTopRightSplit_);
     this->header_->updateRoomModes();
@@ -447,6 +505,7 @@ SplitInput *Split::ensureInput()
 
     this->input_ = new SplitInput(this);
     this->applyScaleToLazyChild(this->input_);
+    this->input_->setControlIconScale(this->chatControlIconScale());
     this->vbox_->addWidget(this->input_);
     this->initializeInputConnections();
 
@@ -1195,6 +1254,11 @@ void Split::addShortcuts()
          [this](const std::vector<QString> &) -> QString {
              this->changeChannel();
              return "";
+         }},
+        {"toggleReadingView",
+         [this](const std::vector<QString> &) -> QString {
+             this->toggleReadingView();
+             return {};
          }},
         {"showSearch",
          [this](const std::vector<QString> &) -> QString {
@@ -2615,6 +2679,13 @@ ChannelPtr Split::getSelectedChannel() const
 void Split::setChannel(IndirectChannel newChannel)
 {
     this->channel_ = newChannel;
+    auto key = chatAppearanceKey(*newChannel.get()).toStdString();
+    if (key != this->appearanceChannelKey_)
+    {
+        this->splitAppearance_ = {};
+        this->readingView_ = false;
+        this->appearanceChannelKey_ = std::move(key);
+    }
 
     const bool isAutoMod =
         newChannel.get()->getType() == Channel::Type::TwitchAutomod;
@@ -2623,6 +2694,7 @@ void Split::setChannel(IndirectChannel newChannel)
         this->autoModReviewBar_->setActive(false);
     }
     this->view_->setChannel(newChannel.get());
+    this->updateChatAppearance();
     if (isAutoMod)
     {
         this->ensureAutoModReviewBar()->setActive(true);
@@ -2790,6 +2862,160 @@ void Split::setChannel(IndirectChannel newChannel)
 
     // Queue up save because: Split channel changed
     getApp()->getWindows()->queueSave();
+}
+
+bool Split::canCustomizeChat() const
+{
+    return !this->appearanceChannelKey_.empty();
+}
+
+QString Split::roomPresetKey() const
+{
+    return this->appearanceChannelKey_.empty()
+               ? QString{}
+               : QStringLiteral("preset:") + QString::fromStdString(this->appearanceChannelKey_);
+}
+
+const ChatAppearance &Split::chatAppearance() const
+{
+    return this->chatAppearance_;
+}
+
+void Split::setChatAppearance(ChatAppearance appearance)
+{
+    this->setAppearanceAtScope(ChatAppearanceScope::Channel, appearance);
+}
+
+ChatAppearance Split::appearanceAtScope(ChatAppearanceScope scope) const
+{
+    if (scope == ChatAppearanceScope::Split)
+    {
+        return this->splitAppearance_;
+    }
+    const auto &overrides = getSettings()->chatAppearance.getValue();
+    const auto key = scope == ChatAppearanceScope::Everywhere
+                         ? GLOBAL_APPEARANCE_KEY
+                         : this->appearanceChannelKey_;
+    const auto entry = overrides.find(key);
+    return entry == overrides.end() ? ChatAppearance{} : entry->second;
+}
+
+const ChatAppearance &Split::effectiveChatAppearance() const
+{
+    return this->effectiveAppearance_;
+}
+
+void Split::setAppearanceAtScope(ChatAppearanceScope scope,
+                                 ChatAppearance appearance)
+{
+    appearance = appearance.normalized();
+    if ((scope == ChatAppearanceScope::Channel && !this->canCustomizeChat()) ||
+        appearance == this->appearanceAtScope(scope))
+    {
+        return;
+    }
+    if (scope == ChatAppearanceScope::Split)
+    {
+        this->splitAppearance_ = appearance;
+        this->updateChatAppearance();
+        return;
+    }
+
+    auto &setting = getSettings()->chatAppearance;
+    auto overrides = setting.getValueCopy();
+    const auto key = scope == ChatAppearanceScope::Everywhere
+                         ? GLOBAL_APPEARANCE_KEY
+                         : this->appearanceChannelKey_;
+    if (appearance == ChatAppearance{})
+    {
+        overrides.erase(key);
+    }
+    else
+    {
+        overrides.insert_or_assign(key, appearance);
+    }
+    setting.setValue(overrides);
+    getSettings()->requestSave();
+}
+
+void Split::updateChatAppearance()
+{
+    this->chatAppearance_ = this->appearanceAtScope(ChatAppearanceScope::Channel);
+    auto appearance = this->appearanceAtScope(ChatAppearanceScope::Everywhere);
+    const auto preset = roomPresetFor(this->roomPresetKey());
+    appearance.overlay(preset.appearance);
+    appearance.overlay(this->chatAppearance_);
+    this->view_->setHighlightsEnabled(!preset.quietHighlights);
+    updateRoomPresetShortcut(*this, preset);
+    if (this->readingView_)
+    {
+        appearance.overlay(READING_APPEARANCE);
+    }
+    appearance.overlay(this->splitAppearance_);
+    if (appearance == this->effectiveAppearance_)
+    {
+        return;
+    }
+    this->effectiveAppearance_ = appearance;
+    this->view_->setChatAppearance(appearance);
+    this->updateChatControlIcons();
+}
+
+QString Split::appearanceSource(int ChatAppearance::*field) const
+{
+    if (this->splitAppearance_.*field != 0)
+    {
+        return QStringLiteral("This split only");
+    }
+    if (this->readingView_ && READING_APPEARANCE.*field != 0)
+    {
+        return QStringLiteral("Temporary reading view");
+    }
+    if (this->chatAppearance_.*field != 0)
+    {
+        return QStringLiteral("This channel");
+    }
+    if (roomPresetFor(this->roomPresetKey()).appearance.*field != 0)
+    {
+        return QStringLiteral("Room role preset");
+    }
+    if (this->appearanceAtScope(ChatAppearanceScope::Everywhere).*field != 0)
+    {
+        return QStringLiteral("Everywhere override");
+    }
+    return QStringLiteral("App default");
+}
+
+void Split::toggleReadingView()
+{
+    this->readingView_ = !this->readingView_;
+    this->updateChatAppearance();
+}
+
+bool Split::readingViewEnabled() const
+{
+    return this->readingView_;
+}
+
+qreal Split::chatControlIconScale() const
+{
+    const int size = this->effectiveAppearance_.iconSize != 0
+                         ? this->effectiveAppearance_.iconSize
+                         : getSettings()->chatControlIconSize.getValue();
+    return (isChatIconSize(size) ? size : DEFAULT_CHAT_ICON_SIZE) / 100.0;
+}
+
+void Split::updateChatControlIcons()
+{
+    const auto scale = this->chatControlIconScale();
+    if (this->header_ != nullptr)
+    {
+        this->header_->setControlIconScale(scale);
+    }
+    if (this->input_ != nullptr)
+    {
+        this->input_->setControlIconScale(scale);
+    }
 }
 
 void Split::setModerationMode(bool value)

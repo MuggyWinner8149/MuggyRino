@@ -103,6 +103,10 @@ public:
         (void)isHovered;
         this->paint(painter, messageColors, hoverAnimateOnly);
     }
+    virtual void paintStill(QPainter &painter, const MessageColors &colors)
+    {
+        this->paint(painter, colors);
+    }
 
     virtual bool hasAnimatedContent() const
     {
@@ -178,6 +182,7 @@ protected:
                bool hoverAnimateOnly) override;
     void paint(QPainter &painter, const MessageColors &messageColors,
                bool hoverAnimateOnly, bool isHovered) override;
+    void paintStill(QPainter &painter, const MessageColors &colors) override;
     bool hasAnimatedContent() const override;
     bool usesOwnAnimationTimer() const override;
     QRegion paintAnimated(QPainter &painter, qreal yOffset,
@@ -191,6 +196,7 @@ protected:
     ImagePtr image_;
     ImagePtr hoverImage_;
     ImagePtr previewImage_;
+    ImagePtr stillImage_;
     qreal horizontalPadding_ = 0.0;
     std::unique_ptr<FragmentHighlight> fragmentHighlight_;
 
@@ -222,6 +228,7 @@ protected:
                bool hoverAnimateOnly) override;
     void paint(QPainter &painter, const MessageColors &messageColors,
                bool hoverAnimateOnly, bool isHovered) override;
+    void paintStill(QPainter &painter, const MessageColors &colors) override;
     bool hasAnimatedContent() const override;
     QRegion paintAnimated(QPainter &painter, qreal yOffset,
                           const AnimatedMessageShadow *shadow) override;
@@ -234,7 +241,8 @@ protected:
 private:
     bool needsAnimatedPaint() const;
     QRegion paintModified(QPainter &painter, qreal yOffset,
-                          const AnimatedMessageShadow *shadow);
+                          const AnimatedMessageShadow *shadow,
+                          bool still = false);
 
     std::vector<ImagePtr> images_;
     std::vector<QSizeF> sizes_;
@@ -282,6 +290,9 @@ public:
                       float dpr = 1.0F);
 
     QString getPaintTooltip() const;
+    const QColor &baseTextColor() const;
+    MessageColor::Type baseTextColorType() const;
+    qreal textPointSize() const;
     QString getFragmentTooltip(QPointF point) const override;
     void setFragmentHighlights(std::vector<FragmentHighlight> highlights);
     const std::vector<FragmentHighlight> &fragmentHighlights() const;

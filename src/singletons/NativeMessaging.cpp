@@ -19,6 +19,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -39,6 +40,8 @@ using namespace chatterino;
 using namespace chatterino::literals;
 
 const QString EXTENSION_ID = u"glknmaideaikkmemifbfkhnomoknepka"_s;
+constexpr auto QUEUE_NAME = "muggyrino_gui";
+const QString MANIFEST_NAME = u"app.muggyrino.chat.json"_s;
 constexpr const size_t MESSAGE_SIZE = 1024;
 
 struct Config {
@@ -55,7 +58,7 @@ const Config FIREFOX{
 #ifdef Q_OS_WIN
     .fileName = u"native-messaging-manifest-firefox.json"_s,
     .registryKey =
-        u"HKCU\\Software\\Mozilla\\NativeMessagingHosts\\com.chatterino.chatterino"_s,
+        u"HKCU\\Software\\Mozilla\\NativeMessagingHosts\\app.muggyrino.chat"_s,
 #elif defined(Q_OS_MACOS)
     .browserDirectory = u"~/Library/Application Support/Mozilla"_s,
     .nmDirectory = u"NativeMessagingHosts"_s,
@@ -69,7 +72,7 @@ const Config CHROME{
 #ifdef Q_OS_WIN
     .fileName = u"native-messaging-manifest-chrome.json"_s,
     .registryKey =
-        u"HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\com.chatterino.chatterino"_s,
+        u"HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\app.muggyrino.chat"_s,
 #elif defined(Q_OS_MACOS)
     .browserDirectory = u"~/Library/Application Support/Google/Chrome/"_s,
     .nmDirectory = u"NativeMessagingHosts"_s,
@@ -92,15 +95,15 @@ void registerNmManifest([[maybe_unused]] const Paths &paths,
 #else
     std::ignore =
         writeManifestTo(config.browserDirectory, config.nmDirectory,
-                        u"com.chatterino.chatterino.json"_s, document);
+                        MANIFEST_NAME, document);
 #endif
 }
 
 QJsonObject buildBaseDocument()
 {
     return QJsonObject{
-        {u"name"_s, "com.chatterino.chatterino"_L1},
-        {u"description"_s, "Browser interaction with chatterino."_L1},
+        {u"name"_s, "app.muggyrino.chat"_L1},
+        {u"description"_s, "Browser interaction with MuggyRino."_L1},
         {u"path"_s, QCoreApplication::applicationFilePath()},
         {u"type"_s, "stdio"_L1},
     };
@@ -151,7 +154,8 @@ void writeManifestToCustomPath(const QJsonDocument &manifest)
 {
     auto customPath = parseCustomPath(
         getSettings()->customNativeMessagingManifestPath.getValue());
-    if (!customPath.has_value())
+    if (!customPath.has_value() ||
+        QFileInfo(*customPath).fileName() != MANIFEST_NAME)
     {
         return;
     }
@@ -270,18 +274,11 @@ void registerNmHost(const Modes &modes, const Paths &paths)
 #endif
 }
 
-std::string &getNmQueueName(const Paths &paths)
-{
-    static std::string name =
-        "chatterino_gui" + paths.applicationFilePathHash.toStdString();
-    return name;
-}
-
 namespace nm::client {
 
 void sendMessage(const QByteArray &array)
 {
-    ipc::sendMessage("chatterino_gui", array);
+    ipc::sendMessage(QUEUE_NAME, array);
 }
 
 void writeToCout(const QByteArray &array)
@@ -304,10 +301,11 @@ NativeMessagingServer::NativeMessagingServer()
 
 NativeMessagingServer::~NativeMessagingServer()
 {
+    const bool wasRunning = this->thread->isRunning();
     this->thread->requestInterruption();
     this->thread->wait();
     delete this->thread;
-    if (!ipc::IpcQueue::remove("chatterino_gui"))
+    if (wasRunning && !ipc::IpcQueue::remove(QUEUE_NAME))
     {
         qCWarning(chatterinoNativeMessage) << "Failed to remove message queue";
     }
@@ -327,7 +325,7 @@ NativeMessagingServer::ReceiverThread::ReceiverThread(
 void NativeMessagingServer::ReceiverThread::run()
 {
     auto [messageQueue, error] =
-        ipc::IpcQueue::tryReplaceOrCreate("chatterino_gui", 100, MESSAGE_SIZE);
+        ipc::IpcQueue::tryReplaceOrCreate(QUEUE_NAME, 100, MESSAGE_SIZE);
 
     if (!error.isEmpty())
     {

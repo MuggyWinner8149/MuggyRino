@@ -1094,6 +1094,7 @@ void ImageLayoutElement::paint(QPainter &painter,
                                const MessageColors & /*messageColors*/,
                                bool hoverAnimateOnly, bool isHovered)
 {
+    this->stillImage_.reset();
     if (this->previewImage_)
     {
         return;
@@ -1135,6 +1136,31 @@ void ImageLayoutElement::paint(QPainter &painter,
                                         -this->horizontalPadding_, 0);
         drawPixmapWithOptionalSmoothing(painter, rect, *pixmap,
                                         this->getFlags());
+    }
+}
+
+void ImageLayoutElement::paintStill(QPainter &painter,
+                                   const MessageColors & /*colors*/)
+{
+    if (!this->image_)
+    {
+        return;
+    }
+
+    const bool streaming = this->image_->usesOwnAnimationTimer();
+    if (streaming && !this->stillImage_)
+    {
+        // Streaming GIFs only retain the current frame. Reuse the still
+        // preview so another split playing the same GIF cannot move this one.
+        this->stillImage_ = this->image_->getFirstFramePreview();
+    }
+    const auto &image = this->stillImage_ ? this->stillImage_ : this->image_;
+    if (const auto pixmap = image->firstPixmapOrLoad())
+    {
+        const auto rect = this->getRect().adjusted(this->horizontalPadding_, 0,
+                                                  -this->horizontalPadding_, 0);
+        drawPixmapWithOptionalSmoothing(painter, rect, *pixmap,
+                                        this->getFlags(), streaming);
     }
 }
 
@@ -1496,6 +1522,19 @@ bool LayeredImageLayoutElement::hasAnimatedContent() const
     return this->needsAnimatedPaint();
 }
 
+void LayeredImageLayoutElement::paintStill(QPainter &painter,
+                                          const MessageColors &colors)
+{
+    if (this->modifierFlags_ != 0)
+    {
+        this->paintModified(painter, 0, nullptr, true);
+    }
+    else
+    {
+        this->paint(painter, colors, true, false);
+    }
+}
+
 QRegion LayeredImageLayoutElement::paintAnimated(
     QPainter &painter, qreal yOffset, const AnimatedMessageShadow *shadow)
 {
@@ -1604,7 +1643,8 @@ bool LayeredImageLayoutElement::needsAnimatedPaint() const
 }
 
 QRegion LayeredImageLayoutElement::paintModified(
-    QPainter &painter, qreal yOffset, const AnimatedMessageShadow *shadow)
+    QPainter &painter, qreal yOffset, const AnimatedMessageShadow *shadow,
+    bool still)
 {
     using namespace emote_modifiers;
 
@@ -1615,7 +1655,7 @@ QRegion LayeredImageLayoutElement::paintModified(
         modifierLayoutGeometry(this->contentSize_, this->modifierFlags_);
     contentRect.moveCenter(fullRect.topLeft() + geometry.contentCenter);
 
-    const bool animate = getSettings()->animateEmotes;
+    const bool animate = !still && getSettings()->animateEmotes;
     const auto animatedFlags = animate ? this->modifierFlags_ : 0;
     const auto time =
         animate ? getApp()->getEmotes()->getGIFTimer()->position() : 0UL;
@@ -2015,6 +2055,21 @@ TextLayoutElement::TextLayoutElement(MessageElement &_creator, QString &_text,
     , dpr_(dpr)
 {
     this->setText(_text);
+}
+
+const QColor &TextLayoutElement::baseTextColor() const
+{
+    return this->color_;
+}
+
+MessageColor::Type TextLayoutElement::baseTextColorType() const
+{
+    return this->messageColor_;
+}
+
+qreal TextLayoutElement::textPointSize() const
+{
+    return getApp()->getFonts()->getFont(this->style_, this->scale_).pointSizeF();
 }
 
 QString TextLayoutElement::getPaintTooltip() const

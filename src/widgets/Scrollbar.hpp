@@ -10,8 +10,12 @@
 #include <boost/circular_buffer.hpp>
 #include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
+#include <QColor>
 #include <QPropertyAnimation>
+#include <QTimer>
 #include <QWidget>
+
+#include <optional>
 
 namespace chatterino {
 
@@ -33,6 +37,8 @@ public:
 
     void clearHighlights();
     void releaseHighlightsStorage();
+
+    void setLastReadMarker(std::optional<qreal> fraction);
 
     void scrollToBottom(bool animate = false);
     void scrollToTop(bool animate = false);
@@ -69,6 +75,8 @@ public:
 
     bool shouldHandleMouseEvents() const;
 
+    void revealThumb();
+
     void offset(qreal value);
     pajlada::Signals::NoArgSignal &getCurrentValueChanged();
     pajlada::Signals::NoArgSignal &getDesiredValueChanged();
@@ -85,6 +93,11 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    void enterEvent(QEnterEvent *event) override;
+#else
+    void enterEvent(QEvent *event) override;
+#endif
     void leaveEvent(QEvent *event) override;
 
 private:
@@ -108,9 +121,13 @@ private:
     MouseLocation locationOfMouseEvent(QMouseEvent *event) const;
 
     QPropertyAnimation currentValueAnimation_;
+    QTimer thumbVisibilityTimer_;
 
     const size_t highlightsLimit_;
     boost::circular_buffer<ScrollbarHighlight> highlights_;
+    std::optional<qreal> lastReadMarker_;
+    QColor lastReadMarkerColor_;
+    bool showLastReadMarker_{false};
 
     bool atBottom_{true};
 

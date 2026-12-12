@@ -45,6 +45,7 @@
 #include <QString>
 #include <QStringBuilder>
 
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -663,7 +664,12 @@ TEST(IrcMessageHandler, DuplicateChannelPointRewardIrcMessageIgnored)
 {
     MockApplication app;
     auto channel = std::make_shared<TwitchChannel>("pajlada");
-    channel->setRoomId("11148817");
+    app.twitch.mockChannels.emplace(channel->getName(), channel);
+    std::unique_ptr<Communi::IrcMessage> roomState(Communi::IrcMessage::fromData(
+        "@room-id=11148817 :tmi.twitch.tv ROOMSTATE #pajlada", nullptr));
+    ASSERT_NE(roomState, nullptr);
+    IrcMessageHandler::instance().handleRoomStateMessage(roomState.get());
+    ASSERT_EQ(channel->roomId(), "11148817");
 
     const auto rewardRedemption = QJsonObject{{
         {u"channel_id"_s, u"11148817"_s},

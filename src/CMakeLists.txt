@@ -28,6 +28,7 @@ set(SOURCE_FILES
         common/ChannelChatters.cpp
         common/ChannelChatters.hpp
         common/Channel.cpp
+        common/ChatAppearance.hpp
         common/Channel.hpp
         common/ChatterinoSetting.cpp
         common/ChatterinoSetting.hpp
@@ -782,6 +783,8 @@ set(SOURCE_FILES
         singletons/Toasts.cpp
         singletons/Toasts.hpp
         singletons/Updates.cpp
+        singletons/MuggyRinoUpdater.cpp
+        singletons/MuggyRinoUpdater.hpp
         singletons/Updates.hpp
         singletons/WindowManager.cpp
         singletons/WindowManager.hpp
@@ -842,6 +845,14 @@ set(SOURCE_FILES
         util/MemoryReclaimer.hpp
         util/MultiChannel.cpp
         util/MultiChannel.hpp
+        util/OpenChannelTarget.cpp
+        util/OpenChannelTarget.hpp
+        util/CreatorGroups.cpp
+        util/CreatorGroups.hpp
+        util/ChatterLabels.cpp
+        util/ChatterLabels.hpp
+        util/SetupPack.cpp
+        util/SetupPack.hpp
         util/OnceFlag.cpp
         util/OnceFlag.hpp
         util/RapidJsonSerializeQStringView.hpp
@@ -861,6 +872,18 @@ set(SOURCE_FILES
         util/SignalListener.hpp
         util/TabHistory.cpp
         util/TabHistory.hpp
+        util/CustomMessageActions.cpp
+        util/CustomMessageActions.hpp
+        util/PowerCommands.cpp
+        util/PowerCommands.hpp
+        util/LocalHistorySearch.cpp
+        util/LocalHistorySearch.hpp
+        util/PaletteFavorites.cpp
+        util/PaletteFavorites.hpp
+        util/SavedChatDrafts.cpp
+        util/SavedChatDrafts.hpp
+        util/SavedMessages.cpp
+        util/SavedMessages.hpp
         util/StreamLink.cpp
         util/StreamLink.hpp
         util/ThreadGuard.hpp
@@ -986,6 +1009,27 @@ set(SOURCE_FILES
 
         widgets/dialogs/GifPickerDialog.cpp
         widgets/dialogs/GifPickerDialog.hpp
+        widgets/dialogs/LocalChatHistoryDialog.cpp
+        widgets/dialogs/LocalChatHistoryDialog.hpp
+        widgets/dialogs/PowerCommandPalette.cpp
+        widgets/dialogs/PowerCommandPalette.hpp
+        widgets/dialogs/ChatTriageTools.cpp
+        widgets/dialogs/ChatTriageTools.hpp
+        widgets/dialogs/HistoryPowerTools.cpp
+        widgets/dialogs/HistoryPowerTools.hpp
+        widgets/dialogs/CompareChatMoments.cpp
+        widgets/dialogs/CrossChatTools.cpp
+        widgets/dialogs/CrossChatTools.hpp
+        widgets/dialogs/RoomToolsDialog.cpp
+        widgets/dialogs/RoomToolsDialog.hpp
+        widgets/dialogs/RoomReviewDialog.cpp
+        widgets/dialogs/RoomReviewDialog.hpp
+        widgets/dialogs/SetupPackDialog.cpp
+        widgets/dialogs/SetupPackDialog.hpp
+        widgets/dialogs/WorkspaceScenesDialog.cpp
+        widgets/dialogs/WorkspaceScenesDialog.hpp
+        widgets/dialogs/SavedMessagesDialog.cpp
+        widgets/dialogs/SavedMessagesDialog.hpp
         widgets/dialogs/KickLoginPage.cpp
         widgets/dialogs/KickLoginPage.hpp
         widgets/dialogs/LastRunCrashDialog.cpp
@@ -1027,7 +1071,13 @@ set(SOURCE_FILES
         widgets/dialogs/UnbanRequestsDialog.cpp
         widgets/dialogs/UnbanRequestsDialog.hpp
         widgets/dialogs/UpdateDialog.cpp
+        widgets/dialogs/MuggyRinoUpdateDialog.cpp
+        util/MuggyRinoAppImageUpdate.cpp
+        util/MuggyRinoAppImageUpdate.hpp
         widgets/dialogs/UpdateDialog.hpp
+        widgets/dialogs/UsercardAppearance.cpp
+        widgets/dialogs/UsercardAppearance.hpp
+        widgets/dialogs/UsercardTwitchBadges.hpp
         widgets/dialogs/UserInfoPopup.cpp
         widgets/dialogs/UserInfoPopup.hpp
         widgets/dialogs/UserBadgesView.cpp
@@ -1140,6 +1190,8 @@ set(SOURCE_FILES
         widgets/listview/GenericListView.cpp
         widgets/listview/GenericListView.hpp
 
+        widgets/settingspages/AboutHero.cpp
+        widgets/settingspages/AboutHero.hpp
         widgets/settingspages/AboutPage.cpp
         widgets/settingspages/AboutPage.hpp
         widgets/settingspages/AccountsPage.cpp
@@ -1175,6 +1227,8 @@ set(SOURCE_FILES
         widgets/settingspages/NotificationPage.hpp
         widgets/settingspages/PluginsPage.cpp
         widgets/settingspages/PluginsPage.hpp
+        widgets/settingspages/BackendBindings.cpp
+        widgets/settingspages/BackendBindings.hpp
         widgets/settingspages/SettingsPage.cpp
         widgets/settingspages/SettingsPage.hpp
         widgets/settingspages/SettingWidget.cpp
@@ -1206,7 +1260,7 @@ set(SOURCE_FILES
         )
 
 if (APPLE)
-    set(MACOS_BUNDLE_ICON_FILE "${CMAKE_SOURCE_DIR}/resources/moltorino.icns")
+    set(MACOS_BUNDLE_ICON_FILE "${CMAKE_SOURCE_DIR}/resources/muggyrino.icns")
     list(APPEND SOURCE_FILES "${MACOS_BUNDLE_ICON_FILE}")
     set_source_files_properties(${MACOS_BUNDLE_ICON_FILE} PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 
@@ -1468,7 +1522,7 @@ if (BUILD_APP)
     target_link_libraries(${EXECUTABLE_PROJECT} PUBLIC ${LIBRARY_PROJECT})
 
     set_target_directory_hierarchy(${EXECUTABLE_PROJECT})
-    set_target_properties(${EXECUTABLE_PROJECT} PROPERTIES OUTPUT_NAME "Moltorino7")
+    set_target_properties(${EXECUTABLE_PROJECT} PROPERTIES OUTPUT_NAME "MuggyRino")
 
     set(MOLTORINO_MEDIA_TOOLS_DIR "${CMAKE_BINARY_DIR}/bin/support/media" CACHE PATH
         "Directory containing the bundled ffmpeg, ffprobe and licenses")
@@ -1503,7 +1557,7 @@ if (BUILD_APP)
                     "$<TARGET_FILE_DIR:${EXECUTABLE_PROJECT}>/licenses/WebView2.txt" VERBATIM)
         endif()
     elseif(APPLE)
-        set(media_install_dir bin/Moltorino7.app/Contents/MacOS/support/media)
+        set(media_install_dir bin/MuggyRino.app/Contents/MacOS/support/media)
     else()
         set(media_install_dir bin/support/media)
     endif()
@@ -1606,12 +1660,12 @@ if (BUILD_APP)
                 )
 
         install(FILES ${CMAKE_SOURCE_DIR}/resources/com.chatterino.chatterino.desktop
-                RENAME com.moltobenne.moltorino.desktop
+                RENAME app.muggyrino.chat.desktop
                 DESTINATION share/applications
                 )
 
         install(FILES ${CMAKE_SOURCE_DIR}/resources/icon.png
-                RENAME com.moltobenne.moltorino.png
+                RENAME app.muggyrino.chat.png
                 DESTINATION share/icons/hicolor/256x256/apps
                 )
     endif ()
@@ -1673,12 +1727,10 @@ set(_moltorino_windows_app_id "")
 if(WIN32)
     if(MOLTORINO_WINDOWS_APP_ID)
         set(_moltorino_windows_app_id "${MOLTORINO_WINDOWS_APP_ID}")
-    elseif(NOT TARGET Velopack::Velopack)
-        set(_moltorino_windows_app_id "Moltorino.SourceBuild")
     elseif(MOLTORINO_UPDATE_CHANNEL STREQUAL "internal")
-        set(_moltorino_windows_app_id "MoltoBenne.Moltorino7UpdaterTest")
+        set(_moltorino_windows_app_id "app.muggyrino.chat.internal")
     else()
-        set(_moltorino_windows_app_id "MoltoBenne.Moltorino7")
+        set(_moltorino_windows_app_id "app.muggyrino.chat")
     endif()
     target_compile_definitions(${VERSION_PROJECT} PRIVATE
         MOLTORINO_WINDOWS_APP_ID="${_moltorino_windows_app_id}")
@@ -1783,12 +1835,12 @@ if (APPLE AND BUILD_APP)
     set_target_properties(${EXECUTABLE_PROJECT} PROPERTIES MACOSX_BUNDLE TRUE)
     set_target_properties(${EXECUTABLE_PROJECT}
         PROPERTIES
-        MACOSX_BUNDLE_BUNDLE_NAME "Moltorino"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "app.moltobenne.moltorino7"
+        MACOSX_BUNDLE_BUNDLE_NAME "MuggyRino"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "app.muggyrino.chat"
         MACOSX_BUNDLE_LONG_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-        MACOSX_BUNDLE_ICON_FILE moltorino.icns
+        MACOSX_BUNDLE_ICON_FILE muggyrino.icns
         )
 endif ()
 
@@ -1957,6 +2009,8 @@ if(NOT CHATTERINO_UPDATER)
     message(STATUS "Disabling the updater.")
     target_compile_definitions(${LIBRARY_PROJECT} PUBLIC CHATTERINO_DISABLE_UPDATER)
 endif()
+target_compile_definitions(${LIBRARY_PROJECT} PRIVATE
+    MUGGYRINO_UPDATE_REPOSITORY="${MUGGYRINO_UPDATE_REPOSITORY}")
 
 if (DOXYGEN_FOUND)
     message(STATUS "Doxygen found, adding doxygen target")

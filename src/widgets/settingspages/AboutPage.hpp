@@ -15,12 +15,13 @@ class AboutPage : public SettingsPage
 {
 public:
     AboutPage();
+    bool filterElements(const QString &query) override;
 
 private:
     void addLicense(QFormLayout *form, const QString &name_,
                     const QString &website, const QString &licenseLink);
 
-    QLabel *logo_{};
+    void populateCredits(QWidget *container);
 };
 
 }

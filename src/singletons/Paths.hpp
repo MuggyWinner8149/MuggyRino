@@ -5,7 +5,6 @@
 #pragma once
 
 #include <QString>
-#include <QStringList>
 
 #include <optional>
 
@@ -36,7 +35,6 @@ public:
     QString pluginsDirectory;
 
     QString themesDirectory;
-    QStringList bluzyrinoDataDirectories;
 
     QString dictionariesDirectory;
 

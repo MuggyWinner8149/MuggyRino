@@ -97,3 +97,29 @@ TEST(TextElement, BasicCase)
     EXPECT_EQ(wordStart, 0);
     EXPECT_EQ(wordEnd, 3);
 }
+
+TEST(MessageLayout, ChatAppearanceRelayoutsExistingMessages)
+{
+    auto test = MessageLayoutTest("Readable chat");
+    const int defaultHeight = test.layout->getHeight();
+    const MessageColors colors;
+    MessageLayoutContext context{
+        .messageColors = colors,
+        .flags = MessageElementFlag::Text,
+        .width = WIDTH,
+        .message = *test.layout->getMessage(),
+        .extraLineSpacing = 4,
+    };
+
+    EXPECT_TRUE(test.layout->layout(context, false));
+    EXPECT_EQ(test.layout->getHeight(), defaultHeight + 4);
+
+    context.extraLineSpacing = 0;
+    context.textScaleMultiplier = 1.5F;
+    EXPECT_TRUE(test.layout->layout(context, false));
+    EXPECT_GT(test.layout->getHeight(), defaultHeight);
+
+    context.textScaleMultiplier = 1.F;
+    EXPECT_TRUE(test.layout->layout(context, false));
+    EXPECT_EQ(test.layout->getHeight(), defaultHeight);
+}

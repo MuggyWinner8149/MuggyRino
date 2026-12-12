@@ -3,11 +3,13 @@
 #include "providers/twitch/TwitchUserLogs.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
+#include <QFont>
 #include <QVector>
 #include <QWidget>
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 class QComboBox;
 class QLineEdit;
@@ -30,7 +32,8 @@ public:
     void setContext(const QString &channel, const QString &user);
     void activate();
     void deactivate();
-    void refreshStyle(float scale);
+    void refreshStyle(float scale,
+                      const std::optional<QFont> &detailFont = std::nullopt);
 
 private:
     enum class Mode {

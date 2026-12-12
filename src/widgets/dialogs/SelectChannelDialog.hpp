@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "util/OpenChannelTarget.hpp"
 #include "widgets/BaseWindow.hpp"
 
 #include <pajlada/signals/signal.hpp>
@@ -16,6 +17,8 @@
 #include <QRadioButton>
 
 #include <optional>
+
+class QMenu;
 
 namespace chatterino::detail {
 
@@ -113,6 +116,7 @@ private:
         QWidget *youtubePage;
         QWidget *tiktokPage;
         QWidget *multiPage;
+        QLabel *openChannelStatus;
     } ui_{};
 
     EventFilter tabFilter_;
@@ -121,6 +125,14 @@ private:
     bool hasSelectedChannel_ = false;
 
     void ok();
+    std::optional<OpenChannelTarget> namedTarget() const;
+    void fillTarget(const OpenChannelTarget &target,
+                    std::optional<bool> anonymous = std::nullopt);
+    void populateQuickOpen(QMenu &menu);
+    void showCreatorGroups();
+    void openOrFocus();
+    void pasteChannelLink();
+    void showOpenChannelStatus(const QString &message);
     friend class EventFilter;
 
     void addShortcuts() override;

@@ -25,6 +25,7 @@
 #include <QScreen>
 #include <QWindow>
 
+#include <algorithm>
 #include <functional>
 
 #ifdef USEWINSDK
@@ -551,53 +552,31 @@ void BaseWindow::applySettingsStylesheet()
     QString stylesheet = QString::fromUtf8(styleFile.readAll());
     const auto &appearance = settingsTheme();
 
-    const auto backgroundToken =
-        QStringLiteral("__MOLTORINO_SETTINGS_BACKGROUND__");
-    const auto surfaceToken = QStringLiteral("__MOLTORINO_SETTINGS_SURFACE__");
-    const auto raisedSurfaceToken =
-        QStringLiteral("__MOLTORINO_SETTINGS_RAISED_SURFACE__");
-    const auto mutedTextToken =
-        QStringLiteral("__MOLTORINO_SETTINGS_MUTED_TEXT__");
-    const auto accentToken = QStringLiteral("__MOLTORINO_SETTINGS_ACCENT__");
-    const auto textToken = QStringLiteral("__MOLTORINO_SETTINGS_TEXT__");
+    const auto setColor = [&stylesheet](QStringView token, const QColor &color) {
+        stylesheet.replace(token.toString(), color.name(QColor::HexRgb));
+    };
+    setColor(u"@background@", appearance.background);
+    setColor(u"@surface@", appearance.surface);
+    setColor(u"@raisedSurface@", appearance.raisedSurface);
+    setColor(u"@text@", appearance.text);
+    setColor(u"@mutedText@", appearance.mutedText);
+    setColor(u"@disabledText@", appearance.disabledText);
+    setColor(u"@border@", appearance.border);
+    setColor(u"@accent@", appearance.accent);
+    setColor(u"@selectionSurface@", appearance.selectionSurface);
 
-    stylesheet.replace(QStringLiteral("#222222"), backgroundToken);
-    stylesheet.replace(QStringLiteral("#333333"), surfaceToken);
-    stylesheet.replace(QStringLiteral("#545454"), raisedSurfaceToken);
-    stylesheet.replace(QStringLiteral("#999999"), mutedTextToken);
-    stylesheet.replace(QStringLiteral("#4FC3F7"), accentToken);
-    stylesheet.replace(QStringLiteral("#A6DDF4"), accentToken);
-    stylesheet.replace(QStringLiteral("#ffffff"), textToken);
+    const int textSize =
+        std::clamp(getSettings()->muggySettingsTextSize.getValue(),
+                   minimumSettingsTextSize, maximumSettingsTextSize);
+    QFont font = QApplication::font();
+    font.setPointSize(textSize);
+    font.setWeight(QFont::Normal);
+    this->setFont(font);
 
-    stylesheet.replace(backgroundToken,
-                       appearance.background.name(QColor::HexRgb));
-    stylesheet.replace(surfaceToken, appearance.surface.name(QColor::HexRgb));
-    stylesheet.replace(raisedSurfaceToken,
-                       appearance.raisedSurface.name(QColor::HexRgb));
-    stylesheet.replace(mutedTextToken,
-                       appearance.mutedText.name(QColor::HexRgb));
-    stylesheet.replace(accentToken, appearance.accent.name(QColor::HexRgb));
-    stylesheet.replace(textToken, appearance.text.name(QColor::HexRgb));
-
-    if (!appearance.interfaceFontFamily.isEmpty())
-    {
-        auto family = appearance.interfaceFontFamily;
-
-        family.replace(u'\\', QStringLiteral("\\\\"));
-        family.replace(u'"', QStringLiteral("\\\""));
-        family.remove(u'\r');
-        family.remove(u'\n');
-        stylesheet.replace(QStringLiteral("font-family: \"Segoe UI\";"),
-                           QStringLiteral("font-family: \"%1\";").arg(family));
-        stylesheet.replace(QStringLiteral("font-family: \"Segoe UI light\";"),
-                           QStringLiteral("font-family: \"%1\";").arg(family));
-    }
-    if (appearance.interfaceFontSize > 0)
-    {
-        stylesheet.replace(QStringLiteral("font-size: 14px;"),
-                           QStringLiteral("font-size: %1pt;")
-                               .arg(appearance.interfaceFontSize));
-    }
+    stylesheet.replace(QStringLiteral("@titleSize@"),
+                       QString::number(textSize + 5));
+    stylesheet.replace(QStringLiteral("@subtitleSize@"),
+                       QString::number(textSize + 1));
     if (this->styleSheet() != stylesheet)
     {
         this->setStyleSheet(stylesheet);
@@ -635,11 +614,21 @@ void BaseWindow::themeChangedEvent()
         palette.setColor(QPalette::WindowText, appearance.text);
         palette.setColor(QPalette::Base, appearance.surface);
         palette.setColor(QPalette::Text, appearance.text);
-        palette.setColor(QPalette::Button, appearance.surface);
+        palette.setColor(QPalette::AlternateBase, appearance.raisedSurface);
+        palette.setColor(QPalette::Button, appearance.raisedSurface);
         palette.setColor(QPalette::ButtonText, appearance.text);
-        palette.setColor(QPalette::Highlight, appearance.accent);
-        palette.setColor(QPalette::HighlightedText, appearance.background);
+        palette.setColor(QPalette::Highlight, appearance.selectionSurface);
+        palette.setColor(QPalette::HighlightedText, appearance.text);
         palette.setColor(QPalette::PlaceholderText, appearance.mutedText);
+        palette.setColor(QPalette::ToolTipBase, appearance.raisedSurface);
+        palette.setColor(QPalette::ToolTipText, appearance.text);
+        palette.setColor(QPalette::Link, appearance.accent);
+        palette.setColor(QPalette::Disabled, QPalette::WindowText,
+                         appearance.disabledText);
+        palette.setColor(QPalette::Disabled, QPalette::ButtonText,
+                         appearance.disabledText);
+        palette.setColor(QPalette::Disabled, QPalette::Text,
+                         appearance.disabledText);
         this->setPalette(palette);
         this->overrideBackgroundColor_ = appearance.background;
         this->applySettingsStylesheet();
@@ -1092,8 +1081,11 @@ void BaseWindow::scaleChangedEvent(float scale)
     this->calcButtonsSizes();
 #endif
 
-    this->setFont(
-        getApp()->getFonts()->getFont(FontStyle::UiTabs, this->scale()));
+    if (!this->flags_.has(UseSettingsStylesheet))
+    {
+        this->setFont(
+            getApp()->getFonts()->getFont(FontStyle::UiTabs, this->scale()));
+    }
 }
 
 void BaseWindow::paintEvent(QPaintEvent *)

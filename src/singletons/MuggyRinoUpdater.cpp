@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: MIT
+
+#include "singletons/MuggyRinoUpdater.hpp"
+
+#include "common/Modes.hpp"
+#include "common/network/NetworkRequest.hpp"
+#include "common/network/NetworkResult.hpp"
+#include "common/Version.hpp"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QRegularExpression>
+#include <QSysInfo>
+
+#ifndef MUGGYRINO_UPDATE_REPOSITORY
+#    define MUGGYRINO_UPDATE_REPOSITORY ""
+#endif
+
+namespace {
+
+using chatterino::MuggyRinoPackageTarget;
+using namespace Qt::StringLiterals;
+
+bool isReleaseRepository(const QString &repository)
+{
+    static const QRegularExpression repositoryName(
+        u"\\A[A-Za-z0-9][A-Za-z0-9-]{0,38}/MuggyRino\\z"_s,
+        QRegularExpression::CaseInsensitiveOption);
+    return repositoryName.match(repository).hasMatch();
+}
+
+const QString &releaseRepository()
+{
+    static const auto repository = [] {
+        const auto configured =
+            QString::fromLatin1(MUGGYRINO_UPDATE_REPOSITORY);
+        if (configured.isEmpty())
+        {
+            return u"MuggyWinner8149/MuggyRino"_s;
+        }
+        // Release builds may target a different MuggyRino repository at build
+        // time. A release response cannot change this destination.
+        return isReleaseRepository(configured) ? configured : QString{};
+    }();
+    return repository;
+}
+
+QVersionNumber stableVersion(const QString &tag)
+{
+    static const QRegularExpression pattern(QStringLiteral(
+        R"(\Av?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\z)"));
+    const auto parsed = pattern.match(tag);
+    if (!parsed.hasMatch())
+    {
+        return {};
+    }
+    return {parsed.captured(1).toInt(), parsed.captured(2).toInt(),
+            parsed.captured(3).toInt()};
+}
+
+QString packageName(MuggyRinoPackageTarget target)
+{
+    switch (target)
+    {
+        case MuggyRinoPackageTarget::MacUniversal:
+            return u"MuggyRino-macos-universal.dmg"_s;
+        case MuggyRinoPackageTarget::WindowsX64:
+            return u"MuggyRino-windows-x64-setup.exe"_s;
+        case MuggyRinoPackageTarget::WindowsArm64:
+            return u"MuggyRino-windows-arm64-setup.exe"_s;
+        case MuggyRinoPackageTarget::WindowsX64Portable:
+            return u"MuggyRino-windows-x64-portable.zip"_s;
+        case MuggyRinoPackageTarget::WindowsArm64Portable:
+            return u"MuggyRino-windows-arm64-portable.zip"_s;
+        case MuggyRinoPackageTarget::LinuxX64:
+            return u"MuggyRino-linux-x86_64.AppImage"_s;
+        case MuggyRinoPackageTarget::LinuxArm64:
+            return u"MuggyRino-linux-aarch64.AppImage"_s;
+        case MuggyRinoPackageTarget::LinuxManaged:
+        case MuggyRinoPackageTarget::Unsupported:
+            return {};
+    }
+    return {};
+}
+
+MuggyRinoPackageTarget installedPackageTarget()
+{
+#if defined(Q_OS_MACOS)
+    return MuggyRinoPackageTarget::MacUniversal;
+#elif defined(Q_OS_WIN)
+    const auto architecture = QSysInfo::buildCpuArchitecture();
+    const auto applicationDir = QDir(QCoreApplication::applicationDirPath());
+    const bool portable =
+        chatterino::Modes::instance().isPortable ||
+        QFileInfo::exists(applicationDir.filePath(u"portable"_s));
+    if (architecture == u"x86_64"_s)
+    {
+        return portable ? MuggyRinoPackageTarget::WindowsX64Portable
+                        : MuggyRinoPackageTarget::WindowsX64;
+    }
+    if (architecture == u"arm64"_s || architecture == u"aarch64"_s)
+    {
+        return portable ? MuggyRinoPackageTarget::WindowsArm64Portable
+                        : MuggyRinoPackageTarget::WindowsArm64;
+    }
+#elif defined(Q_OS_LINUX)
+    if (chatterino::Modes::instance().isExternallyPackaged ||
+        chatterino::Version::instance().isFlatpak())
+    {
+        return MuggyRinoPackageTarget::LinuxManaged;
+    }
+    const auto architecture = QSysInfo::buildCpuArchitecture();
+    if (architecture == u"x86_64"_s)
+    {
+        return MuggyRinoPackageTarget::LinuxX64;
+    }
+    if (architecture == u"arm64"_s || architecture == u"aarch64"_s)
+    {
+        return MuggyRinoPackageTarget::LinuxArm64;
+    }
+#endif
+    return MuggyRinoPackageTarget::Unsupported;
+}
+
+QByteArray checksumFromAsset(const QJsonObject &asset)
+{
+    static const QRegularExpression sha256(u"\\Asha256:([0-9a-fA-F]{64})\\z"_s);
+    const auto match = sha256.match(asset.value(u"digest"_s).toString());
+    return match.hasMatch() ? match.captured(1).toLatin1().toLower()
+                            : QByteArray{};
+}
+
+}  // namespace
+
+namespace chatterino {
+
+std::optional<MuggyRinoRelease> parseMuggyRinoRelease(
+    const QString &repository, const QJsonObject &response,
+    MuggyRinoPackageTarget target)
+{
+    const auto tag = response.value(u"tag_name"_s).toString();
+    const auto version = stableVersion(tag);
+    const auto draft = response.value(u"draft"_s);
+    const auto prerelease = response.value(u"prerelease"_s);
+    if (!isReleaseRepository(repository) || version.isNull() ||
+        !draft.isBool() || draft.toBool() || !prerelease.isBool() ||
+        prerelease.toBool())
+    {
+        return std::nullopt;
+    }
+
+    MuggyRinoRelease release;
+    release.version = version;
+    release.releasePage =
+        QUrl(u"https://github.com/%1/releases/tag/%2"_s.arg(repository, tag));
+    release.notes = response.value(u"body"_s).toString().left(16000);
+
+    const auto name = packageName(target);
+    if (name.isEmpty())
+    {
+        return release;
+    }
+
+    const auto assets = response.value(u"assets"_s).toArray();
+    for (const auto &value : assets)
+    {
+        const auto asset = value.toObject();
+        const auto size = asset.value(u"size"_s).toInteger();
+        if (asset.value(u"name"_s).toString() != name ||
+            asset.value(u"state"_s).toString() != u"uploaded"_s || size <= 0)
+        {
+            continue;
+        }
+
+        // Ignore payload URLs. Every destination is constructed from the
+        // configured repository, a stable tag and an allowed package name.
+        release.downloadUrl =
+            QUrl(u"https://github.com/%1/releases/download/%2/%3"_s.arg(
+                repository, tag, name));
+        release.downloadSha256 = checksumFromAsset(asset);
+        release.downloadSize = size;
+        break;
+    }
+    return release;
+}
+
+MuggyRinoUpdater &MuggyRinoUpdater::instance()
+{
+    static MuggyRinoUpdater instance;
+    return instance;
+}
+
+bool MuggyRinoUpdater::isConfigured() const
+{
+    return !releaseRepository().isEmpty();
+}
+
+bool MuggyRinoUpdater::isChecking() const
+{
+    return this->status_ == Status::Checking;
+}
+
+bool MuggyRinoUpdater::hasCompatibleDownload() const
+{
+    return this->release_ && !this->release_->downloadUrl.isEmpty();
+}
+
+QString MuggyRinoUpdater::availableVersion() const
+{
+    return this->release_ ? this->release_->version.toString() : QString{};
+}
+
+QString MuggyRinoUpdater::releaseNotes() const
+{
+    return this->release_ ? this->release_->notes : QString{};
+}
+
+QUrl MuggyRinoUpdater::releasePage() const
+{
+    return this->release_ ? this->release_->releasePage : QUrl{};
+}
+
+QUrl MuggyRinoUpdater::downloadUrl() const
+{
+    return this->release_ ? this->release_->downloadUrl : QUrl{};
+}
+
+QByteArray MuggyRinoUpdater::downloadSha256() const
+{
+    return this->release_ ? this->release_->downloadSha256 : QByteArray{};
+}
+
+qint64 MuggyRinoUpdater::downloadSize() const
+{
+    return this->release_ ? this->release_->downloadSize : 0;
+}
+
+QString MuggyRinoUpdater::statusSummary() const
+{
+    if (!this->isConfigured())
+    {
+        return u"This build has no MuggyRino release feed configured."_s;
+    }
+    return this->detail_.isEmpty()
+               ? u"Choose Check for updates to look for a stable release."_s
+               : this->detail_;
+}
+
+void MuggyRinoUpdater::setStatus(Status status, QString detail)
+{
+    this->status_ = status;
+    this->detail_ = std::move(detail);
+    this->changed.invoke();
+}
+
+void MuggyRinoUpdater::check()
+{
+    if (!this->isConfigured() || this->isChecking())
+    {
+        return;
+    }
+
+    this->setStatus(Status::Checking, u"Checking for MuggyRino releases…"_s);
+    const QUrl endpoint(
+        u"https://api.github.com/repos/%1/releases/latest"_s.arg(
+            releaseRepository()));
+    NetworkRequest(endpoint)
+        .caller(QCoreApplication::instance())
+        .followRedirects(false)
+        .timeout(10000)
+        .maximumResponseSize(1024 * 1024)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2026-03-10")
+        .header("User-Agent", "MuggyRino")
+        .attribute(QNetworkRequest::CookieLoadControlAttribute,
+                   QNetworkRequest::Manual)
+        .attribute(QNetworkRequest::CookieSaveControlAttribute,
+                   QNetworkRequest::Manual)
+        .attribute(QNetworkRequest::AuthenticationReuseAttribute,
+                   QNetworkRequest::Manual)
+        .onSuccess([this](const NetworkResult &result) {
+            const auto target = installedPackageTarget();
+            auto release = parseMuggyRinoRelease(releaseRepository(),
+                                                 result.parseJson(), target);
+            const auto current = stableVersion(Version::instance().version());
+            if (result.status() != 200 || !release || current.isNull())
+            {
+                this->setStatus(
+                    Status::Failed,
+                    u"The update source did not return a valid stable MuggyRino release."_s);
+                return;
+            }
+            if (QVersionNumber::compare(release->version, current) <= 0)
+            {
+                this->release_.reset();
+                this->setStatus(Status::Current, u"You're up to date."_s);
+                return;
+            }
+
+            this->release_ = std::move(release);
+            auto summary =
+                u"MuggyRino %1 is available."_s.arg(this->availableVersion());
+            if (target == MuggyRinoPackageTarget::LinuxManaged)
+            {
+                summary += u" Check your package manager for updates."_s;
+            }
+            else if (!this->hasCompatibleDownload())
+            {
+                summary += u" This release has no package for your build."_s;
+            }
+            this->setStatus(Status::Available, std::move(summary));
+        })
+        .onError([this](const NetworkResult &result) {
+            if (result.status() == 404)
+            {
+                this->release_.reset();
+            }
+            this->setStatus(
+                Status::Failed,
+                result.status() == 404
+                    ? u"No public stable release was found in the configured MuggyRino repository."_s
+                    : u"Couldn't check for MuggyRino updates. Try again later."_s);
+        })
+        .execute();
+}
+
+}  // namespace chatterino

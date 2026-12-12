@@ -4,13 +4,15 @@
 
 #pragma once
 
+#include <pajlada/signals/signalholder.hpp>
+#include <QObject>
 #include <QTimer>
 
 namespace chatterino {
 
 constexpr long unsigned GIF_FRAME_LENGTH = 20;
 
-class GIFTimer
+class GIFTimer : public QObject
 {
 public:
     void initialize();
@@ -21,21 +23,20 @@ public:
         return this->position_;
     }
 
-    void registerOpenOverlayWindow()
-    {
-        this->openOverlayWindows_++;
-    }
-
-    void unregisterOpenOverlayWindow()
-    {
-        assert(this->openOverlayWindows_ >= 1);
-        this->openOverlayWindows_--;
-    }
+    void registerOpenOverlayWindow();
+    void unregisterOpenOverlayWindow();
 
 private:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+    void queueSurfaceRefresh();
+    void refreshTimer();
+
     QTimer timer;
+    pajlada::Signals::SignalHolder settingsConnections_;
     long unsigned position_{};
     size_t openOverlayWindows_ = 0;
+    bool hasAnimationSurfaces_ = false;
+    bool surfaceRefreshQueued_ = false;
 };
 
-}
+}  // namespace chatterino

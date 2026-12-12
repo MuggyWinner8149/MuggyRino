@@ -1398,6 +1398,108 @@ WindowLayout WindowManager::loadWindowLayoutFromFile() const
     return WindowLayout::loadFromFile(this->windowLayoutFilePath);
 }
 
+namespace {
+
+void restoreWindowTabs(
+    Window &window, const WindowDescriptor &windowData,
+    const std::function<void(SplitContainer &, size_t)> &prepareTab = {})
+{
+    for (const auto &group : windowData.tabGroups_)
+    {
+        QColor color(group.color_);
+        window.getNotebook().restoreTabGroup({
+            .id = group.id_,
+            .name = group.name_,
+            .colorMode = group.colorMode_,
+            .color = color,
+            .icon = group.icon_,
+            .customIconPath = group.customIconPath_,
+            .collapsed = group.collapsed_,
+            .muted = group.muted_,
+            .openMenuOnClick = group.openMenuOnClick_,
+        });
+    }
+
+    struct RestoredTabPlacement {
+        SplitContainer *page{};
+        QString groupId;
+        int ungroupedIndex = -1;
+    };
+    std::vector<RestoredTabPlacement> restoredTabPlacements;
+    restoredTabPlacements.reserve(windowData.tabs_.size());
+
+    // open tabs
+    for (size_t index = 0; index < windowData.tabs_.size(); ++index)
+    {
+        const auto &tab = windowData.tabs_[index];
+        SplitContainer *page = window.getNotebook().addPage(false);
+
+        // set custom title
+        if (!tab.customTitle_.isEmpty())
+        {
+            page->getTab()->setCustomTitle(tab.customTitle_);
+        }
+
+        if (!tab.customTabColor_.isEmpty())
+        {
+            QColor color(tab.customTabColor_);
+            if (color.isValid())
+            {
+                page->getTab()->setCustomTabColor(color);
+            }
+        }
+
+        // selected
+        if (tab.selected_)
+        {
+            window.getNotebook().select(page);
+        }
+
+        // highlighting on new messages
+        page->getTab()->setHighlightsEnabled(tab.highlightsEnabled_);
+        page->getTab()->setAlwaysVisible(tab.alwaysVisible_);
+        restoredTabPlacements.push_back({
+            .page = page,
+            .groupId = tab.groupId_,
+            .ungroupedIndex = tab.ungroupedIndex_,
+        });
+
+        if (tab.rootNode_)
+        {
+            page->applyFromDescriptor(*tab.rootNode_);
+        }
+        if (prepareTab)
+        {
+            prepareTab(*page, index);
+        }
+    }
+    for (const auto &placement : restoredTabPlacements)
+    {
+        placement.page->getTab()->setUngroupedIndex(
+            placement.ungroupedIndex);
+        if (!placement.groupId.isEmpty())
+        {
+            window.getNotebook().restorePageTabGroup(
+                placement.page, placement.groupId,
+                placement.ungroupedIndex);
+        }
+    }
+    window.getNotebook().finishRestoringTabGroups();
+}
+
+}  // namespace
+
+Window &WindowManager::openWorkspaceScene(
+    const WindowDescriptor &layout,
+    const std::function<void(SplitContainer &, size_t)> &prepareTab)
+{
+    assertInGuiThread();
+    auto &window = this->createWindow(WindowType::Popup, false);
+    restoreWindowTabs(window, layout, prepareTab);
+    this->queueSave();
+    return window;
+}
+
 void WindowManager::applyWindowLayout(const WindowLayout &layout)
 {
     if (this->appArgs.dontLoadMainWindow)
@@ -1457,82 +1559,7 @@ void WindowManager::applyWindowLayout(const WindowLayout &layout)
             }
         }
 
-        for (const auto &group : windowData.tabGroups_)
-        {
-            QColor color(group.color_);
-            window.getNotebook().restoreTabGroup({
-                .id = group.id_,
-                .name = group.name_,
-                .colorMode = group.colorMode_,
-                .color = color,
-                .icon = group.icon_,
-                .customIconPath = group.customIconPath_,
-                .collapsed = group.collapsed_,
-                .muted = group.muted_,
-                .openMenuOnClick = group.openMenuOnClick_,
-            });
-        }
-
-        struct RestoredTabPlacement {
-            SplitContainer *page{};
-            QString groupId;
-            int ungroupedIndex = -1;
-        };
-        std::vector<RestoredTabPlacement> restoredTabPlacements;
-        restoredTabPlacements.reserve(windowData.tabs_.size());
-
-        // open tabs
-        for (const auto &tab : windowData.tabs_)
-        {
-            SplitContainer *page = window.getNotebook().addPage(false);
-
-            // set custom title
-            if (!tab.customTitle_.isEmpty())
-            {
-                page->getTab()->setCustomTitle(tab.customTitle_);
-            }
-
-            if (!tab.customTabColor_.isEmpty())
-            {
-                QColor color(tab.customTabColor_);
-                if (color.isValid())
-                {
-                    page->getTab()->setCustomTabColor(color);
-                }
-            }
-
-            // selected
-            if (tab.selected_)
-            {
-                window.getNotebook().select(page);
-            }
-
-            // highlighting on new messages
-            page->getTab()->setHighlightsEnabled(tab.highlightsEnabled_);
-            page->getTab()->setAlwaysVisible(tab.alwaysVisible_);
-            restoredTabPlacements.push_back({
-                .page = page,
-                .groupId = tab.groupId_,
-                .ungroupedIndex = tab.ungroupedIndex_,
-            });
-
-            if (tab.rootNode_)
-            {
-                page->applyFromDescriptor(*tab.rootNode_);
-            }
-        }
-        for (const auto &placement : restoredTabPlacements)
-        {
-            placement.page->getTab()->setUngroupedIndex(
-                placement.ungroupedIndex);
-            if (!placement.groupId.isEmpty())
-            {
-                window.getNotebook().restorePageTabGroup(
-                    placement.page, placement.groupId,
-                    placement.ungroupedIndex);
-            }
-        }
-        window.getNotebook().finishRestoringTabGroups();
+        restoreWindowTabs(window, windowData);
         window.show();
 
         // Set window state

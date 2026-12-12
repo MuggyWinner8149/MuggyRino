@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "common/Args.hpp"
+#include "common/Modes.hpp"
 #include "common/network/NetworkManager.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
@@ -12,6 +13,7 @@
 #include <QJsonArray>
 #include <QLocale>
 #include <QLoggingCategory>
+#include <QStandardPaths>
 #include <QtConcurrent>
 #include <QTimer>
 
@@ -28,6 +30,8 @@ int main(int argc, char **argv)
 
 #ifdef SUPPORT_QT_NETWORK_TESTS
     QApplication app(argc, argv);
+    QCoreApplication::setApplicationName("MuggyRino Tests");
+    QStandardPaths::setTestModeEnabled(true);
     // make sure to always debug-log
     QLoggingCategory::setFilterRules("chatterino.*=true");
     // make sure we use the same language when formatting
@@ -42,7 +46,8 @@ int main(int argc, char **argv)
     // Ensure settings are initialized before any tests are run
     QTemporaryDir settingsDir;
     settingsDir.setAutoRemove(false);  // we'll remove it manually
-    chatterino::Settings settings(args, settingsDir.path());
+    chatterino::Settings settings(Modes::instance(), args, settingsDir.path(),
+                                  {.isTest = true});
 
     QTimer::singleShot(0, [&]() {
         auto res = RUN_ALL_TESTS();

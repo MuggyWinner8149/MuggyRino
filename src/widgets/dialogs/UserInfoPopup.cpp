@@ -4,7 +4,10 @@
 
 #include "widgets/dialogs/UserInfoPopup.hpp"
 
+#include "widgets/dialogs/UsercardTwitchBadges.hpp"
+
 #include "Application.hpp"
+#include "common/Args.hpp"
 #include "common/Channel.hpp"
 #include "common/Literals.hpp"
 #include "common/network/NetworkRequest.hpp"
@@ -13,6 +16,7 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/commands/Command.hpp"
 #include "controllers/commands/CommandController.hpp"
+#include "controllers/commands/builtin/twitch/ModVipActions.hpp"
 #include "controllers/highlights/HighlightBlacklistUser.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/ignores/HiddenUser.hpp"
@@ -59,6 +63,7 @@
 #include "providers/youtube/YouTubeChannel.hpp"
 #include "providers/youtube/YouTubeMessageBuilder.hpp"
 #include "singletons/Fonts.hpp"
+#include "singletons/Paths.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/StreamerMode.hpp"
@@ -76,8 +81,11 @@
 #include "widgets/buttons/DrawnButton.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/PixmapButton.hpp"
+#include "widgets/dialogs/CrossChatTools.hpp"
 #include "widgets/dialogs/EditUserNotesDialog.hpp"
 #include "widgets/dialogs/ModeratorCommentsView.hpp"
+#include "widgets/dialogs/SavedMessagesDialog.hpp"
+#include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/UserLogsView.hpp"
 #include "widgets/dialogs/UserBadgesView.hpp"
 #include "widgets/dialogs/UserRolesView.hpp"
@@ -125,17 +133,20 @@
 #include <QPainterPath>
 #include <QPointer>
 #include <QPushButton>
+#include <QSet>
 #include <QStackedWidget>
+#include <QStyleOption>
 #include <QSvgRenderer>
 #include <QTimer>
 #include <QTimeZone>
+#include <QToolButton>
 #include <QToolTip>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QShowEvent>
 #include <QStringBuilder>
 #include <QVBoxLayout>
-#include <QWidgetAction>
+#include <QWheelEvent>
 #include <QLinearGradient>
 
 #include <tuple>
@@ -150,6 +161,104 @@ namespace {
 
 /// How tall the Badges page gets: the card grows to make room for it.
 constexpr int LOGICAL_BADGES_PAGE_HEIGHT = 420;
+
+using RoleAction = chatterino::commands::ModVipAction;
+using RoleStatus = chatterino::commands::UsercardRoleStatus;
+
+struct InlineRoleToggle {
+    const char *name;
+    RoleAction add;
+    RoleAction remove;
+    std::optional<bool> RoleStatus::*status;
+};
+
+constexpr std::array INLINE_ROLE_TOGGLES{
+    InlineRoleToggle{"Moderator", RoleAction::AddModerator,
+                     RoleAction::RemoveModerator, &RoleStatus::moderator},
+    InlineRoleToggle{"VIP", RoleAction::AddVIP, RoleAction::RemoveVIP,
+                     &RoleStatus::vip},
+    InlineRoleToggle{"Lead Moderator", RoleAction::AddLeadModerator,
+                     RoleAction::RemoveLeadModerator,
+                     &RoleStatus::leadModerator},
+};
+
+const InlineRoleToggle *findInlineRole(RoleAction action)
+{
+    const auto role = std::ranges::find_if(
+        INLINE_ROLE_TOGGLES, [action](const auto &item) {
+            return item.add == action || item.remove == action;
+        });
+    return role == INLINE_ROLE_TOGGLES.end() ? nullptr : &*role;
+}
+
+void applyConfirmedRoleChange(RoleStatus &status,
+                              std::optional<RoleAction> action)
+{
+    if (action)
+    {
+        if (const auto *role = findInlineRole(*action))
+        {
+            status.*role->status = role->add == *action;
+        }
+        if (*action == RoleAction::AddModerator ||
+            *action == RoleAction::AddLeadModerator)
+        {
+            status.vip = false;
+        }
+        else if (*action == RoleAction::AddVIP)
+        {
+            status.moderator = false;
+            status.leadModerator = false;
+        }
+    }
+}
+
+template <typename ButtonType>
+class UsercardButton final : public ButtonType
+{
+public:
+    explicit UsercardButton(auto &&...args)
+        : ButtonType(std::forward<decltype(args)>(args)...)
+    {
+        this->setFocusPolicy(Qt::StrongFocus);
+    }
+
+protected:
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (event->key() == Qt::Key_Space || event->key() == Qt::Key_Return ||
+            event->key() == Qt::Key_Enter)
+        {
+            if (this->enabled() && !event->isAutoRepeat())
+            {
+                const QPointer self(this);
+                this->leftClicked();
+                if (self)
+                {
+                    self->clicked(Qt::LeftButton);
+                }
+            }
+            event->accept();
+            return;
+        }
+        ButtonType::keyPressEvent(event);
+    }
+
+    void paintEvent(QPaintEvent *event) override
+    {
+        ButtonType::paintEvent(event);
+        if (this->hasFocus())
+        {
+            QStyleOptionFocusRect focus;
+            focus.initFrom(this);
+            focus.rect.adjust(1, 1, -1, -1);
+            focus.state |= QStyle::State_KeyboardFocusChange;
+            QPainter painter(this);
+            this->style()->drawPrimitive(QStyle::PE_FrameFocusRect, &focus,
+                                         &painter, this);
+        }
+    }
+};
 
 /// The "open in a new tab" icon: a rounded box, open at the top right, with
 /// an arrow pointing out of it. Drawn rather than shipped as an image so it
@@ -271,14 +380,24 @@ protected:
         const auto login = this->property("paint-login").toString().toLower();
         const bool isKick = this->property("paint-kick").toBool();
         auto *app = tryGetApp();
-        if (!app || login.isEmpty() ||
-            !getSettings()->displaySevenTVPaints)
+        QString tooltip;
+        if (this->shouldElide_ && this->elidedText_ != this->text_)
         {
-            return Label::event(event);
+            tooltip = this->text_.toHtmlEscaped();
         }
-
-        const auto paint = app->getSeventvPaints()->getPaint(login, isKick);
-        const auto tooltip = paint ? paint->getTooltip() : QString{};
+        if (app && !login.isEmpty() && getSettings()->displaySevenTVPaints)
+        {
+            const auto paint = app->getSeventvPaints()->getPaint(login, isKick);
+            const auto paintTooltip = paint ? paint->getTooltip() : QString{};
+            if (!paintTooltip.isEmpty())
+            {
+                if (!tooltip.isEmpty())
+                {
+                    tooltip += QStringLiteral("<br>");
+                }
+                tooltip += paintTooltip;
+            }
+        }
         if (tooltip.isEmpty())
         {
             return Label::event(event);
@@ -773,7 +892,7 @@ protected:
         const auto paintedTop = baseline - margins.top() - metrics.ascent();
 
         painter.setFont(this->font());
-        painter.setPen(this->theme->window.text);
+        painter.setPen(this->palette().windowText().color());
         painter.drawText(QPointF(prefixX, baseline), prefix);
 
         const auto fallback = this->userColor_.isValid()
@@ -833,120 +952,6 @@ private:
     bool paintLoaded_ = false;
 };
 
-class NameHistoryMenuRow final : public QWidget
-{
-public:
-    NameHistoryMenuRow(QString login, QString leftText, QString rightText,
-                       QWidget *parent)
-        : QWidget(parent)
-        , login_(std::move(login))
-    {
-        this->setCursor(Qt::PointingHandCursor);
-        this->setMouseTracking(true);
-        this->setToolTip("Click to copy " + this->login_);
-
-        const auto metrics = this->fontMetrics();
-        const auto loginWidth =
-            std::max(metrics.horizontalAdvance("koplayzenthraquiluxmorive") + 8,
-                     132);
-        const auto dateWidth =
-            metrics.horizontalAdvance("Sep 30, 2026") + 8;
-        const auto dashWidth = metrics.horizontalAdvance("-") + 8;
-
-        auto *layout = new QGridLayout(this);
-        layout->setContentsMargins(8, 2, 8, 2);
-        layout->setHorizontalSpacing(4);
-        layout->setVerticalSpacing(0);
-
-        auto *loginLabel = new QLabel(
-            metrics.elidedText(this->login_, Qt::ElideRight, loginWidth),
-            this);
-        loginLabel->setFixedWidth(loginWidth);
-        loginLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-        loginLabel->setToolTip(this->login_);
-        layout->addWidget(loginLabel, 0, 0, Qt::AlignVCenter);
-
-        auto *leftLabel = new QLabel(std::move(leftText), this);
-        leftLabel->setFixedWidth(dateWidth);
-        leftLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        leftLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-        layout->addWidget(leftLabel, 0, 1, Qt::AlignVCenter);
-
-        auto *dashLabel = new QLabel("-", this);
-        dashLabel->setFixedWidth(dashWidth);
-        dashLabel->setAlignment(Qt::AlignCenter);
-        dashLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-        layout->addWidget(dashLabel, 0, 2, Qt::AlignVCenter);
-
-        auto *rightLabel = new QLabel(std::move(rightText), this);
-        rightLabel->setFixedWidth(dateWidth);
-        rightLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        rightLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
-        layout->addWidget(rightLabel, 0, 3, Qt::AlignVCenter);
-
-        const auto height = std::max(metrics.height() + 6, 22);
-        this->setFixedSize(loginWidth + dateWidth * 2 + dashWidth + 36,
-                           height);
-    }
-
-protected:
-    bool event(QEvent *event) override
-    {
-        if (event->type() == QEvent::Enter)
-        {
-            this->hovered_ = true;
-            this->update();
-        }
-        else if (event->type() == QEvent::Leave)
-        {
-            this->hovered_ = false;
-            this->update();
-        }
-
-        return QWidget::event(event);
-    }
-
-    void paintEvent(QPaintEvent *event) override
-    {
-        if (this->hovered_)
-        {
-            QPainter painter(this);
-            auto highlight = this->palette().color(QPalette::Highlight);
-            highlight.setAlpha(70);
-            painter.fillRect(this->rect(), highlight);
-        }
-
-        QWidget::paintEvent(event);
-    }
-
-    void mouseReleaseEvent(QMouseEvent *event) override
-    {
-        if (event->button() != Qt::LeftButton)
-        {
-            QWidget::mouseReleaseEvent(event);
-            return;
-        }
-
-        crossPlatformCopy(this->login_);
-        QToolTip::showText(event->globalPosition().toPoint(),
-                           QString("Copied %1").arg(this->login_), this);
-
-        for (auto *widget = this->parentWidget(); widget != nullptr;
-             widget = widget->parentWidget())
-        {
-            if (auto *menu = qobject_cast<QMenu *>(widget))
-            {
-                menu->close();
-                break;
-            }
-        }
-    }
-
-private:
-    QString login_;
-    bool hovered_ = false;
-};
-
 class ClickableColorRow final : public Button
 {
 public:
@@ -984,14 +989,15 @@ LabelType *addCopyableLabel(LayoutCreator<QHBoxLayout> box,
                             PixmapButton **copyButton = nullptr)
 {
     auto label = box.emplace<LabelType>();
-    auto button = box.emplace<PixmapButton>();
+    auto button = box.emplace<UsercardButton<PixmapButton>>();
     if (copyButton != nullptr)
     {
         button.assign(copyButton);
     }
     button->setPixmap(getApp()->getThemes()->buttons.copy);
-    button->setScaleIndependentSize(18, 18);
+    button->setScaleIndependentSize(24, 24);
     button->setDim(DimButton::Dim::Lots);
+    button->setAccessibleName(tooltip);
     button->setToolTip(tooltip);
     QObject::connect(
         button.getElement(), &Button::leftClicked,
@@ -1548,6 +1554,14 @@ QDateTime oldestUsercardMessageTime(const ChannelPtr &channel)
     }
 
     return oldest;
+}
+
+size_t usercardHistoryMessageLimit()
+{
+    const auto *settings = getSettings();
+    return std::min(
+        sanitizeScrollbackLimit(settings->scrollbackUsercardLimit.getValue()),
+        sanitizeScrollbackLimit(settings->scrollbackSplitLimit.getValue()));
 }
 
 qreal usercardMessagePreloadDistance(const Scrollbar &scrollbar)
@@ -2195,6 +2209,62 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                 this->updateAvatarUrl();
             });
 
+        auto *profileTools = new QToolButton(this);
+        profileTools->setText(QStringLiteral("Tools"));
+        profileTools->setAccessibleName(QStringLiteral("Profile tools"));
+        profileTools->setToolTip(QStringLiteral(
+            "View saved messages or edit a private label for this account."));
+        profileTools->setAutoRaise(true);
+        profileTools->setPopupMode(QToolButton::InstantPopup);
+        profileTools->setFocusPolicy(Qt::StrongFocus);
+        this->ui_.profileTools = profileTools;
+
+        auto *profileMenu = new QMenu(profileTools);
+        auto *savedMessages = profileMenu->addAction(
+            QStringLiteral("Saved messages from this account…"));
+        auto *personalLabel = profileMenu->addAction(
+            QStringLiteral("Edit private chatter label…"));
+        profileTools->setMenu(profileMenu);
+        avatarBox->addWidget(profileTools, 0, Qt::AlignLeft);
+        profileTools->hide();
+
+        QObject::connect(profileMenu, &QMenu::aboutToShow, this,
+                         [this, savedMessages, personalLabel] {
+                             const auto generation = QVariant::fromValue(
+                                 this->userDataRequestGeneration_);
+                             const bool allowed = this->canUseProfileTools();
+                             savedMessages->setData(generation);
+                             personalLabel->setData(generation);
+                             savedMessages->setEnabled(allowed);
+                             personalLabel->setEnabled(
+                                 allowed && getSettings()->isSaveEnabled());
+                         });
+        const auto isCurrentProfileAction = [this](const QAction &action) {
+            return action.data().toULongLong() ==
+                       this->userDataRequestGeneration_ &&
+                   this->canUseProfileTools();
+        };
+        QObject::connect(savedMessages, &QAction::triggered, this,
+                         [this, savedMessages, isCurrentProfileAction] {
+                             if (isCurrentProfileAction(*savedMessages))
+                             {
+                                 SavedMessagesDialog::showForTwitchAuthor(
+                                     this->split_->window(), this->userName_);
+                             }
+                         });
+        QObject::connect(personalLabel, &QAction::triggered, this,
+                         [this, personalLabel, isCurrentProfileAction] {
+                             if (isCurrentProfileAction(*personalLabel) &&
+                                 getSettings()->isSaveEnabled())
+                             {
+                                 showChatterLabels(
+                                     this->split_->window(),
+                                     getApp()->getPaths().miscDirectory,
+                                     QStringLiteral("Twitch"), this->userName_,
+                                     /*respectStreamerMode=*/true);
+                             }
+                         });
+
         auto vbox = head.emplace<QVBoxLayout>();
         vbox->setAlignment(Qt::AlignTop);
         {
@@ -2203,12 +2273,12 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                 auto box = vbox.emplace<QHBoxLayout>()
                                .withoutMargin()
                                .withoutSpacing();
-                this->ui_.identityHeader = box.getElement();
-
                 this->ui_.nameLabel =
                     addCopyableLabel<PaintTooltipLabel>(box, "Copy name");
                 this->ui_.nameLabel->setFontStyle(FontStyle::UiMediumBold);
                 this->ui_.nameLabel->setPadding(QMargins(8, 0, 1, 0));
+                this->ui_.nameLabel->setShouldElide(true);
+                box->setStretchFactor(this->ui_.nameLabel, 1);
                 this->ui_.liveIndicator = new LiveIndicator;
                 this->ui_.liveIndicator->hide();
                 // addCopyableLabel adds the copy button last -> add the indicator before that
@@ -2216,37 +2286,22 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                 box->insertItem(box->count() - 1,
                                 ScalingSpacerItem::horizontal(7));
                 auto nameHistory =
-                    box.emplace<LabelButton>("aka", this, QSize{4, 0})
+                    box.emplace<UsercardButton<LabelButton>>("Names", this,
+                                                             QSize{5, 4})
                         .assign(&this->ui_.nameHistoryButton);
-                nameHistory->setToolTip("Show name history");
+                nameHistory->setAccessibleName("Previous Twitch usernames");
+                nameHistory->setToolTip("Show previous usernames from Best Logs");
                 nameHistory->hide();
                 QObject::connect(nameHistory.getElement(),
                                  &Button::leftClicked, [this] {
                                      this->showNameHistoryMenu();
                                  });
                 box->addSpacing(5);
-                box->addStretch(1);
-
-                this->ui_.localizedNameIndex = box->count();
-                this->ui_.localizedNameLabel =
-                    addCopyableLabel(box, "Copy localized name",
-                                     &this->ui_.localizedNameCopyButton);
-                this->ui_.localizedNameLabel->setFontStyle(
-                    FontStyle::UiMediumBold);
-                box->addSpacing(5);
-                box->addStretch(1);
-
-                auto palette = QPalette();
-                palette.setColor(QPalette::WindowText, QColor("#aaa"));
-                this->ui_.userIDLabel = addCopyableLabel(box, "Copy ID");
-                this->ui_.userIDLabel->setPalette(palette);
-
-                this->ui_.localizedNameLabel->setVisible(false);
-                this->ui_.localizedNameCopyButton->setVisible(false);
 
                 auto *userActions = new DrawnButton(
                     DrawnButton::Symbol::Kebab, {}, this);
-                userActions->setScaleIndependentSize(24, 24);
+                userActions->setScaleIndependentSize(30, 30);
+                userActions->setAccessibleName("More profile actions");
                 userActions->setToolTip("More actions");
                 this->ui_.userActions = userActions;
                 box->addWidget(userActions);
@@ -2292,6 +2347,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                                     self->followStatusKnown_ = false;
                                     self->followStatusRequestInFlight_ = false;
                                     self->followMutationInFlight_ = false;
+                                    self->reloadUsercardMessagesForContextChange();
                                     self->resetUsercardInfoRows();
                                     self->updateUserData();
                                 }
@@ -2338,15 +2394,19 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                         });
             }
 
-            auto *handleRow = new BaseWidget(this);
-            auto *handleLayout = new QHBoxLayout(handleRow);
-            handleLayout->setContentsMargins(0, 0, 0, 0);
-            handleLayout->setSpacing(0);
-            handleLayout->addStretch(1);
-            handleRow->hide();
-            this->ui_.handleRow = handleRow;
-            this->ui_.handleLayout = handleLayout;
-            vbox->addWidget(handleRow);
+            auto identityDetails = vbox.emplace<QHBoxLayout>()
+                                       .withoutMargin()
+                                       .withoutSpacing();
+            this->ui_.localizedNameLabel =
+                addCopyableLabel(identityDetails, "Copy localized name",
+                                 &this->ui_.localizedNameCopyButton);
+            this->ui_.localizedNameLabel->setShouldElide(true);
+            this->ui_.localizedNameLabel->hide();
+            this->ui_.localizedNameCopyButton->hide();
+            identityDetails->setStretchFactor(this->ui_.localizedNameLabel, 1);
+            this->ui_.userIDLabel = addCopyableLabel(identityDetails, "Copy ID");
+            this->ui_.userIDLabel->setShouldElide(true);
+            identityDetails->setStretchFactor(this->ui_.userIDLabel, 1);
 
             auto *badgeRow = new BaseWidget(this);
             // Fixed height (set by the strip, see syncHeight): when the rows
@@ -2483,67 +2543,79 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     layout->addWidget(profileHeader);
     layout.emplace<Line>(false);
 
-    // second line
-    auto user = layout.emplace<QHBoxLayout>().withoutMargin();
+    auto actions = layout.emplace<QHBoxLayout>().withoutMargin();
+    actions->setSpacing(4);
+    auto *tabs = new QWidget(this);
+    auto user = LayoutCreator(new FlowLayout(tabs, {0, 0, 2}));
+    actions->addWidget(tabs, 1);
+    auto roleButtons = actions.emplace<QHBoxLayout>().withoutMargin();
+    actions->setAlignment(roleButtons.getElement()->parentWidget(),
+                          Qt::AlignTop);
+    roleButtons->setSpacing(3);
     {
-        user->addStretch(1);
-        auto usercard = user.emplace<LabelButton>("Usercard", this)
+        using TabButton = UsercardButton<LabelButton>;
+        auto usercard = user.emplace<TabButton>("Usercard", this)
                             .assign(&this->ui_.usercardLabel);
-        auto comments = user.emplace<LabelButton>("Comments", this)
+        auto comments = user.emplace<TabButton>("Comments", this)
                             .assign(&this->ui_.commentsLabel);
         comments->hide();
-        auto userlogs = user.emplace<LabelButton>("Logs view", this)
+        auto userlogs = user.emplace<TabButton>("Logs view", this)
                             .assign(&this->ui_.userlogsLabel);
         userlogs->hide();
-        auto sevenTVUser = user.emplace<LabelButton>("7TV", this)
+        auto sevenTVUser = user.emplace<TabButton>("7TV", this)
                                .assign(&this->ui_.sevenTVUserLabel);
         sevenTVUser->setToolTip("Checking 7TV profile...");
         sevenTVUser->setEnabled(false);
         sevenTVUser->hide();
-        auto roles = user.emplace<LabelButton>("Roles", this)
+        auto roles = user.emplace<TabButton>("Roles", this)
                          .assign(&this->ui_.rolesLabel);
         roles->setToolTip("View roles and channels");
         roles->hide();
-        auto badges = user.emplace<LabelButton>("Badges", this)
+        auto badges = user.emplace<TabButton>("Badges", this)
                           .assign(&this->ui_.badgesLabel);
         // Underlined while open, rather than renamed to "Messages", so the
         // Badges tab never disappears; clicking it again goes back.
         badges->enableRichText();
         badges->setToolTip("View badge collection");
         badges->hide();
-        auto notesAction = user.emplace<LabelButton>("Notes", this)
+        auto notesAction = user.emplace<TabButton>("Notes", this)
                                .assign(&this->ui_.notesActionLabel);
         notesAction->hide();
-        auto blockAction = user.emplace<LabelButton>("Block", this)
+        auto blockAction = user.emplace<TabButton>("Block", this)
                                .assign(&this->ui_.blockActionLabel);
         blockAction->hide();
-        auto hideAction = user.emplace<LabelButton>("Hide", this)
+        auto hideAction = user.emplace<TabButton>("Hide", this)
                               .assign(&this->ui_.hideActionLabel);
         hideAction->hide();
         auto ignoreHighlightsAction =
-            user.emplace<LabelButton>("Ignore", this)
+            user.emplace<TabButton>("Ignore", this)
                 .assign(&this->ui_.ignoreHighlightsActionLabel);
         ignoreHighlightsAction->hide();
-        auto crossBanAction = user.emplace<LabelButton>("Cross ban", this)
+        auto crossBanAction = user.emplace<TabButton>("Cross ban", this)
                                   .assign(&this->ui_.crossBanActionLabel);
         crossBanAction->hide();
-        auto crossUnbanAction = user.emplace<LabelButton>("Cross unban", this)
+        auto crossUnbanAction = user.emplace<TabButton>("Cross unban", this)
                                     .assign(&this->ui_.crossUnbanActionLabel);
         crossUnbanAction->hide();
-        auto mod = user.emplace<PixmapButton>(this);
-        mod->setPixmap(getResources().buttons.mod);
-        mod->setScaleIndependentSize(30, 30);
-        auto unmod = user.emplace<PixmapButton>(this);
-        unmod->setPixmap(getResources().buttons.unmod);
-        unmod->setScaleIndependentSize(30, 30);
-        auto vip = user.emplace<PixmapButton>(this);
-        vip->setPixmap(getResources().buttons.vip);
-        vip->setScaleIndependentSize(30, 30);
-        auto unvip = user.emplace<PixmapButton>(this);
-        unvip->setPixmap(getResources().buttons.unvip);
-        unvip->setScaleIndependentSize(30, 30);
 
-        user->addStretch(1);
+        const auto &icons = getResources().buttons;
+        const std::array<QPixmap, INLINE_ROLE_TOGGLES.size()> roleIcons{
+            icons.mod, icons.vip, icons.leadMod};
+        for (std::size_t index = 0; index < INLINE_ROLE_TOGGLES.size(); ++index)
+        {
+            auto *button = roleButtons.emplace<UsercardButton<PixmapButton>>(this)
+                               .getElement();
+            this->inlineRoleButtons_[index] = button;
+            button->setPixmap(roleIcons[index]);
+            button->setScaleIndependentSize(34, 34);
+            button->setAccessibleName(
+                QString::fromLatin1(INLINE_ROLE_TOGGLES[index].name));
+            button->hide();
+            QObject::connect(button, &Button::leftClicked, this,
+                             [this, index] {
+                                 this->openInlineRoleToggle(index);
+                             });
+        }
 
         QObject::connect(usercard.getElement(), &Button::leftClicked,
                          this, [this] { this->openPlatformUsercard(); });
@@ -2603,62 +2675,8 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                                  QStringLiteral("/crossunban"));
                          });
 
-        QObject::connect(mod.getElement(), &Button::leftClicked, [this] {
-            QString value = "/mod " + this->userName_;
-            value = getApp()->getCommands()->execCommand(
-                value, this->underlyingChannel_, false);
-            this->underlyingChannel_->sendMessage(value);
-        });
-        QObject::connect(unmod.getElement(), &Button::leftClicked, [this] {
-            QString value = "/unmod " + this->userName_;
-            value = getApp()->getCommands()->execCommand(
-                value, this->underlyingChannel_, false);
-            this->underlyingChannel_->sendMessage(value);
-        });
-        QObject::connect(vip.getElement(), &Button::leftClicked, [this] {
-            QString value = "/vip " + this->userName_;
-            value = getApp()->getCommands()->execCommand(
-                value, this->underlyingChannel_, false);
-            this->underlyingChannel_->sendMessage(value);
-        });
-        QObject::connect(unvip.getElement(), &Button::leftClicked, [this] {
-            QString value = "/unvip " + this->userName_;
-            value = getApp()->getCommands()->execCommand(
-                value, this->underlyingChannel_, false);
-            this->underlyingChannel_->sendMessage(value);
-        });
-
-        // userstate
-        // We can safely ignore this signal connection since this is a private signal, and
-        // we only connect once
-        std::ignore = this->userStateChanged_.connect([this, mod, unmod, vip,
-                                                       unvip]() mutable {
-            TwitchChannel *twitchChannel =
-                dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
-
-            bool visibilityModButtons = false;
-
-            if (!this->isYouTube_ && !this->isTikTok_ && twitchChannel)
-            {
-                bool isMyself =
-                    QString::compare(getApp()
-                                         ->getAccounts()
-                                         ->twitch.getCurrent()
-                                         ->getUserName(),
-                                     this->userName_, Qt::CaseInsensitive) == 0;
-
-                const bool canManageRoles =
-                    twitchChannel->isBroadcaster() ||
-                    (getSettings()->showLeadModRoleButtons &&
-                     twitchChannel->isLeadMod());
-
-                visibilityModButtons =
-                    canManageRoles && !isMyself && !this->isBroadcaster_;
-            }
-            mod->setVisible(visibilityModButtons);
-            unmod->setVisible(visibilityModButtons);
-            vip->setVisible(visibilityModButtons);
-            unvip->setVisible(visibilityModButtons);
+        std::ignore = this->userStateChanged_.connect([this] {
+            this->refreshInlineRoleStatus();
             this->updateUserRolesContext();
             this->refreshUsercardActionPlacements();
         });
@@ -2720,10 +2738,14 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     logs->setContentsMargins(0, 0, 0, 0);
     logs->setSpacing(0);
     {
-        this->ui_.noMessagesLabel = new Label("No recent messages");
-        this->ui_.noMessagesLabel->setVisible(false);
-        this->ui_.noMessagesLabel->setSizePolicy(QSizePolicy::Expanding,
-                                                 QSizePolicy::Expanding);
+        auto *status = new QLabel(messagesPage);
+        status->setObjectName("UsercardMessageHistoryStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setAlignment(Qt::AlignCenter);
+        status->setWordWrap(true);
+        status->setContentsMargins(8, 5, 8, 5);
+        status->hide();
+        this->ui_.messageHistoryStatus = status;
 
         this->ui_.latestMessages =
             new ChannelView(this, this->split_, ChannelView::Context::UserCard,
@@ -2732,27 +2754,58 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
         this->ui_.latestMessages->setMinimumSize(430, 275);
         this->ui_.latestMessages->setSizePolicy(QSizePolicy::Expanding,
                                                 QSizePolicy::Expanding);
+        this->ui_.latestMessages->setAccessibleName("Recent chat messages");
+        this->ui_.latestMessages->setFocusPolicy(Qt::StrongFocus);
+        this->ui_.latestMessages->installEventFilter(this);
 
-        auto loadMore =
-            new LabelButton("Load more messages", this, QSize{8, 2});
-        loadMore->setVisible(false);
-        loadMore->setToolTip("Load older messages from Twitch mod logs");
+        auto *loadMore = new QPushButton(messagesPage);
+        loadMore->setObjectName("UsercardMessageHistoryAction");
+        loadMore->setMinimumHeight(32);
+        loadMore->setAutoDefault(false);
+        loadMore->hide();
         this->ui_.loadMoreMessages = loadMore;
 
-        QObject::connect(loadMore, &Button::leftClicked, this,
-                         [this] { this->requestMoreUsercardMessages(true); });
+        QObject::connect(loadMore, &QPushButton::clicked, this, [this] {
+            using Error = GqlUsercardHistoryError;
+            if (this->usercardMessagesError_ == Error::AuthenticationRequired ||
+                this->usercardMessagesError_ == Error::PermissionDenied)
+            {
+                SettingsDialog::showDialog(
+                    SettingsDialogPreference::MoltorinoAccounts);
+            }
+            else if (this->usercardMessagesError_ == Error::Unavailable)
+            {
+                this->openPlatformUsercard();
+            }
+            else
+            {
+                this->requestMoreUsercardMessages();
+            }
+        });
         this->usercardScrollConnection_ =
             std::make_unique<pajlada::Signals::ScopedConnection>(
                 this->ui_.latestMessages->getScrollBar()
                     .getDesiredValueChanged()
                     .connect([this] {
-                        this->maybeLoadMoreUsercardMessagesFromScroll();
+                        const auto value = this->ui_.latestMessages
+                                               ->getScrollBar()
+                                               .getDesiredValue();
+                        const bool movedUp =
+                            value < this->usercardPreviousScrollValue_;
+                        this->usercardPreviousScrollValue_ = value;
+                        if (movedUp &&
+                            QGuiApplication::mouseButtons().testFlag(
+                                Qt::LeftButton))
+                        {
+                            QTimer::singleShot(0, this, [this] {
+                                this->maybeLoadMoreUsercardMessagesFromScroll();
+                            });
+                        }
                     }));
 
+        logs->addWidget(status);
         logs->addWidget(this->ui_.loadMoreMessages);
-        logs->addWidget(this->ui_.noMessagesLabel);
         logs->addWidget(this->ui_.latestMessages);
-        logs->setAlignment(this->ui_.noMessagesLabel, Qt::AlignHCenter);
         logs->setAlignment(this->ui_.loadMoreMessages, Qt::AlignHCenter);
     }
     activityStack->addWidget(messagesPage);
@@ -2784,7 +2837,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     this->installEvents();
     this->updateUsercardStatusIcons();
     std::ignore = this->userStateChanged_.connect(
-        [this] { this->updateLoadMoreMessagesButton(); });
+        [this] { this->updateUsercardMessagesVisibility(); });
     std::ignore = this->userStateChanged_.connect(
         [this] { this->updateModeratorCommentsAvailability(); });
 
@@ -2869,11 +2922,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
         });
     this->signalHolder_.managedConnect(
         getApp()->getFonts()->fontChanged, [this] {
-            auto *paint = static_cast<UsercardPaintButton *>(
-                this->ui_.identityPaint);
-            paint->setFont(getApp()->getFonts()->getFont(
-                FontStyle::UiMedium, this->scale()));
-            paint->refreshAppearance();
+            this->applyCardAppearance();
         });
     getSettings()->displaySevenTVPaints.connect(
         [this](bool) {
@@ -2907,9 +2956,10 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
         },
         this->signalHolder_);
 
-    static_cast<UsercardPaintButton *>(this->ui_.identityPaint)
-        ->setFont(getApp()->getFonts()->getFont(FontStyle::UiMedium,
-                                                this->scale()));
+    connectUsercardAppearanceChanges(this->signalHolder_, [this] {
+        this->applyCardAppearance();
+    });
+    this->applyCardAppearance();
     this->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Policy::Ignored);
 }
 
@@ -2943,10 +2993,7 @@ void UserInfoPopup::themeChangedEvent()
     this->ui_.identityBadges->update();
     this->ui_.identityPaint->update();
     this->ui_.commentsView->refreshStyle(this->scale());
-    this->ui_.logsView->refreshStyle(this->scale());
-    this->ui_.rolesView->refreshStyle(this->scale());
-    this->ui_.badgesView->refreshStyle(this->scale());
-    this->refreshBadgeCountStyle();
+    this->applyCardAppearance();
 }
 
 bool UserInfoPopup::event(QEvent *event)
@@ -2978,17 +3025,53 @@ bool UserInfoPopup::event(QEvent *event)
     return DraggablePopup::event(event);
 }
 
+bool UserInfoPopup::eventFilter(QObject *object, QEvent *event)
+{
+    if (object == this->ui_.latestMessages && event->type() == QEvent::Wheel)
+    {
+        const auto *wheel = static_cast<QWheelEvent *>(event);
+        const auto vertical = wheel->pixelDelta().y() != 0
+                                  ? wheel->pixelDelta().y()
+                                  : wheel->angleDelta().y();
+        if (vertical > 0 && !wheel->modifiers().testFlag(Qt::ControlModifier))
+        {
+            QTimer::singleShot(0, this, [this] {
+                this->maybeLoadMoreUsercardMessagesFromScroll();
+            });
+        }
+    }
+    else if (object == this->ui_.latestMessages &&
+             event->type() == QEvent::KeyPress)
+    {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->modifiers() == Qt::NoModifier &&
+            (key->key() == Qt::Key_Up || key->key() == Qt::Key_PageUp ||
+             key->key() == Qt::Key_Home))
+        {
+            auto &bar = this->ui_.latestMessages->getScrollBar();
+            if (key->key() == Qt::Key_Home)
+            {
+                bar.scrollToTop();
+            }
+            else
+            {
+                bar.offset(key->key() == Qt::Key_Up
+                               ? -1.0
+                               : -std::max<qreal>(1.0, bar.getPageSize()));
+            }
+            this->maybeLoadMoreUsercardMessagesFromScroll();
+            return true;
+        }
+    }
+
+    return DraggablePopup::eventFilter(object, event);
+}
+
 void UserInfoPopup::scaleChangedEvent(float scale)
 {
     DraggablePopup::scaleChangedEvent(scale);
     this->updateSevenTVAvatarSize();
     this->themeChangedEvent();
-
-    auto *paint =
-        static_cast<UsercardPaintButton *>(this->ui_.identityPaint);
-    paint->setFont(getApp()->getFonts()->getFont(FontStyle::UiMedium,
-                                                 this->scale()));
-    paint->updateGeometry();
 
     QTimer::singleShot(20, this, [this] {
         this->applyPopupSize(this->minimumSizeHint());
@@ -3070,6 +3153,7 @@ void UserInfoPopup::installEvents()
                      [this]() {
                          this->updateNotes();
                          this->refreshAvatarVisibility();
+                         this->refreshProfileTools();
                      });
     getSettings()->streamerModeHideUsercardAvatars.connect(
         [this](bool) { this->refreshAvatarVisibility(); },
@@ -3154,7 +3238,7 @@ void UserInfoPopup::installEvents()
         this->signalHolder_);
     getSettings()->showUsercardLoadMoreMessagesButton.connect(
         [this](bool) {
-            this->updateLoadMoreMessagesButton();
+            this->updateUsercardMessagesVisibility();
         },
         this->signalHolder_);
     getSettings()->showModeratorCommentsButton.connect(
@@ -3217,14 +3301,10 @@ void UserInfoPopup::installEvents()
         this->signalHolder_);
     getSettings()->alwaysLoadMoreUsercardMessages.connect(
         [this](bool enabled) {
-            if (!enabled)
+            if (enabled)
             {
-                this->usercardMessagesLazyLoadEnabled_ = false;
-                this->updateLoadMoreMessagesButton();
-                return;
+                this->maybeStartUsercardMessageAutoLoad();
             }
-
-            this->maybeStartUsercardMessageAutoLoad();
         },
         this->signalHolder_);
     getSettings()->moltorinoAuthAccounts.connect(
@@ -3232,9 +3312,8 @@ void UserInfoPopup::installEvents()
             this->loadTwitchFollowage();
             this->refreshFollowButton();
             this->ui_.commentsView->authenticationChanged();
+            this->reloadUsercardMessagesForContextChange();
             this->userStateChanged_.invoke();
-            this->updateLoadMoreMessagesButton();
-            this->maybeStartUsercardMessageAutoLoad();
         },
         this->signalHolder_);
 }
@@ -3471,11 +3550,13 @@ void UserInfoPopup::resetTargetState()
     this->twitchTargetRoleConnection_.reset();
     this->twitchRoomIdConnection_.reset();
     this->youtubeModerationStateConnection_.reset();
+    this->nameHistoryVerifiedLogin_.clear();
     this->resetNameHistory();
     this->platformRoles_.clear();
     this->identityMessageFallback_.reset();
     this->resetUsercardMessageLoader();
     this->clearSevenTVAvatar();
+    this->refreshProfileTools();
     this->seventvUserID_.clear();
     this->seventvUserLookupInFlight_ = false;
     this->seventvUserLookupFinished_ = false;
@@ -3512,29 +3593,9 @@ void UserInfoPopup::resetTargetState()
 
 void UserInfoPopup::updateIdentityLayout()
 {
-    if (this->isTikTok_)
-    {
-        if (this->ui_.handleLayout->indexOf(this->ui_.localizedNameLabel) < 0)
-        {
-            this->ui_.handleLayout->insertWidget(0, this->ui_.localizedNameLabel);
-            this->ui_.handleLayout->insertWidget(1, this->ui_.localizedNameCopyButton);
-        }
-        this->ui_.localizedNameLabel->setFontStyle(FontStyle::UiMedium);
-        this->ui_.localizedNameCopyButton->setToolTip("Copy handle");
-    }
-    else
-    {
-        if (this->ui_.identityHeader->indexOf(this->ui_.localizedNameLabel) < 0)
-        {
-            this->ui_.identityHeader->insertWidget(this->ui_.localizedNameIndex,
-                                                   this->ui_.localizedNameLabel);
-            this->ui_.identityHeader->insertWidget(this->ui_.localizedNameIndex + 1,
-                                                   this->ui_.localizedNameCopyButton);
-        }
-        this->ui_.localizedNameLabel->setFontStyle(FontStyle::UiMediumBold);
-        this->ui_.localizedNameCopyButton->setToolTip("Copy localized name");
-    }
-    this->ui_.handleRow->hide();
+    this->ui_.localizedNameCopyButton->setToolTip(
+        this->isTikTok_ || this->isYouTube_ ? "Copy handle"
+                                           : "Copy localized name");
 }
 
 std::function<void()> UserInfoPopup::actionForCurrentTarget(
@@ -3552,7 +3613,8 @@ std::function<void()> UserInfoPopup::actionForCurrentTarget(
 
 void UserInfoPopup::setData(const QString &name,
                             const ChannelPtr &contextChannel,
-                            const ChannelPtr &openingChannel)
+                            const ChannelPtr &openingChannel,
+                            const MessagePtr &badgeSource)
 {
     this->showActivityPage(ActivityPage::Messages);
     this->isYouTube_ = false;
@@ -3589,6 +3651,18 @@ void UserInfoPopup::setData(const QString &name,
     }
     this->isKick_ = this->underlyingChannel_->getType() == Channel::Type::Kick;
     this->resetTargetState();
+    if (!this->isKick_ && badgeSource &&
+        isTwitchUsercardBadgeSource(*badgeSource, this->userName_,
+                                   this->userId_))
+    {
+        // A message in a search or history view may have left the live room.
+        this->identityMessageFallback_ = badgeSource;
+        if (isTwitchNameHistoryUserId(badgeSource->userID))
+        {
+            // Resolve by ID so a reused login cannot retarget this card.
+            this->userId_ = badgeSource->userID;
+        }
+    }
     if (auto *twitchChannel =
             dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get()))
     {
@@ -3620,7 +3694,15 @@ void UserInfoPopup::setData(const QString &name,
                     }));
         this->twitchRoomIdConnection_ =
             std::make_unique<pajlada::Signals::ScopedConnection>(
-                twitchChannel->roomIdChanged.connect(queueUserStateUpdate));
+                twitchChannel->roomIdChanged.connect([self, queueUserStateUpdate] {
+                    queueUserStateUpdate();
+                    QTimer::singleShot(0, self, [self] {
+                        if (self)
+                        {
+                            self->reloadUsercardMessagesForContextChange();
+                        }
+                    });
+                }));
     }
 
     this->setWindowTitle(
@@ -4081,8 +4163,7 @@ void UserInfoPopup::updateUserRolesContext()
                                     available ? this->userName_ : QString{},
                                     this->twitchUserLookupFinished_);
     this->ui_.rolesView->setRoleManagementAvailable(
-        available && !this->userId_.isEmpty() &&
-        !this->userName_.isEmpty() && this->canShowRoleManagementMenu());
+        available && this->canShowRoleManagementMenu());
     if (!available && this->ui_.activityStack->currentWidget() ==
                           this->ui_.rolesView)
     {
@@ -4137,10 +4218,8 @@ void UserInfoPopup::updateBadgeCountRow(qsizetype globalBadges)
         return;
     }
     this->ui_.badgeCountLabel->setText(
-        // Same colour as the rest of the line; the underline marks the link.
-        QStringLiteral("%1 global <a href=\"badges\" style=\"color: %2;\">%3</a>")
+        QStringLiteral("%1 global <a href=\"badges\">%2</a>")
             .arg(QLocale().toString(static_cast<qlonglong>(globalBadges)),
-                 getTheme()->window.text.name(),
                  globalBadges == 1 ? QStringLiteral("badge")
                                    : QStringLiteral("badges")));
     this->ui_.badgeCountRow->show();
@@ -4169,6 +4248,110 @@ void UserInfoPopup::refitToContent()
     });
 }
 
+UsercardAppearance UserInfoPopup::currentAppearance() const
+{
+    return this->appearancePreview_ ? *this->appearancePreview_
+                                    : getUsercardAppearance();
+}
+
+void UserInfoPopup::applyCardAppearance()
+{
+    if (this->ui_.nameLabel == nullptr || this->ui_.identityPaint == nullptr)
+    {
+        return;
+    }
+    const auto appearance = this->currentAppearance();
+    const auto scale = this->scale();
+    auto *fonts = getApp()->getFonts();
+    const auto detailFont = usercardFont(
+        appearance, fonts->getFont(FontStyle::UiMedium, scale),
+        appearance.detailSize, scale);
+    auto actionFont = detailFont;
+    actionFont.setPointSizeF(std::max(detailFont.pointSizeF(), 12.0 * scale));
+    actionFont.setWeight(QFont::DemiBold);
+    for (auto *button : {this->ui_.usercardLabel, this->ui_.commentsLabel,
+                         this->ui_.userlogsLabel, this->ui_.sevenTVUserLabel,
+                         this->ui_.rolesLabel, this->ui_.badgesLabel,
+                         this->ui_.notesActionLabel, this->ui_.blockActionLabel,
+                         this->ui_.hideActionLabel,
+                         this->ui_.ignoreHighlightsActionLabel,
+                         this->ui_.crossBanActionLabel,
+                         this->ui_.crossUnbanActionLabel})
+    {
+        button->setFont(actionFont);
+        button->setPadding({qRound(5 * scale), qRound(6 * scale)});
+        button->setMinimumHeight(qRound(34 * scale));
+    }
+    this->ui_.timeoutWidget->setFont(actionFont);
+    this->ui_.nameHistoryButton->setFont(actionFont);
+    this->ui_.nameHistoryButton->setMinimumHeight(qRound(30 * scale));
+    this->ui_.profileTools->setFont(actionFont);
+    this->ui_.profileTools->setMinimumHeight(qRound(30 * scale));
+    this->ui_.messageHistoryStatus->setFont(detailFont);
+    this->ui_.loadMoreMessages->setFont(actionFont);
+    this->ui_.loadMoreMessages->setMinimumHeight(qRound(34 * scale));
+    this->ui_.logsView->refreshStyle(scale, detailFont);
+    this->ui_.rolesView->refreshStyle(scale, detailFont);
+    this->ui_.badgesView->refreshStyle(scale, detailFont);
+    const auto color = [this](const QColor &choice) {
+        return usercardTextColor(choice, this->theme->window.text,
+                                  this->theme->window.background);
+    };
+    this->ui_.nameLabel->setTextAppearance(
+        usercardFont(appearance, fonts->getFont(FontStyle::UiMediumBold, scale),
+                     appearance.usernameSize, scale),
+        color(appearance.usernameColor));
+    this->ui_.nameLabel->setMinimumWidth(qRound(45 * scale));
+
+    const auto detailColor = color(appearance.detailColor);
+    for (auto *label : {this->ui_.localizedNameLabel, this->ui_.userIDLabel,
+                        this->ui_.bioLabel, this->ui_.pronounsLabel,
+                        this->ui_.followerCountLabel, this->ui_.createdDateLabel,
+                        this->ui_.lastLiveLabel, this->ui_.statusLabel,
+                        this->ui_.chatterCountLabel, this->ui_.userColorLabel})
+    {
+        if (label)
+        {
+            label->setTextAppearance(detailFont, detailColor);
+        }
+    }
+    this->ui_.followageLabel->setTextAppearance(
+        detailFont, color(appearance.followingColor.isValid()
+                              ? appearance.followingColor
+                              : appearance.detailColor));
+    this->ui_.subageLabel->setTextAppearance(
+        detailFont, color(appearance.subscriberColor.isValid()
+                              ? appearance.subscriberColor
+                              : appearance.detailColor));
+
+    auto *paint = static_cast<UsercardPaintButton *>(this->ui_.identityPaint);
+    paint->setFont(detailFont);
+    paint->setScaleIndependentHeight(std::max(
+        18, qCeil((paint->fontMetrics().height() + 4 * scale) / scale)));
+    auto palette = paint->palette();
+    palette.setColor(QPalette::WindowText, detailColor);
+    paint->setPalette(palette);
+    paint->refreshAppearance();
+
+    this->refreshBadgeCountStyle();
+    this->refitToContent();
+}
+
+void UserInfoPopup::showCardAppearance()
+{
+    if (this->appearanceDialog_)
+    {
+        this->appearanceDialog_->raise();
+        this->appearanceDialog_->activateWindow();
+        return;
+    }
+    this->appearanceDialog_ = openUsercardAppearanceEditor(
+        this, [this](std::optional<UsercardAppearance> appearance) {
+            this->appearancePreview_ = std::move(appearance);
+            this->applyCardAppearance();
+        });
+}
+
 void UserInfoPopup::refreshBadgeCountStyle()
 {
     if (this->ui_.badgeCountRow == nullptr)
@@ -4176,8 +4359,10 @@ void UserInfoPopup::refreshBadgeCountStyle()
         return;
     }
     const auto scale = this->scale();
-    const auto font =
-        getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
+    const auto appearance = this->currentAppearance();
+    const auto font = usercardFont(
+        appearance, getApp()->getFonts()->getFont(FontStyle::UiMedium, scale),
+        appearance.detailSize, scale);
     // Lined up with the Label rows above it, which pad 8px on the left.
     this->ui_.badgeCountRow->layout()->setContentsMargins(
         static_cast<int>(8 * scale), 0, static_cast<int>(8 * scale), 0);
@@ -4185,7 +4370,13 @@ void UserInfoPopup::refreshBadgeCountStyle()
     this->ui_.badgeProfileButton->setFont(font);
     // The "open in new tab" icon, sized to the text, in the card's text
     // colour, with a faint highlight on hover.
-    const auto text = getTheme()->window.text;
+    const auto text = usercardTextColor(appearance.detailColor,
+                                       this->theme->window.text,
+                                       this->theme->window.background);
+    auto palette = this->ui_.badgeCountLabel->palette();
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Link, text);
+    this->ui_.badgeCountLabel->setPalette(palette);
     auto hover = text;
     hover.setAlphaF(0.12);
     const int iconSize = std::max(10, static_cast<int>(
@@ -4248,6 +4439,10 @@ void UserInfoPopup::showActivityPage(ActivityPage page)
         widget = this->ui_.badgesView;
     }
     this->ui_.activityStack->setCurrentWidget(widget);
+    if (page == ActivityPage::Messages)
+    {
+        this->maybeStartUsercardMessageAutoLoad();
+    }
 
     const bool commentsShown = page == ActivityPage::Comments;
     const bool logsShown = page == ActivityPage::Logs;
@@ -4442,45 +4637,88 @@ void UserInfoPopup::updateLatestMessages()
 
 void UserInfoPopup::updateUsercardMessagesVisibility()
 {
+    using Error = GqlUsercardHistoryError;
     const bool hasMessages = this->usercardMessagesChannel_ &&
                              this->usercardMessagesChannel_->hasMessages();
-    const bool hadMessages = this->ui_.latestMessages->isVisible();
-    const bool hadNoMessagesLabel = this->ui_.noMessagesLabel->isVisible();
-    const bool hadLoadMoreButton =
-        this->ui_.loadMoreMessages != nullptr &&
-        this->ui_.loadMoreMessages->isVisible();
-    const auto previousNoMessagesText = this->ui_.noMessagesLabel->getText();
-    QString noMessagesText;
+    auto *status = this->ui_.messageHistoryStatus;
+    auto *button = this->ui_.loadMoreMessages;
+    QString statusText;
+    QString buttonText;
+    bool enableAction = true;
+
     if (this->usercardMessagesLoading_)
     {
-        noMessagesText = QStringLiteral("Loading messages...");
+        statusText = "Loading older messages…";
     }
-    else if (this->usercardMessagesAuthRequired_)
+    else if (this->usercardMessagesError_ == Error::AuthenticationRequired)
     {
-        noMessagesText =
-            QStringLiteral("Connect a moderator account for older messages");
+        statusText = "Sign in or refresh your Twitch login in Authentication "
+                     "to load older messages.";
+        buttonText = "Open authentication settings";
     }
-    else if (!this->usercardMessagesError_.isEmpty())
+    else if (this->usercardMessagesError_ == Error::PermissionDenied)
     {
-        noMessagesText = QStringLiteral("Older messages couldn't be loaded");
+        statusText = "Older messages require broadcaster or moderator access "
+                     "in this channel. Refresh your account if you have access.";
+        buttonText = "Open authentication settings";
+    }
+    else if (this->usercardMessagesError_ == Error::Unavailable)
+    {
+        statusText = "Twitch chat history is unavailable in MuggyRino.";
+        buttonText = "Open profile card on Twitch";
+    }
+    else if (this->usercardMessagesError_)
+    {
+        enableAction = this->usercardMessagesRetryAfter_.hasExpired();
+        statusText =
+            this->usercardMessagesError_ == Error::RateLimited
+                ? QStringLiteral("Twitch is receiving too many requests.")
+                : QStringLiteral("Twitch couldn’t load older messages.");
+        if (!enableAction)
+        {
+            statusText += " You can retry shortly.";
+        }
+        buttonText = "Retry loading older messages";
+    }
+    else if (!this->canLoadMoreUsercardMessages())
+    {
+        if (!hasMessages)
+        {
+            statusText = "No recent messages";
+        }
+    }
+    else if (!this->usercardMessagesHasNextPage_)
+    {
+        statusText =
+            hasMessages ? QStringLiteral("You’ve reached the oldest available messages.")
+                        : QStringLiteral("No older messages were found.");
+    }
+    else if (this->usercardMessagesChannel_ &&
+             this->usercardMessagesChannel_->countMessages() >=
+                 usercardHistoryMessageLimit())
+    {
+        statusText = "You’ve reached the profile card’s scrollback limit.";
     }
     else
     {
-        noMessagesText = QStringLiteral("No recent messages");
+        if (!hasMessages)
+        {
+            statusText = "No recent messages. Scroll up for Twitch history.";
+        }
+        if (getSettings()->showUsercardLoadMoreMessagesButton)
+        {
+            buttonText = "Load older messages";
+        }
     }
 
-    this->ui_.latestMessages->setVisible(hasMessages);
-    this->ui_.noMessagesLabel->setText(noMessagesText);
-    this->ui_.noMessagesLabel->setToolTip(this->usercardMessagesError_);
-    this->ui_.noMessagesLabel->setVisible(!hasMessages);
-    this->updateLoadMoreMessagesButton();
-
-    const bool hasLoadMoreButton =
-        this->ui_.loadMoreMessages != nullptr &&
-        this->ui_.loadMoreMessages->isVisible();
-    if (hadMessages != hasMessages || hadNoMessagesLabel != !hasMessages ||
-        hadLoadMoreButton != hasLoadMoreButton ||
-        previousNoMessagesText != noMessagesText)
+    const bool changed = status->text() != statusText ||
+                         button->text() != buttonText;
+    status->setText(statusText);
+    status->setVisible(!statusText.isEmpty());
+    button->setText(buttonText);
+    button->setVisible(!buttonText.isEmpty());
+    button->setEnabled(!buttonText.isEmpty() && enableAction);
+    if (changed)
     {
         this->applyPopupSize(this->sizeHint());
     }
@@ -4490,160 +4728,142 @@ void UserInfoPopup::resetUsercardMessageLoader()
 {
     ++this->usercardMessagesRequestGeneration_;
     this->usercardMessagesCursor_.clear();
-    this->usercardMessagesError_.clear();
+    this->usercardMessagesVisitedCursors_.clear();
+    this->usercardMessagesError_.reset();
+    this->usercardMessagesFailedAttempts_ = 0;
+    this->usercardMessagesRetryAfter_ = {};
     this->usercardMessagesLoading_ = false;
     this->usercardMessagesHasNextPage_ = true;
-    this->usercardMessagesLazyLoadEnabled_ =
-        getSettings()->alwaysLoadMoreUsercardMessages;
-    this->usercardMessagesAuthRequired_ = false;
     this->usercardMessagesChannel_.reset();
     this->refreshConnection_.reset();
     this->usercardMessageReplacementConnection_.reset();
     this->usercardMessagesClearedConnection_.reset();
     this->ui_.latestMessages->setChannel(Channel::getEmpty());
     this->updateUsercardMessagesVisibility();
-    this->updateLoadMoreMessagesButton();
+}
+
+void UserInfoPopup::reloadUsercardMessagesForContextChange()
+{
+    if (!this->underlyingChannel_ ||
+        !this->underlyingChannel_->isTwitchChannel() ||
+        this->userName_.isEmpty())
+    {
+        return;
+    }
+
+    this->resetUsercardMessageLoader();
+    this->updateLatestMessages();
 }
 
 bool UserInfoPopup::canLoadMoreUsercardMessages() const
 {
-    if (this->isKick_ || this->isYouTube_ || this->isTikTok_ ||
-        this->userName_.isEmpty() || this->userId_.isEmpty() ||
-        !this->underlyingChannel_)
-    {
-        return false;
-    }
-
-    auto *twitchChannel =
+    auto *channel =
         dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
-    if (twitchChannel == nullptr || twitchChannel->roomId().isEmpty())
-    {
-        return false;
-    }
-
-    return true;
-}
-
-void UserInfoPopup::updateLoadMoreMessagesButton()
-{
-    auto *button = this->ui_.loadMoreMessages;
-    if (button == nullptr)
-    {
-        return;
-    }
-
-    const bool canLoad = getSettings()->showUsercardLoadMoreMessagesButton &&
-                         this->canLoadMoreUsercardMessages() &&
-                         this->usercardMessagesHasNextPage_ &&
-                         !this->usercardMessagesLazyLoadEnabled_;
-    button->setVisible(canLoad);
-    button->setEnabled(canLoad && !this->usercardMessagesLoading_);
-
-    if (this->usercardMessagesLoading_)
-    {
-        button->setText("Loading messages...");
-        button->setToolTip("Loading older messages from Twitch mod logs");
-    }
-    else
-    {
-        button->setText(this->usercardMessagesError_.isEmpty()
-                            ? "Load more messages"
-                            : "Try again");
-        button->setToolTip(this->usercardMessagesError_.isEmpty()
-                               ? "Load older messages from Twitch mod logs"
-                               : this->usercardMessagesError_);
-    }
+    return channel && !channel->roomId().isEmpty() &&
+           !channel->isAnonymous() && !this->userName_.isEmpty() &&
+           !this->userId_.isEmpty() && !this->isKick_ && !this->isYouTube_ &&
+           !this->isTikTok_;
 }
 
 void UserInfoPopup::maybeStartUsercardMessageAutoLoad()
 {
-    if (!getSettings()->alwaysLoadMoreUsercardMessages ||
-        !this->canLoadMoreUsercardMessages() ||
-        !this->usercardMessagesHasNextPage_)
+    if (getSettings()->alwaysLoadMoreUsercardMessages &&
+        this->ui_.activityStack->currentWidget() == this->ui_.messagesPage &&
+        this->usercardMessagesCursor_.isEmpty() &&
+        !this->usercardMessagesError_)
     {
-        return;
+        this->requestMoreUsercardMessages();
     }
-
-    this->usercardMessagesLazyLoadEnabled_ = true;
-    this->updateLoadMoreMessagesButton();
-
-    const bool hasMessages = this->usercardMessagesChannel_ &&
-                             this->usercardMessagesChannel_->hasMessages();
-    if (!hasMessages)
-    {
-        this->requestMoreUsercardMessages(false);
-        return;
-    }
-
-    this->maybeLoadMoreUsercardMessagesFromScroll();
 }
 
-void UserInfoPopup::requestMoreUsercardMessages(bool enableLazyLoadOnSuccess)
+void UserInfoPopup::requestMoreUsercardMessages()
 {
+    using Error = GqlUsercardHistoryError;
     if (this->usercardMessagesLoading_ ||
         !this->canLoadMoreUsercardMessages() ||
-        !this->usercardMessagesHasNextPage_)
+        !this->usercardMessagesHasNextPage_ ||
+        !this->usercardMessagesRetryAfter_.hasExpired() ||
+        (this->usercardMessagesChannel_ &&
+         this->usercardMessagesChannel_->countMessages() >=
+             usercardHistoryMessageLimit()))
     {
         return;
     }
 
-    this->usercardMessagesError_.clear();
-    this->usercardMessagesAuthRequired_ = false;
+    const auto *channel =
+        static_cast<TwitchChannel *>(this->underlyingChannel_.get());
+    const auto auth = MoltorinoAuth::resolveSelectedUserToken();
+    if (!auth.hasToken())
+    {
+        this->setUsercardMessagesError(Error::AuthenticationRequired);
+        return;
+    }
+
+    if (!channel->hasModRights() && auth.userId != channel->roomId())
+    {
+        const auto knownModerator = MoltorinoAuth::resolveModerationToken(
+            channel->roomId(), channel->getName());
+        if (knownModerator.userId != auth.userId ||
+            !knownModerator.hasToken())
+        {
+            this->setUsercardMessagesError(Error::PermissionDenied);
+            return;
+        }
+    }
+
+    this->usercardMessagesError_.reset();
     this->usercardMessagesLoading_ = true;
     this->updateUsercardMessagesVisibility();
-    this->fetchMoreUsercardMessages(2, enableLazyLoadOnSuccess);
+    this->fetchMoreUsercardMessages(2, auth);
 }
 
 void UserInfoPopup::maybeLoadMoreUsercardMessagesFromScroll()
 {
-    if (!this->usercardMessagesLazyLoadEnabled_ ||
-        this->usercardMessagesLoading_ ||
-        !this->usercardMessagesHasNextPage_)
+    if (!this->ui_.messagesPage->isVisible() ||
+        this->usercardMessagesError_)
     {
         return;
     }
 
     auto &scrollbar = this->ui_.latestMessages->getScrollBar();
-    if (scrollbar.getDesiredValue() >
+    if (scrollbar.getDesiredValue() <=
         scrollbar.getMinimum() + usercardMessagePreloadDistance(scrollbar))
     {
-        return;
+        this->requestMoreUsercardMessages();
+    }
+}
+
+void UserInfoPopup::setUsercardMessagesError(GqlUsercardHistoryError error)
+{
+    using Error = GqlUsercardHistoryError;
+    this->usercardMessagesError_ = error;
+    this->usercardMessagesLoading_ = false;
+    if (error == Error::RateLimited || error == Error::RequestFailed)
+    {
+        const int exponent =
+            std::min(this->usercardMessagesFailedAttempts_, 4);
+        this->usercardMessagesFailedAttempts_ = exponent + 1;
+        const auto delay = std::chrono::milliseconds(
+            error == Error::RateLimited ? 30'000 : (2'000 << exponent));
+        this->usercardMessagesRetryAfter_ =
+            QDeadlineTimer(delay, Qt::PreciseTimer);
+        const auto generation = this->usercardMessagesRequestGeneration_;
+        QTimer::singleShot(delay, Qt::PreciseTimer, this, [this, generation] {
+            if (this->usercardMessagesRequestGeneration_ == generation)
+            {
+                this->updateUsercardMessagesVisibility();
+            }
+        });
     }
 
-    this->requestMoreUsercardMessages(false);
+    this->updateUsercardMessagesVisibility();
 }
 
 void UserInfoPopup::fetchMoreUsercardMessages(int emptyPageSkipsLeft,
-                                              bool enableLazyLoadOnSuccess)
+                                              const MoltorinoAuthToken &auth)
 {
-    auto *twitchChannel =
-        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
-    if (twitchChannel == nullptr)
-    {
-        this->usercardMessagesLazyLoadEnabled_ = false;
-        this->usercardMessagesAuthRequired_ = true;
-        this->usercardMessagesLoading_ = false;
-        this->updateUsercardMessagesVisibility();
-        return;
-    }
-
-    QString authError;
-    const auto auth = MoltorinoAuth::resolveModerationToken(
-        twitchChannel->roomId(), twitchChannel->getName(), &authError);
-    if (!auth.hasToken() || (auth.legacy && !twitchChannel->hasModRights()))
-    {
-        this->usercardMessagesError_ =
-            authError.isEmpty()
-                ? MoltorinoAuth::authRequiredMessage(
-                      "loading older messages")
-                : authError;
-        this->usercardMessagesAuthRequired_ = true;
-        this->usercardMessagesLazyLoadEnabled_ = false;
-        this->usercardMessagesLoading_ = false;
-        this->updateUsercardMessagesVisibility();
-        return;
-    }
-
+    const auto *twitchChannel =
+        static_cast<TwitchChannel *>(this->underlyingChannel_.get());
     const auto generation = this->usercardMessagesRequestGeneration_;
     const auto channelId = twitchChannel->roomId();
     const auto channelName = twitchChannel->getName();
@@ -4654,20 +4874,48 @@ void UserInfoPopup::fetchMoreUsercardMessages(int emptyPageSkipsLeft,
     const QPointer<UserInfoPopup> self(this);
 
     TwitchGql::getUsercardMessagesBySender(
-        channelId, targetUserId, cursor, auth.token,
-        [self, generation, targetUserId, channelName, emptyPageSkipsLeft,
-         oldestLoadedMessage, enableLazyLoadOnSuccess, cursor](
-            GqlUsercardMessagePage page) mutable {
+        channelId, targetUserId, cursor,
+        {.oauthToken = auth.token, .clientId = auth.clientId},
+        [self, generation, targetUserId, channelId, channelName, auth,
+         emptyPageSkipsLeft, oldestLoadedMessage](
+            GqlUsercardHistoryResult result) {
             if (!self || generation != self->usercardMessagesRequestGeneration_ ||
-                self->userId_ != targetUserId)
+                self->userId_ != targetUserId ||
+                getApp()->getAccounts()->twitch.getCurrent()->getUserId() !=
+                    auth.userId)
             {
                 return;
             }
 
+            auto *renderChannel = dynamic_cast<TwitchChannel *>(
+                self->underlyingChannel_.get());
+            if (!renderChannel || renderChannel->roomId() != channelId)
+            {
+                return;
+            }
+
+            if (const auto *error =
+                    std::get_if<GqlUsercardHistoryError>(&result))
+            {
+                self->setUsercardMessagesError(*error);
+                return;
+            }
+
+            auto &page = std::get<GqlUsercardMessagePage>(result);
+            if (page.hasNextPage &&
+                self->usercardMessagesVisitedCursors_.contains(page.nextCursor))
+            {
+                self->setUsercardMessagesError(
+                    GqlUsercardHistoryError::Unavailable);
+                return;
+            }
+
             self->usercardMessagesCursor_ = page.nextCursor;
-            self->usercardMessagesHasNextPage_ =
-                page.hasNextPage && !page.nextCursor.isEmpty() &&
-                page.nextCursor != cursor;
+            self->usercardMessagesHasNextPage_ = page.hasNextPage;
+            if (page.hasNextPage)
+            {
+                self->usercardMessagesVisitedCursors_.push_back(page.nextCursor);
+            }
 
             if (!self->usercardMessagesChannel_)
             {
@@ -4681,23 +4929,21 @@ void UserInfoPopup::fetchMoreUsercardMessages(int emptyPageSkipsLeft,
 
             std::vector<MessagePtr> messages;
             messages.reserve(static_cast<size_t>(page.messages.size()));
-            auto *renderChannel = dynamic_cast<TwitchChannel *>(
-                self->underlyingChannel_.get());
+            QSet<QString> addedIds;
             for (auto it = page.messages.crbegin(); it != page.messages.crend();
                  ++it)
             {
                 const auto sentAt = parseIvrTimestamp(it->sentAt);
-                if (oldestLoadedMessage.isValid() && sentAt.isValid() &&
-                    sentAt >= oldestLoadedMessage)
+                if ((!it->senderId.isEmpty() && it->senderId != targetUserId) ||
+                    (oldestLoadedMessage.isValid() && sentAt.isValid() &&
+                     sentAt > oldestLoadedMessage) ||
+                    addedIds.contains(it->id) ||
+                    self->usercardMessagesChannel_->findMessageByID(it->id))
                 {
                     continue;
                 }
 
-                if (self->usercardMessagesChannel_->findMessageByID(it->id))
-                {
-                    continue;
-                }
-
+                addedIds.insert(it->id);
                 messages.push_back(makeUsercardModLogMessage(
                     *it, renderChannel, channelName, targetUserId));
             }
@@ -4708,48 +4954,18 @@ void UserInfoPopup::fetchMoreUsercardMessages(int emptyPageSkipsLeft,
                     oldestUsercardMessageDate(self->usercardMessagesChannel_);
                 self->usercardMessagesChannel_->addMessagesAtStart(
                     withUsercardDateSeparators(messages, newerDate));
-                if (enableLazyLoadOnSuccess)
-                {
-                    self->usercardMessagesLazyLoadEnabled_ = true;
-                }
-                self->usercardMessagesLoading_ = false;
-                self->usercardMessagesError_.clear();
-                self->usercardMessagesAuthRequired_ = false;
-                self->updateUsercardMessagesVisibility();
-                QTimer::singleShot(0, self.data(), [self] {
-                    if (self)
-                    {
-                        self->maybeLoadMoreUsercardMessagesFromScroll();
-                    }
-                });
-                return;
             }
-
-            if (self->usercardMessagesHasNextPage_ &&
-                emptyPageSkipsLeft > 0)
+            else if (self->usercardMessagesHasNextPage_ &&
+                     emptyPageSkipsLeft > 0 &&
+                     self->ui_.activityStack->currentWidget() ==
+                         self->ui_.messagesPage)
             {
-                self->fetchMoreUsercardMessages(emptyPageSkipsLeft - 1,
-                                                enableLazyLoadOnSuccess);
+                self->fetchMoreUsercardMessages(emptyPageSkipsLeft - 1, auth);
                 return;
             }
 
             self->usercardMessagesLoading_ = false;
-            self->updateUsercardMessagesVisibility();
-        },
-        [self, generation](const QString &error) {
-            if (!self || generation != self->usercardMessagesRequestGeneration_)
-            {
-                return;
-            }
-
-            qCWarning(chatterinoWidget)
-                << "Failed to load usercard messages:" << error;
-            const auto normalized = MoltorinoAuth::normalizeAuthError(
-                "loading older messages", error);
-            self->usercardMessagesError_ = normalized;
-            self->usercardMessagesAuthRequired_ = normalized != error;
-            self->usercardMessagesLazyLoadEnabled_ = false;
-            self->usercardMessagesLoading_ = false;
+            self->usercardMessagesFailedAttempts_ = 0;
             self->updateUsercardMessagesVisibility();
         });
 }
@@ -4826,11 +5042,12 @@ void UserInfoPopup::updateUserData()
         this->seventvUserLookupFinished_ = true;
         this->refreshSevenTVUserButtonVisibility();
         this->twitchUserLookupFinished_ = true;
+        this->updateNameHistoryButton();
         this->updateModeratorCommentsAvailability();
         this->updateUserRolesContext();
         this->updateUserBadgesContext();
     };
-    const auto onUserFetched = [this, isCurrentRequest,
+    const auto onUserFetched = [this, isCurrentRequest, requestGeneration,
                                 currentUser](const HelixUser &user) {
         if (!isCurrentRequest())
         {
@@ -4839,13 +5056,16 @@ void UserInfoPopup::updateUserData()
 
         this->twitchUserLookupFinished_ = true;
         this->userId_ = user.id;
+        this->verifiedRoleTargetGeneration_ = requestGeneration;
+        this->verifiedRoleTargetLogin_ = user.login;
 
-        // Correct for when being opened with ID
-        if (this->userName_.isEmpty())
+        // An ID lookup can resolve a login that has changed since chat.
+        if (this->userName_.compare(user.login, Qt::CaseInsensitive) != 0)
         {
             this->userName_ = user.login;
             this->ui_.nameLabel->setProperty("paint-login", this->userName_);
             this->ui_.nameLabel->setText(user.login);
+            this->ui_.nameLabel->setProperty("copy-text", user.login);
 
             this->refreshTargetModerationStatus();
             this->userStateChanged_.invoke();
@@ -4856,6 +5076,7 @@ void UserInfoPopup::updateUserData()
         else
         {
             this->refreshIdentityBadges();
+            this->userStateChanged_.invoke();
         }
 
         this->updateModeratorCommentsAvailability();
@@ -4863,9 +5084,10 @@ void UserInfoPopup::updateUserData()
         this->updateUserRolesContext();
         this->updateUserBadgesContext();
 
+        this->nameHistoryVerifiedLogin_ = normalizeTwitchNameHistoryLogin(user.login);
         this->resetNameHistory();
         this->refreshFollowButton();
-        this->updateLoadMoreMessagesButton();
+        this->updateUsercardMessagesVisibility();
         this->maybeStartUsercardMessageAutoLoad();
         this->helixAvatarUrl_ = user.profileImageUrl;
         this->updateAvatarUrl();
@@ -5931,39 +6153,379 @@ QString UserInfoPopup::showProfilePictureContextMenu()
     return {};
 }
 
+namespace {
+
+bool isRoleLogin(const QString &login)
+{
+    const auto match = twitchUserNameRegexp().match(login);
+    return match.hasMatch() && match.capturedLength() == login.size() &&
+           std::ranges::all_of(login, [](QChar character) {
+               return character.unicode() < 128;
+           });
+}
+
+bool isRoleId(const QString &id)
+{
+    bool valid = false;
+    const auto value = id.toULongLong(&valid);
+    return valid && value != 0 && id == QString::number(value);
+}
+
+QString roleActionLabel(commands::ModVipAction action)
+{
+    using Action = commands::ModVipAction;
+    switch (action)
+    {
+        case Action::AddModerator:
+            return QStringLiteral("Add moderator");
+        case Action::RemoveModerator:
+            return QStringLiteral("Remove moderator");
+        case Action::AddVIP:
+            return QStringLiteral("Add VIP");
+        case Action::RemoveVIP:
+            return QStringLiteral("Remove VIP");
+        case Action::AddLeadModerator:
+            return QStringLiteral("Add lead moderator");
+        case Action::RemoveLeadModerator:
+            return QStringLiteral("Remove lead moderator");
+        case Action::AddEditor:
+            return QStringLiteral("Add editor");
+        case Action::RemoveEditor:
+            return QStringLiteral("Remove editor");
+    }
+    return {};
+}
+
+bool requiresRoleOwner(commands::ModVipAction action)
+{
+    using Action = commands::ModVipAction;
+    return action == Action::AddLeadModerator ||
+           action == Action::RemoveLeadModerator ||
+           action == Action::AddEditor || action == Action::RemoveEditor;
+}
+
+}  // namespace
+
+bool UserInfoPopup::RoleActionContext::canManage(
+    commands::ModVipAction action) const
+{
+    if (requiresRoleOwner(action))
+    {
+        return this->owner && this->hasSavedAccount;
+    }
+    return this->owner || (this->leadModerator && this->hasSavedAccount);
+}
+
+std::optional<UserInfoPopup::RoleActionContext>
+    UserInfoPopup::currentRoleActionContext() const
+{
+    const auto *channel =
+        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
+    if (getApp()->getArgs().safeMode || !channel ||
+        channel->isReadingAnonymously() || this->isKick_ || this->isYouTube_ ||
+        this->isTikTok_ || !isRoleId(channel->roomId()) ||
+        !isRoleLogin(channel->getName()) ||
+        this->verifiedRoleTargetGeneration_ !=
+            this->userDataRequestGeneration_ ||
+        !isRoleId(this->userId_) ||
+        !isRoleLogin(this->verifiedRoleTargetLogin_))
+    {
+        return std::nullopt;
+    }
+
+    if (const auto &source = this->identityMessageFallback_)
+    {
+        const bool differentUser =
+            !source->userID.isEmpty() && source->userID != this->userId_;
+        const bool differentRoom =
+            !source->sharedChatSourceId.isEmpty()
+                ? source->sharedChatSourceId != channel->roomId()
+                : !source->channelName.isEmpty() &&
+                      source->channelName.compare(channel->getName(),
+                                                  Qt::CaseInsensitive) != 0;
+        if (differentUser || differentRoom)
+        {
+            return std::nullopt;
+        }
+    }
+
+    const auto selected = getApp()->getAccounts()->twitch.getCurrent();
+    if (!selected || selected->isAnon() ||
+        selected->getOAuthToken().isEmpty() ||
+        !isRoleId(selected->getUserId()) ||
+        !isRoleLogin(selected->getUserName()) ||
+        selected->getUserId() == this->userId_ ||
+        channel->roomId() == this->userId_)
+    {
+        return std::nullopt;
+    }
+
+    const bool owner = selected->getUserId() == channel->roomId();
+    const bool leadModerator = !owner && channel->isLeadMod();
+    const auto saved = owner || leadModerator
+                           ? MoltorinoAuth::resolveSelectedUserToken()
+                           : MoltorinoAuthToken{};
+    return RoleActionContext{
+        .channel = this->underlyingChannel_,
+        .roomId = channel->roomId(),
+        .roomLogin = channel->getName(),
+        .actorId = selected->getUserId(),
+        .actorLogin = selected->getUserName(),
+        .targetId = this->userId_,
+        .targetLogin = this->verifiedRoleTargetLogin_,
+        .generation = this->userDataRequestGeneration_,
+        .owner = owner,
+        .leadModerator = leadModerator,
+        .hasSavedAccount = saved.hasToken() && !saved.legacy &&
+                           saved.userId == selected->getUserId(),
+    };
+}
+
 bool UserInfoPopup::canShowRoleManagementMenu() const
 {
-    if (!getSettings()->showUsercardRoleManagementMenu || this->isKick_ ||
-        this->isYouTube_ || this->isTikTok_ || this->userName_.isEmpty() ||
-        !this->underlyingChannel_)
+    return getSettings()->showUsercardRoleManagementMenu && !this->isKick_ &&
+           !this->isYouTube_ && !this->isTikTok_ &&
+           dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
+}
+
+void UserInfoPopup::refreshInlineRoleStatus(
+    bool force, std::optional<RoleAction> confirmedChange)
+{
+    auto context = this->currentRoleActionContext();
+    if (context &&
+        !(context->owner ||
+          (context->leadModerator && context->hasSavedAccount &&
+           getSettings()->showLeadModRoleButtons)))
     {
-        return false;
+        context.reset();
     }
 
-    auto *twitchChannel =
-        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
-    if (twitchChannel == nullptr || twitchChannel->roomId().isEmpty())
+    if (!force && context == this->inlineRoleContext_)
     {
-        return false;
+        this->updateInlineRoleButtons();
+        return;
     }
 
-    const bool isMyself =
-        getApp()
-            ->getAccounts()
-            ->twitch.getCurrent()
-            ->getUserName()
-            .compare(this->userName_, Qt::CaseInsensitive) == 0;
-    const bool isChannelOwner =
-        this->userName_.compare(twitchChannel->getName(),
-                                Qt::CaseInsensitive) == 0;
-    if (isMyself || isChannelOwner || this->isBroadcaster_)
+    this->inlineRoleContext_ = context;
+    this->inlineRoleStatus_ = {};
+    const auto request = ++this->inlineRoleRequest_;
+    this->inlineRoleLoading_ = context.has_value();
+    if (context)
     {
-        return false;
+        applyConfirmedRoleChange(this->inlineRoleStatus_, confirmedChange);
+    }
+    this->updateInlineRoleButtons();
+    if (!context)
+    {
+        return;
     }
 
-    const auto auth = MoltorinoAuth::resolveSavedBroadcasterToken(
-        twitchChannel->roomId(), twitchChannel->getName());
-    return auth.hasToken();
+    const QPointer<UserInfoPopup> self(this);
+    commands::loadUsercardRoleStatus(
+        context->channel, context->targetId, context->actorId, context->roomId,
+        [self, request, context, confirmedChange](RoleStatus status) {
+            if (!self || self->inlineRoleRequest_ != request ||
+                self->inlineRoleContext_ != context ||
+                self->currentRoleActionContext() != context)
+            {
+                return;
+            }
+            // A read immediately after a successful change can lag the write.
+            applyConfirmedRoleChange(status, confirmedChange);
+            self->inlineRoleStatus_ = std::move(status);
+            self->inlineRoleLoading_ = false;
+            self->updateInlineRoleButtons();
+        });
+}
+
+void UserInfoPopup::updateInlineRoleButtons()
+{
+    const auto context = this->currentRoleActionContext();
+    const bool twitchCard = !this->isKick_ && !this->isYouTube_ &&
+                            !this->isTikTok_ &&
+                            dynamic_cast<TwitchChannel *>(
+                                this->underlyingChannel_.get());
+    const bool visible =
+        twitchCard && !(context && context->leadModerator &&
+                        !getSettings()->showLeadModRoleButtons);
+    const bool current = context && this->inlineRoleContext_ == context;
+    const bool busy = this->roleActionInFlight_ || this->roleConfirmation_;
+
+    for (std::size_t index = 0; index < INLINE_ROLE_TOGGLES.size(); ++index)
+    {
+        auto *button = this->inlineRoleButtons_[index];
+        const auto &role = INLINE_ROLE_TOGGLES[index];
+        const auto value = current ? this->inlineRoleStatus_.*role.status
+                                   : std::nullopt;
+        const bool authorized = visible && current && context->canManage(role.add);
+        const bool loading = current && this->inlineRoleLoading_ && !value;
+        const bool enabled = authorized && !loading && !busy;
+        const auto name = QString::fromLatin1(role.name);
+        const auto action = value ? roleActionLabel(*value ? role.remove : role.add)
+                                  : name;
+        QString reason;
+        if (!authorized)
+        {
+            reason = requiresRoleOwner(role.add)
+                         ? QStringLiteral("Requires the channel owner's saved Twitch login")
+                         : QStringLiteral("Requires channel owner or lead moderator access");
+        }
+        else if (busy)
+        {
+            reason = QStringLiteral("A role change is being reviewed or sent");
+        }
+        else if (loading)
+        {
+            reason = QStringLiteral("Checking this Twitch role…");
+        }
+        else if (!value)
+        {
+            reason = QStringLiteral("Current role unavailable · Choose Add or Remove");
+        }
+
+        button->setVisible(visible);
+        button->setEnabled(enabled);
+        button->QWidget::setEnabled(enabled);
+        const auto dim = enabled ? DimButton::Dim::None : DimButton::Dim::Some;
+        if (button->dim() != dim)
+        {
+            button->setDim(dim);
+        }
+        button->setAccessibleName(action);
+        button->setAccessibleDescription(reason);
+        button->setToolTip(reason.isEmpty()
+                               ? action
+                               : QStringLiteral("%1 · %2").arg(action, reason));
+        button->setBorderColor(value.value_or(false)
+                                   ? this->theme->window.text
+                                   : QColor{});
+    }
+}
+
+void UserInfoPopup::openInlineRoleToggle(std::size_t index)
+{
+    const auto target = this->currentRoleActionContext();
+    const auto &role = INLINE_ROLE_TOGGLES[index];
+    if (!target || this->inlineRoleContext_ != target ||
+        !target->canManage(role.add) || this->roleActionInFlight_ ||
+        this->roleConfirmation_ || !this->inlineRoleButtons_[index]->enabled())
+    {
+        return;
+    }
+
+    const auto status = this->inlineRoleStatus_.*role.status;
+    if (status)
+    {
+        this->confirmRoleManagementAction(*status ? role.remove : role.add,
+                                          status);
+        return;
+    }
+    if (this->inlineRoleLoading_)
+    {
+        return;
+    }
+
+    // Twitch may not expose the target's role to this actor. Offer explicit
+    // choices instead of assuming the target is missing the role.
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->addSection(QStringLiteral("Current role unavailable"));
+    for (const auto action : {role.add, role.remove})
+    {
+        menu->addAction(roleActionLabel(action), this,
+                        [this, target, action] {
+                            if (target == this->currentRoleActionContext())
+                            {
+                                this->confirmRoleManagementAction(action);
+                            }
+                            else
+                            {
+                                this->showRoleManagementStatus(QStringLiteral(
+                                    "The account, room or profile changed. "
+                                    "Review the role change again."));
+                            }
+                        });
+    }
+    auto *button = this->inlineRoleButtons_[index];
+    menu->popup(button->mapToGlobal(QPoint(0, button->height())));
+}
+
+void UserInfoPopup::populateRoleManagementMenu(QMenu &menu)
+{
+    menu.setToolTipsVisible(true);
+    const auto target = this->currentRoleActionContext();
+    if (!target)
+    {
+        menu.addAction(QStringLiteral("Role changes unavailable"))
+            ->setEnabled(false);
+        menu
+            .addAction(QStringLiteral(
+                "Open a verified Twitch profile in a signed-in chat"))
+            ->setEnabled(false);
+    }
+    else
+    {
+        menu.addSection(QStringLiteral("#%1 · Acting as @%2")
+                            .arg(target->roomLogin, target->actorLogin));
+        if (!target->canManage(commands::ModVipAction::AddModerator))
+        {
+            menu.addAction(QStringLiteral("Read only · Role access needed"))
+                ->setEnabled(false);
+        }
+        else if (target->owner && !target->hasSavedAccount)
+        {
+            menu.addAction(QStringLiteral("Save owner login for lead mod and editor"))
+                ->setEnabled(false);
+        }
+    }
+
+    using Action = commands::ModVipAction;
+    const auto addAction = [this, &menu, target](Action action) {
+        auto *entry = menu.addAction(
+            roleActionLabel(action), this, [this, target, action] {
+                if (!target || target != this->currentRoleActionContext())
+                {
+                    this->showRoleManagementStatus(
+                        QStringLiteral("The account, room or profile changed. "
+                                       "Open Manage roles again."));
+                    return;
+                }
+                this->confirmRoleManagementAction(action);
+            });
+        const bool ownerOnly = requiresRoleOwner(action);
+        const bool authorized = target && target->canManage(action);
+        entry->setEnabled(authorized && !this->roleActionInFlight_ &&
+                          !this->roleConfirmation_);
+        if (!authorized)
+        {
+            entry->setToolTip(
+                ownerOnly ? QStringLiteral("Requires the selected channel "
+                                           "owner’s saved Twitch login.")
+                          : QStringLiteral(
+                                "Requires the channel owner or a confirmed "
+                                "lead moderator with a saved Twitch login."));
+        }
+    };
+    addAction(Action::AddModerator);
+    addAction(Action::RemoveModerator);
+    addAction(Action::AddVIP);
+    addAction(Action::RemoveVIP);
+    menu.addSeparator();
+    addAction(Action::AddLeadModerator);
+    addAction(Action::RemoveLeadModerator);
+    addAction(Action::AddEditor);
+    addAction(Action::RemoveEditor);
+    menu.addSeparator();
+    auto *artist = menu.addAction(QStringLiteral("Manage artist in Twitch…"),
+                                  this, [this, target] {
+                                      if (target)
+                                      {
+                                          this->openArtistRolesManager(*target);
+                                      }
+                                  });
+    artist->setEnabled(target && target->owner);
+    artist->setToolTip(QStringLiteral("Artists are assigned in Twitch’s Roles "
+                                      "Manager by the channel owner."));
 }
 
 void UserInfoPopup::showRoleManagementMenu(QWidget *anchor)
@@ -5983,66 +6545,164 @@ void UserInfoPopup::showRoleManagementMenu(QWidget *anchor)
 
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
-
-    const auto addAction = [this, menu](const QString &title,
-                                        const QString &command,
-                                        const QString &actionText) {
-        menu->addAction(title, this, this->actionForCurrentTarget(
-            [this, command, actionText] {
-                this->runRoleManagementCommand(command, actionText);
-            }));
-    };
-
-    addAction("Add lead moderator", "/leadmod", "add lead moderator to");
-    addAction("Remove lead moderator", "/unleadmod",
-              "remove lead moderator from");
-    menu->addSeparator();
-    addAction("Add editor", "/editor", "add editor to");
-    addAction("Remove editor", "/uneditor", "remove editor from");
-
+    this->populateRoleManagementMenu(*menu);
     menu->popup(anchor->mapToGlobal(QPoint(0, anchor->height())));
-    menu->raise();
 }
 
-void UserInfoPopup::runRoleManagementCommand(const QString &command,
-                                             const QString &actionText)
+void UserInfoPopup::confirmRoleManagementAction(
+    RoleAction action, std::optional<bool> expectedStatus)
 {
-    if (!this->underlyingChannel_ || this->userName_.isEmpty())
+    const auto target = this->currentRoleActionContext();
+    if (!target || !target->canManage(action))
     {
+        this->showRoleManagementStatus(
+            QStringLiteral("This action needs verified access for the selected "
+                           "Twitch account and room."));
+        return;
+    }
+    if (this->roleActionInFlight_ || this->roleConfirmation_)
+    {
+        this->showRoleManagementStatus(
+            QStringLiteral("A Twitch role change is already in progress."));
         return;
     }
 
-    const auto self = QPointer<UserInfoPopup>(this);
-    const auto generation = this->userDataRequestGeneration_;
-    const bool wasPinned = this->ensurePinned();
-    auto reply = QMessageBox::warning(
-        this, "Confirm role change",
-        QString("Are you sure you want to %1 %2 in #%3?")
-            .arg(actionText, this->userName_,
-                 this->underlyingChannel_->getName()),
-        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-    if (!self)
+    const auto label = roleActionLabel(action);
+    auto *confirm = new QMessageBox(
+        QMessageBox::Question, QStringLiteral("Confirm Twitch role change"),
+        QStringLiteral("%1\nProfile: @%2\nChannel: #%3\nActing as: @%4")
+            .arg(label, target->targetLogin, target->roomLogin,
+                 target->actorLogin),
+        QMessageBox::Yes | QMessageBox::Cancel, this);
+    confirm->setTextFormat(Qt::PlainText);
+    confirm->setDefaultButton(QMessageBox::Cancel);
+    confirm->setAttribute(Qt::WA_DeleteOnClose);
+    this->roleConfirmation_ = confirm;
+    this->updateInlineRoleButtons();
+    QObject::connect(
+        confirm, &QDialog::finished, this,
+        [this, target, action, label, expectedStatus](int result) {
+            this->roleConfirmation_.clear();
+            if (result != QMessageBox::Yes)
+            {
+                this->refreshInlineRoleStatus();
+                return;
+            }
+            if (this->roleActionInFlight_ ||
+                target != this->currentRoleActionContext())
+            {
+                this->refreshInlineRoleStatus();
+                this->showRoleManagementStatus(
+                    QStringLiteral("The account, room or profile changed. "
+                                   "Review the role change again."));
+                return;
+            }
+            if (const auto *role = findInlineRole(action);
+                expectedStatus && role &&
+                (this->inlineRoleContext_ != target ||
+                 this->inlineRoleStatus_.*role->status != expectedStatus))
+            {
+                this->refreshInlineRoleStatus();
+                this->showRoleManagementStatus(QStringLiteral(
+                    "The Twitch role changed. Review the action again."));
+                return;
+            }
+
+            this->roleActionInFlight_ = true;
+            this->updateInlineRoleButtons();
+            const QPointer<UserInfoPopup> self(this);
+            commands::runUsercardRoleAction(
+                target->channel, action, target->targetLogin, target->targetId,
+                target->actorId, target->roomId,
+                [self, target, label, action] {
+                    if (!self)
+                    {
+                        return;
+                    }
+                    self->roleActionInFlight_ = false;
+                    const bool sameTarget =
+                        self->currentRoleActionContext() == target;
+                    self->refreshInlineRoleStatus(
+                        sameTarget, sameTarget ? std::optional(action)
+                                               : std::nullopt);
+                    if (self->isVisible() && sameTarget)
+                    {
+                        self->showRoleManagementStatus(
+                            QStringLiteral("%1 completed for @%2 in #%3.")
+                                .arg(label, target->targetLogin,
+                                     target->roomLogin),
+                            false);
+                    }
+                },
+                [self, target](const QString &error) {
+                    if (!self)
+                    {
+                        return;
+                    }
+                    self->roleActionInFlight_ = false;
+                    const bool sameTarget =
+                        self->currentRoleActionContext() == target;
+                    self->refreshInlineRoleStatus(sameTarget);
+                    if (self->isVisible() && sameTarget)
+                    {
+                        self->showRoleManagementStatus(error);
+                    }
+                });
+        });
+    confirm->open();
+}
+
+void UserInfoPopup::openArtistRolesManager(const RoleActionContext &expected)
+{
+    if (!expected.owner || this->currentRoleActionContext() != expected)
     {
-        return;
-    }
-    if (wasPinned)
-    {
-        this->togglePinned();
-    }
-    if (reply != QMessageBox::Yes ||
-        generation != this->userDataRequestGeneration_)
-    {
+        this->showRoleManagementStatus(QStringLiteral(
+            "The account or room changed. Open the artist controls again."));
         return;
     }
 
-    auto value = command + ' ' + this->userName_;
-    value = getApp()->getCommands()->execCommand(value,
-                                                 this->underlyingChannel_,
-                                                 false);
-    if (!value.isEmpty())
-    {
-        this->underlyingChannel_->sendMessage(value);
-    }
+    auto *confirm = new QMessageBox(
+        QMessageBox::Information, QStringLiteral("Manage artist in Twitch"),
+        QStringLiteral(
+            "Open Roles Manager for #%1 and find @%2 to add or remove Artist.")
+            .arg(expected.roomLogin, expected.targetLogin),
+        QMessageBox::Open | QMessageBox::Cancel, this);
+    confirm->setTextFormat(Qt::PlainText);
+    confirm->setDefaultButton(QMessageBox::Cancel);
+    confirm->setAttribute(Qt::WA_DeleteOnClose);
+    QObject::connect(
+        confirm, &QDialog::finished, this, [this, expected](int result) {
+            if (result != QMessageBox::Open)
+            {
+                return;
+            }
+            if (this->currentRoleActionContext() != expected)
+            {
+                this->showRoleManagementStatus(
+                    QStringLiteral("The account or room changed. Open the "
+                                   "artist controls again."));
+                return;
+            }
+            QUrl url(QStringLiteral("https://dashboard.twitch.tv"));
+            url.setPath(QStringLiteral("/u/%1/community/roles")
+                            .arg(expected.roomLogin));
+            if (!QDesktopServices::openUrl(url))
+            {
+                this->showRoleManagementStatus(QStringLiteral(
+                    "Could not open Twitch Roles Manager in your browser."));
+            }
+        });
+    confirm->open();
+}
+
+void UserInfoPopup::showRoleManagementStatus(const QString &message, bool error)
+{
+    auto *status = new QMessageBox(
+        error ? QMessageBox::Warning : QMessageBox::Information,
+        QStringLiteral("Twitch role change"), message, QMessageBox::Ok, this);
+    status->setTextFormat(Qt::PlainText);
+    status->setAttribute(Qt::WA_DeleteOnClose);
+    status->open();
 }
 
 void UserInfoPopup::updateUsercardStatusIcons()
@@ -6109,8 +6769,8 @@ void UserInfoPopup::updateUsercardStatusIcons()
 
 void UserInfoPopup::setFollowage(const QDateTime &followedAt)
 {
-    const bool visible = getSettings()->showUsercardFollowage &&
-                         followedAt.isValid();
+    const bool visible =
+        getSettings()->showUsercardFollowage && followedAt.isValid();
     const bool changed = visible != !this->ui_.followageRow->isHidden();
     this->ui_.followageLabel->setText({});
     this->ui_.followageLabel->setToolTip({});
@@ -6148,7 +6808,8 @@ void UserInfoPopup::loadTwitchFollowage(bool onlyIfChanged)
         this->followageRequestKey_.clear();
         this->setFollowage({});
     };
-    auto *channel = dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
+    auto *channel =
+        dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
     if (!getSettings()->showUsercardFollowage || !channel ||
         channel->roomId().isEmpty() || this->userId_.isEmpty())
     {
@@ -6156,7 +6817,7 @@ void UserInfoPopup::loadTwitchFollowage(bool onlyIfChanged)
         return;
     }
     auto auth = MoltorinoAuth::resolveModerationToken(channel->roomId(),
-                                                    channel->getName());
+                                                      channel->getName());
 
     if (!auth.hasToken() || auth.clientId.isEmpty())
     {
@@ -6234,12 +6895,12 @@ void UserInfoPopup::resetUsercardInfoRows()
     this->ui_.subageIcon->setVisible(false);
 
     this->ui_.chatterCountLabel->setText("Chatters: ...");
-    this->ui_.chatterCountLabel->setVisible(
-        showTwitchProfileRows && settings->showUsercardChatterCount);
+    this->ui_.chatterCountLabel->setVisible(showTwitchProfileRows &&
+                                            settings->showUsercardChatterCount);
     this->ui_.lastLiveLabel->setText("Last live: 0000-00-00");
     this->ui_.lastLiveLabel->setToolTip({});
-    this->ui_.lastLiveLabel->setVisible(
-        showTwitchProfileRows && settings->showUsercardLastLive);
+    this->ui_.lastLiveLabel->setVisible(showTwitchProfileRows &&
+                                        settings->showUsercardLastLive);
     this->ui_.statusLabel->setText("Status: ...");
     this->ui_.statusLabel->setVisible(showTwitchProfileRows &&
                                       settings->showUsercardStatus);
@@ -6250,9 +6911,8 @@ void UserInfoPopup::resetUsercardInfoRows()
 
 void UserInfoPopup::updateUsercardColor()
 {
-    const auto color = this->apiUserColor_.isValid()
-                           ? this->apiUserColor_
-                           : this->messageUserColor_;
+    const auto color = this->apiUserColor_.isValid() ? this->apiUserColor_
+                                                     : this->messageUserColor_;
     this->identityUserColor_ = color;
     static_cast<UsercardPaintButton *>(this->ui_.identityPaint)
         ->setUserColor(color);
@@ -6293,12 +6953,9 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
 
     const QUrl url(bannerUrl);
 
-    if (bannerUrl.isEmpty() ||
-        !url.isValid() ||
-        url.scheme() != QStringLiteral("https") ||
-        url.host().isEmpty() ||
-        !url.userInfo().isEmpty() ||
-        url.port(443) != 443)
+    if (bannerUrl.isEmpty() || !url.isValid() ||
+        url.scheme() != QStringLiteral("https") || url.host().isEmpty() ||
+        !url.userInfo().isEmpty() || url.port(443) != 443)
     {
         return;
     }
@@ -6307,8 +6964,7 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
         .caller(this)
         .timeout(10000)
         .maximumResponseSize(MAX_AVATAR_BYTES)
-        .onSuccess([this, generation, bannerUrl](
-                       const NetworkResult &result) {
+        .onSuccess([this, generation, bannerUrl](const NetworkResult &result) {
             if (generation != this->ivrBannerRequestGeneration_ ||
                 bannerUrl != this->ivrBannerUrl_ ||
                 this->ui_.ivrBanner == nullptr)
@@ -6343,12 +6999,10 @@ void UserInfoPopup::applyIvrUserProfile(const IvrUserProfile &profile)
 
     if (settings->showUsercardChatterCount)
     {
-        this->ui_.chatterCountLabel->setText(profile.chatterCount
-                                                 ? "Chatters: " +
-                                                       localizeNumbers(
-                                                           *profile.chatterCount)
-                                                 : "Chatters: " %
-                                                       TEXT_UNAVAILABLE);
+        this->ui_.chatterCountLabel->setText(
+            profile.chatterCount
+                ? "Chatters: " + localizeNumbers(*profile.chatterCount)
+                : "Chatters: " % TEXT_UNAVAILABLE);
         this->ui_.chatterCountLabel->setVisible(true);
     }
 
@@ -6357,8 +7011,7 @@ void UserInfoPopup::applyIvrUserProfile(const IvrUserProfile &profile)
         const auto lastLive = formatIvrDate(profile.lastBroadcastStartedAt);
         if (lastLive.isEmpty())
         {
-            this->ui_.lastLiveLabel->setText("Last live: " %
-                                             TEXT_UNAVAILABLE);
+            this->ui_.lastLiveLabel->setText("Last live: " % TEXT_UNAVAILABLE);
             this->ui_.lastLiveLabel->setToolTip({});
         }
         else
@@ -6366,8 +7019,7 @@ void UserInfoPopup::applyIvrUserProfile(const IvrUserProfile &profile)
             this->ui_.lastLiveLabel->setText("Last live: " + lastLive);
             if (!profile.lastBroadcastTitle.isEmpty())
             {
-                this->ui_.lastLiveLabel->setToolTip(
-                    profile.lastBroadcastTitle);
+                this->ui_.lastLiveLabel->setToolTip(profile.lastBroadcastTitle);
                 this->ui_.lastLiveLabel->setMouseTracking(true);
             }
         }
@@ -6400,9 +7052,9 @@ void UserInfoPopup::refreshSevenTVUserButtonVisibility()
     const bool hasSevenTVUser = !this->seventvUserID_.isEmpty();
     const bool lookupPending =
         !this->seventvUserLookupFinished_ && !hasSevenTVUser;
-    const bool shouldShow =
-        settingEnabled && placement == UsercardActionPlacement::Bar &&
-        (lookupPending || hasSevenTVUser);
+    const bool shouldShow = settingEnabled &&
+                            placement == UsercardActionPlacement::Bar &&
+                            (lookupPending || hasSevenTVUser);
 
     this->ui_.sevenTVUserLabel->setVisible(shouldShow);
     this->ui_.sevenTVUserLabel->setEnabled(settingEnabled && hasSevenTVUser);
@@ -6428,126 +7080,94 @@ void UserInfoPopup::refreshSevenTVUserButtonVisibility()
 void UserInfoPopup::resetNameHistory()
 {
     ++this->nameHistoryRequestGeneration_;
-    if (this->nameHistoryMenu_ != nullptr)
+    if (this->nameHistoryMenu_)
     {
         this->nameHistoryMenu_->close();
         this->nameHistoryMenu_ = nullptr;
     }
-    this->nameHistoryLogin_.clear();
-    this->nameHistoryEntries_.clear();
+    this->nameHistory_.reset();
     this->nameHistoryLoading_ = false;
-    this->nameHistoryLoaded_ = false;
-    this->applyCachedNameHistory();
+    this->nameHistoryCached_ = false;
+    this->nameHistoryFailed_ = false;
     this->updateNameHistoryButton();
 }
 
-bool UserInfoPopup::applyCachedNameHistory()
+bool UserInfoPopup::canRequestNameHistory() const
 {
-    if (this->userName_.isEmpty() || this->userId_.isEmpty() || this->isKick_ ||
-        this->isYouTube_ || this->isTikTok_)
-    {
-        return false;
-    }
-
-    const auto login = normalizeTwitchNameHistoryLogin(this->userName_);
-    if (login.isEmpty())
-    {
-        return false;
-    }
-
-    auto cached = getCachedTwitchNameHistory(this->userId_, login);
-    if (!cached)
-    {
-        return false;
-    }
-
-    this->nameHistoryLogin_ = login;
-    this->nameHistoryEntries_ = cached->entries;
-    this->nameHistoryLoading_ = false;
-    this->nameHistoryLoaded_ = true;
-    return true;
+    return getSettings()->showUsercardNameHistoryButton && !this->isKick_ &&
+           !this->isYouTube_ && !this->isTikTok_ &&
+           !getApp()->getArgs().safeMode &&
+           isTwitchNameHistoryUserId(this->userId_) &&
+           !this->nameHistoryVerifiedLogin_.isEmpty();
 }
 
 void UserInfoPopup::updateNameHistoryButton()
 {
-    if (this->ui_.nameHistoryButton == nullptr)
+    auto *button = this->ui_.nameHistoryButton;
+    if (button == nullptr)
     {
         return;
     }
 
-    const bool canShow = getSettings()->showUsercardNameHistoryButton &&
-                         !this->isKick_ && !this->isYouTube_ &&
-                         !this->isTikTok_ && !this->userName_.isEmpty();
-    this->ui_.nameHistoryButton->setVisible(canShow);
-    this->ui_.nameHistoryButton->setEnabled(canShow &&
-                                            !this->userId_.isEmpty());
-    this->ui_.nameHistoryButton->setText(this->nameHistoryLoading_ ? "..."
-                                                                    : "aka");
+    const bool canShow =
+        getSettings()->showUsercardNameHistoryButton && !this->isKick_ &&
+        !this->isYouTube_ && !this->isTikTok_ &&
+        (!this->userName_.isEmpty() || !this->userId_.isEmpty());
+    button->setVisible(canShow);
+    button->setEnabled(canShow && this->canRequestNameHistory());
 
     if (!canShow)
     {
-        if (this->nameHistoryMenu_ != nullptr)
+        if (this->nameHistoryMenu_)
         {
             this->nameHistoryMenu_->close();
             this->nameHistoryMenu_ = nullptr;
         }
-        this->ui_.nameHistoryButton->setToolTip({});
         return;
     }
-    if (this->userId_.isEmpty())
+    if (getApp()->getArgs().safeMode)
     {
-        this->ui_.nameHistoryButton->setToolTip(
-            "Name history loads after Twitch profile data.");
-        return;
+        button->setToolTip(
+            "Username history requests are disabled in Safe Mode");
     }
-    if (this->nameHistoryLoading_)
+    else if (!this->canRequestNameHistory())
     {
-        this->ui_.nameHistoryButton->setToolTip("Fetching name history...");
-        return;
+        button->setToolTip(this->twitchUserLookupFinished_
+                               ? "Twitch could not confirm this profile"
+                               : "Waiting for Twitch to confirm this profile");
     }
-    const auto login = normalizeTwitchNameHistoryLogin(this->userName_);
-    if (this->nameHistoryLoaded_ && this->nameHistoryLogin_ == login &&
-        this->nameHistoryEntries_.empty())
+    else if (this->nameHistoryLoading_)
     {
-        this->ui_.nameHistoryButton->setToolTip("No name history found");
-        return;
+        button->setToolTip("Looking up previous usernames in Best Logs");
     }
-
-    this->ui_.nameHistoryButton->setToolTip("Show name history");
+    else
+    {
+        button->setToolTip("Show previous usernames observed in public Twitch "
+                           "chat by Best Logs");
+    }
 }
 
-void UserInfoPopup::showNameHistoryMenu()
+void UserInfoPopup::showNameHistoryMenu(bool refresh)
 {
-    if (this->ui_.nameHistoryButton == nullptr || this->userName_.isEmpty() ||
-        this->userId_.isEmpty() || this->isKick_ || this->isYouTube_ ||
-        this->isTikTok_)
+    if (this->ui_.nameHistoryButton == nullptr ||
+        !this->canRequestNameHistory())
     {
         return;
     }
-    if (this->nameHistoryLoading_)
+    if (!this->nameHistory_ && !this->nameHistoryLoading_ && !refresh)
     {
-        this->openNameHistoryMenu("Fetching name history...");
-        return;
+        this->nameHistory_ = getCachedTwitchNameHistory(
+            this->userId_, this->nameHistoryVerifiedLogin_);
+        this->nameHistoryCached_ = this->nameHistory_.has_value();
     }
-
-    if (this->applyCachedNameHistory())
+    if (!this->nameHistoryLoading_ && (refresh || !this->nameHistory_))
     {
-        this->updateNameHistoryButton();
-        this->openNameHistoryMenu();
-        return;
+        this->requestNameHistory();
     }
-
-    const auto login = normalizeTwitchNameHistoryLogin(this->userName_);
-    if (this->nameHistoryLoaded_ && this->nameHistoryLogin_ == login)
-    {
-        this->openNameHistoryMenu();
-        return;
-    }
-
-    this->requestNameHistory();
+    this->openNameHistoryMenu();
 }
 
-void UserInfoPopup::openNameHistoryMenu(const QString &statusText)
+void UserInfoPopup::openNameHistoryMenu()
 {
     auto *button = this->ui_.nameHistoryButton;
     if (button == nullptr || !button->isVisible())
@@ -6555,108 +7175,167 @@ void UserInfoPopup::openNameHistoryMenu(const QString &statusText)
         return;
     }
 
-    if (this->nameHistoryMenu_ != nullptr)
+    if (this->nameHistoryMenu_)
     {
         this->nameHistoryMenu_->close();
     }
 
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->setToolTipsVisible(true);
+    menu->setAccessibleName(QStringLiteral("Previous Twitch usernames"));
     this->nameHistoryMenu_ = menu;
-
-    if (!statusText.isEmpty())
-    {
-        auto *status = menu->addAction(statusText);
-        status->setEnabled(false);
-    }
-    else if (this->nameHistoryEntries_.empty())
-    {
-        auto *empty = menu->addAction("No name history found");
-        empty->setEnabled(false);
-    }
-    else
-    {
-        for (const auto &entry : this->nameHistoryEntries_)
-        {
-            auto *action = new QWidgetAction(menu);
-            action->setDefaultWidget(new NameHistoryMenuRow(
-                entry.login, entry.leftText, entry.rightText, menu));
-            menu->addAction(action);
-        }
-
-        if (static_cast<int>(this->nameHistoryEntries_.size()) >=
-            TWITCH_NAME_HISTORY_LIMIT)
-        {
-            menu->addSeparator();
-            auto *limited =
-                menu->addAction(QString("Showing latest %1 names")
-                                    .arg(TWITCH_NAME_HISTORY_LIMIT));
-            limited->setEnabled(false);
-        }
-    }
-
+    this->updateNameHistoryMenu();
     menu->popup(button->mapToGlobal(QPoint(0, button->height())));
+}
+
+void UserInfoPopup::updateNameHistoryMenu()
+{
+    auto *menu = this->nameHistoryMenu_.data();
+    if (menu == nullptr)
+    {
+        return;
+    }
+    menu->clear();
+    menu->addSection(QStringLiteral("Previous usernames"));
+    auto *source = menu->addAction(
+        QStringLiteral("Best Logs · Limited public chat records"));
+    source->setEnabled(false);
+    source->setToolTip(QStringLiteral(
+        "Best Logs (logs.zonian.dev) reports names seen in public Twitch chat. "
+        "Coverage varies by account."));
+
+    if (this->nameHistoryLoading_)
+    {
+        menu->addAction(QStringLiteral("Checking Best Logs…"))
+            ->setEnabled(false);
+    }
+    else if (this->nameHistoryFailed_)
+    {
+        menu->addAction(
+                this->nameHistory_
+                    ? QStringLiteral("Couldn’t refresh. Showing saved results.")
+                    : QStringLiteral("Username history is unavailable."))
+            ->setEnabled(false);
+    }
+    else if (this->nameHistoryCached_)
+    {
+        menu->addAction(
+                QStringLiteral("Cached · Checked %1")
+                    .arg(QLocale().toString(
+                        this->nameHistory_->fetchedAt.toLocalTime().date(),
+                        QLocale::ShortFormat)))
+            ->setEnabled(false);
+    }
+
+    if (this->nameHistory_)
+    {
+        bool hasPreviousNames = false;
+        for (const auto &entry : this->nameHistory_->entries)
+        {
+            if (entry.login == this->nameHistoryVerifiedLogin_)
+            {
+                continue;
+            }
+            hasPreviousNames = true;
+            auto *action = menu->addAction(
+                QStringLiteral("%1 · %2 to %3")
+                    .arg(entry.login, entry.leftText, entry.rightText));
+            action->setToolTip(
+                QStringLiteral(
+                    "First and last recorded sightings. Click to copy %1.")
+                    .arg(entry.login));
+            connect(
+                action, &QAction::triggered, this, [this, login = entry.login] {
+                    crossPlatformCopy(login);
+                    QToolTip::showText(QCursor::pos(),
+                                       QStringLiteral("Copied %1").arg(login),
+                                       this);
+                });
+        }
+        if (!hasPreviousNames)
+        {
+            menu->addAction(QStringLiteral("No previous usernames observed."))
+                ->setEnabled(false);
+        }
+        if (this->nameHistory_->entries.size() >= TWITCH_NAME_HISTORY_LIMIT)
+        {
+            menu->addAction(
+                    QStringLiteral("Showing up to %1 recorded usernames")
+                        .arg(TWITCH_NAME_HISTORY_LIMIT))
+                ->setEnabled(false);
+        }
+    }
+    if (!this->nameHistoryLoading_)
+    {
+        menu->addSeparator();
+        auto *refresh =
+            menu->addAction(this->nameHistoryFailed_
+                                ? QStringLiteral("Try again")
+                                : QStringLiteral("Refresh from Best Logs"));
+        connect(refresh, &QAction::triggered, this,
+                [this, generation = this->nameHistoryRequestGeneration_] {
+                    QTimer::singleShot(0, this, [this, generation] {
+                        if (generation == this->nameHistoryRequestGeneration_ &&
+                            this->isVisible())
+                        {
+                            this->showNameHistoryMenu(true);
+                        }
+                    });
+                });
+    }
 }
 
 void UserInfoPopup::requestNameHistory()
 {
-    if (this->userName_.isEmpty() || this->userId_.isEmpty() || this->isKick_ ||
-        this->isYouTube_ || this->isTikTok_)
-    {
-        return;
-    }
-
-    const auto login = normalizeTwitchNameHistoryLogin(this->userName_);
-    if (login.isEmpty())
+    if (this->nameHistoryLoading_ || !this->canRequestNameHistory())
     {
         return;
     }
 
     const auto generation = ++this->nameHistoryRequestGeneration_;
     const auto userId = this->userId_;
-    this->nameHistoryLogin_ = login;
-    this->nameHistoryEntries_.clear();
+    const auto login = this->nameHistoryVerifiedLogin_;
     this->nameHistoryLoading_ = true;
-    this->nameHistoryLoaded_ = false;
+    this->nameHistoryFailed_ = false;
     this->updateNameHistoryButton();
-    this->openNameHistoryMenu("Fetching name history...");
 
     const QPointer<UserInfoPopup> self(this);
+    const auto isCurrent = [self, generation, userId, login] {
+        return self && generation == self->nameHistoryRequestGeneration_ &&
+               self->userId_ == userId &&
+               self->nameHistoryVerifiedLogin_ == login;
+    };
+    const auto updateOpenMenu = [self] {
+        self->updateNameHistoryButton();
+        if (self->nameHistoryMenu_ && self->nameHistoryMenu_->isVisible())
+        {
+            self->updateNameHistoryMenu();
+        }
+    };
 
     fetchTwitchNameHistoryByUserId(
         userId, login,
-        [self, generation, userId, login](TwitchNameHistory history) mutable {
-            if (!self ||
-                generation != self->nameHistoryRequestGeneration_ ||
-                self->userId_ != userId ||
-                normalizeTwitchNameHistoryLogin(self->userName_) != login)
+        [self, isCurrent, updateOpenMenu](TwitchNameHistory history) mutable {
+            if (!isCurrent())
             {
                 return;
             }
-
-            self->nameHistoryLogin_ = login;
-            self->nameHistoryEntries_ = std::move(history.entries);
+            self->nameHistory_ = std::move(history);
             self->nameHistoryLoading_ = false;
-            self->nameHistoryLoaded_ = true;
-            self->updateNameHistoryButton();
-            self->openNameHistoryMenu();
+            self->nameHistoryCached_ = false;
+            updateOpenMenu();
         },
-        [self, generation, userId, login](const QString &error) {
-            if (!self ||
-                generation != self->nameHistoryRequestGeneration_ ||
-                self->userId_ != userId ||
-                normalizeTwitchNameHistoryLogin(self->userName_) != login)
+        [self, isCurrent, updateOpenMenu](const QString &error) {
+            if (!isCurrent())
             {
                 return;
             }
-
             qCWarning(chatterinoWidget)
-                << "Failed to fetch name history:" << error;
-            self->nameHistoryEntries_.clear();
+                << "Failed to fetch username history:" << error;
             self->nameHistoryLoading_ = false;
-            self->nameHistoryLoaded_ = false;
-            self->updateNameHistoryButton();
-            self->openNameHistoryMenu("Name history unavailable");
+            self->nameHistoryFailed_ = true;
+            updateOpenMenu();
         });
 }
 
@@ -6712,7 +7391,14 @@ void UserInfoPopup::refreshIdentityBadges()
                                    !this->isKick_ &&
                                    getSettings()->showUsercardColor;
 
+    const bool twitchCard = !this->isYouTube_ && !this->isTikTok_ && !this->isKick_;
     MessagePtr identityMessage = this->identityMessageFallback_;
+    if (twitchCard && identityMessage &&
+        !isTwitchUsercardBadgeSource(*identityMessage, this->userName_,
+                                    this->userId_))
+    {
+        identityMessage.reset();
+    }
     if ((collectBadges || needsPaintColor || needsMessageColor) &&
         this->underlyingChannel_ && !this->userName_.isEmpty())
     {
@@ -6734,14 +7420,14 @@ void UserInfoPopup::refreshIdentityBadges()
                         !this->userId_.isEmpty() &&
                         message->userID == this->userId_;
                 }
-                else if (this->isKick_ || this->userId_.isEmpty() ||
-                         message->userID.isEmpty())
+                else if (this->isKick_)
                 {
                     matchesTarget = matchingLogin;
                 }
                 else
                 {
-                    matchesTarget = message->userID == this->userId_;
+                    matchesTarget = isTwitchUsercardBadgeSource(
+                        *message, this->userName_, this->userId_);
                 }
             }
             if (!matchesTarget ||
@@ -6797,23 +7483,24 @@ void UserInfoPopup::refreshIdentityBadges()
                 }
 
                 const auto appendTwitchBadge =
-                    [this, &appendBadge, &badgeInfos, twitchChannel](
-                        const TwitchBadge &badge, const QString &sourceName) {
+                    [&appendBadge, &badgeInfos](const TwitchBadge &badge,
+                                              const TwitchChannel *badgeRoom,
+                                              const QString &sourceName) {
                     EmotePtr emote;
-                    if (badge.key_ == u"moderator" &&
+                    if (badgeRoom && badge.key_ == u"moderator" &&
                         getSettings()->useCustomFfzModeratorBadges)
                     {
                         if (const auto custom =
-                                twitchChannel->ffzCustomModBadge())
+                                badgeRoom->ffzCustomModBadge())
                         {
                             emote = *custom;
                         }
                     }
-                    else if (badge.key_ == u"vip" &&
+                    else if (badgeRoom && badge.key_ == u"vip" &&
                              getSettings()->useCustomFfzVipBadges)
                     {
                         if (const auto custom =
-                                twitchChannel->ffzCustomVipBadge())
+                                badgeRoom->ffzCustomVipBadge())
                         {
                             emote = *custom;
                         }
@@ -6821,16 +7508,22 @@ void UserInfoPopup::refreshIdentityBadges()
 
                     if (!emote)
                     {
-                        if (const auto channelBadge = twitchChannel->twitchBadge(
-                                badge.key_, badge.value_))
+                        if (badgeRoom)
                         {
-                            emote = *channelBadge;
+                            if (const auto channelBadge = badgeRoom->twitchBadge(
+                                    badge.key_, badge.value_))
+                            {
+                                emote = *channelBadge;
+                            }
                         }
-                        else if (const auto globalBadge =
-                                     getApp()->getTwitchBadges()->badge(
-                                         badge.key_, badge.value_))
+                        if (!emote)
                         {
-                            emote = *globalBadge;
+                            if (const auto globalBadge =
+                                    getApp()->getTwitchBadges()->badge(
+                                        badge.key_, badge.value_))
+                            {
+                                emote = *globalBadge;
+                            }
                         }
                     }
                     if (!emote)
@@ -6876,14 +7569,18 @@ void UserInfoPopup::refreshIdentityBadges()
                         tooltip = QStringLiteral("%1 (%2)")
                                       .arg(tooltip, sourceName);
                     }
-                    appendBadge(emote, badge.flag_, std::move(tooltip));
+                    appendBadge(emote, usercardTwitchBadgeFlag(badge), std::move(tooltip));
                 };
 
                 if (identityMessage->sharedChatSourceBadges)
                 {
                     QString sourceName;
+                    ChannelPtr sourceChannel;
                     if (!identityMessage->sharedChatSourceId.isEmpty())
                     {
+                        sourceChannel =
+                            getApp()->getTwitch()->getChannelOrEmptyByID(
+                                identityMessage->sharedChatSourceId);
                         const auto sourceUser =
                             getApp()->getTwitchUsers()->resolveID(
                                 {identityMessage->sharedChatSourceId});
@@ -6893,15 +7590,34 @@ void UserInfoPopup::refreshIdentityBadges()
                             sourceName = sourceUser->name;
                         }
                     }
+                    if (sourceName.isEmpty())
+                    {
+                        sourceName = QStringLiteral("Shared Chat source");
+                    }
+                    const auto *sourceRoom =
+                        dynamic_cast<const TwitchChannel *>(sourceChannel.get());
                     for (const auto &badge :
                          *identityMessage->sharedChatSourceBadges)
                     {
-                        appendTwitchBadge(badge, sourceName);
+                        appendTwitchBadge(badge, sourceRoom, sourceName);
                     }
+                }
+                ChannelPtr originalChannel;
+                const TwitchChannel *badgeRoom = twitchChannel;
+                QString badgeRoomName;
+                if (!identityMessage->channelName.isEmpty() &&
+                    identityMessage->channelName.compare(
+                        twitchChannel->getName(), Qt::CaseInsensitive) != 0)
+                {
+                    originalChannel = getApp()->getTwitch()->getChannelOrEmpty(
+                        identityMessage->channelName);
+                    badgeRoom =
+                        dynamic_cast<const TwitchChannel *>(originalChannel.get());
+                    badgeRoomName = u'#' + identityMessage->channelName;
                 }
                 for (const auto &badge : identityMessage->twitchBadges)
                 {
-                    appendTwitchBadge(badge, {});
+                    appendTwitchBadge(badge, badgeRoom, badgeRoomName);
                 }
 
                 const auto userID =
@@ -7457,7 +8173,15 @@ std::unique_ptr<QMenu> UserInfoPopup::createUserActionsMenu()
 {
     this->refreshLocalUserActions();
     auto menu = std::make_unique<QMenu>(this);
+    menu->addAction("Customize card appearance…", this,
+                    &UserInfoPopup::showCardAppearance);
+    menu->addSeparator();
     this->appendPlacedUsercardActions(menu.get());
+    if (this->canShowRoleManagementMenu())
+    {
+        auto *roles = menu->addMenu(QStringLiteral("Manage roles"));
+        this->populateRoleManagementMenu(*roles);
+    }
     const auto inMenu = [](const QStringSetting &setting) {
         return usercardActionPlacement(setting.getValue()) ==
                UsercardActionPlacement::Menu;
@@ -7962,7 +8686,6 @@ void UserInfoPopup::setTikTokData(const TikTokAuthor &author,
     this->ui_.localizedNameLabel->setProperty("copy-text", handleText);
     this->ui_.localizedNameLabel->setVisible(showHandle);
     this->ui_.localizedNameCopyButton->setVisible(showHandle);
-    this->ui_.handleRow->setVisible(showHandle);
     this->ui_.userIDLabel->setText(
         this->userId_.isEmpty() ? QString{} : TEXT_USER_ID % this->userId_);
     this->ui_.userIDLabel->setProperty("copy-text", this->userId_);
@@ -8061,6 +8784,7 @@ MessagePlatform UserInfoPopup::targetMessagePlatform() const
 
 void UserInfoPopup::refreshLocalUserActions()
 {
+    this->refreshProfileTools();
     const auto identity = this->highlightIdentity();
     bool hasExactIgnore = false;
     for (const auto &ignoredUser : getSettings()->blacklistedUsers.raw())
@@ -8100,6 +8824,36 @@ void UserInfoPopup::refreshLocalUserActions()
 
     this->updateNotes();
     this->refreshUsercardActionPlacements();
+}
+
+bool UserInfoPopup::canUseProfileTools() const
+{
+    if (this->isKick_ || this->isYouTube_ || this->isTikTok_ ||
+        !this->twitchUserLookupFinished_ || this->userId_.isEmpty() ||
+        getApp()->getStreamerMode()->isEnabled())
+    {
+        return false;
+    }
+
+    const auto login = twitchUserNameRegexp().match(this->userName_);
+    return login.hasMatch() &&
+           login.capturedLength() == this->userName_.size() &&
+           std::ranges::all_of(this->userName_, [](QChar ch) {
+               return ch.unicode() < 128;
+           }) &&
+           std::ranges::all_of(this->userId_, [](QChar ch) {
+               return ch >= u'0' && ch <= u'9';
+           });
+}
+
+void UserInfoPopup::refreshProfileTools()
+{
+    const bool available = this->canUseProfileTools();
+    if (!available)
+    {
+        this->ui_.profileTools->menu()->close();
+    }
+    this->ui_.profileTools->setVisible(available);
 }
 
 void UserInfoPopup::setTargetIgnoringHighlights(bool ignored)
@@ -8391,46 +9145,42 @@ void UserInfoPopup::TimeoutWidget::rebuildActions()
     this->actionWidgets_.clear();
     this->unbanButton_ = nullptr;
 
-    auto layout = LayoutCreator<QWidget>(this->content_)
+    auto layout = LayoutCreator(this->content_)
                       .setLayoutType<QHBoxLayout>()
                       .withoutMargin();
+    layout->setSpacing(8);
+    constexpr int BUTTON_HEIGHT = 38;
 
-    int buttonWidth = 40;
-    int buttonHeight = 32;
-
-    layout->setSpacing(16);
-
-    const auto addLayout = [&](const QString &text) {
-        auto vbox = layout.emplace<QVBoxLayout>().withoutMargin();
-        auto title = vbox.emplace<QHBoxLayout>().withoutMargin();
-        title->addStretch(1);
-        auto label = title.emplace<Label>(text);
-        label->setStyleSheet("color: #BBB");
-        label->setPadding(QMargins{});
-        title->addStretch(1);
-
-        auto hbox = vbox.emplace<QHBoxLayout>().withoutMargin();
-        hbox->setSpacing(0);
-        return hbox;
+    const auto addGroup = [&](const QString &text, int stretch) {
+        auto *group = new QWidget(this->content_);
+        auto *vbox = new QVBoxLayout(group);
+        vbox->setContentsMargins(0, 0, 0, 0);
+        vbox->setSpacing(4);
+        auto *label = new QLabel(text, group);
+        vbox->addWidget(label, 0, Qt::AlignHCenter);
+        layout->addWidget(group, stretch, Qt::AlignTop);
+        return vbox;
     };
 
     const auto addButton = [&](UsercardModerationAction action,
                                const QString &title, const QPixmap &pixmap,
                                const QString &target) {
-        auto button = addLayout(title).emplace<PixmapButton>(nullptr);
+        auto *group = addGroup(title, 0);
+        auto *button = new UsercardButton<PixmapButton>(this);
+        group->addWidget(button, 0, Qt::AlignHCenter);
+        button->setAccessibleName(title);
         button->setPixmap(pixmap);
-        button->setScaleIndependentSize(buttonHeight, buttonHeight);
+        button->setScaleIndependentSize(BUTTON_HEIGHT, BUTTON_HEIGHT);
         button->setBorderColor(QColor(255, 255, 255, 127));
         if (action == UsercardModerationAction::Unban)
         {
-            this->unbanButton_ = button.getElement();
+            this->unbanButton_ = button;
         }
         const bool supportsPrompt = action != UsercardModerationAction::Unban;
-        this->actionWidgets_.push_back(
-            {button.getElement(), target, supportsPrompt});
+        this->actionWidgets_.push_back({button, target, supportsPrompt});
 
         QObject::connect(
-            button.getElement(), &Button::clicked,
+            button, &Button::clicked,
             [this, action](Qt::MouseButton mouseButton) {
                 if (!this->reasonPromptsEnabled_ &&
                     mouseButton != Qt::LeftButton)
@@ -8459,26 +9209,28 @@ void UserInfoPopup::TimeoutWidget::rebuildActions()
     };
 
     auto addTimeouts = [&](const QString &title) {
-        auto hbox = addLayout(title);
+        auto *group = addGroup(title, 1);
+        auto *timeouts = new QWidget(group->parentWidget());
+        auto *buttons = new FlowLayout(timeouts, {0, 3, 3});
+        group->addWidget(timeouts);
 
         int index = 0;
         for (const auto &item : getSettings()->timeoutButtons.getValue())
         {
-            auto a = hbox.emplace<LabelButton>();
-            a->setPadding({0, 0});
-            a->setText(QString::number(item.second) + item.first);
-
-            a->setScaleIndependentSize(buttonWidth, buttonHeight);
+            const auto text = QString::number(item.second) + item.first;
+            auto *a = new UsercardButton<LabelButton>(text, this, QSize{7, 6});
+            buttons->addWidget(a);
+            a->setAccessibleName(u"Timeout for %1"_s.arg(text));
+            a->setMinimumSize(38, BUTTON_HEIGHT);
             a->setBorderColor(borderColor);
 
             const auto duration = calculateTimeoutDuration(item);
             const auto buttonIndex = index;
             const auto target = QString::number(index + 1);
-            this->timeoutButtons.emplace_back(a.getElement(), duration);
-            this->actionWidgets_.push_back(
-                {a.getElement(), target, true});
+            this->timeoutButtons.emplace_back(a, duration);
+            this->actionWidgets_.push_back({a, target, true});
 
-            QObject::connect(a.getElement(), &LabelButton::clicked,
+            QObject::connect(a, &LabelButton::clicked,
                              [this, duration,
                               buttonIndex](Qt::MouseButton button) {
                                  if (!this->reasonPromptsEnabled_ &&

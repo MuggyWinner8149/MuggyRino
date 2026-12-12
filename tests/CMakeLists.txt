@@ -31,8 +31,16 @@ set(test_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/SeventvEventAPI.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/BttvLiveUpdates.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Updates.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/MuggyRinoUpdatesUi.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Filters.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/LinkParser.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/OpenChannelTarget.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/PaletteFavorites.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/SavedChatDrafts.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/SavedMessages.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/PowerCommands.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/ChatterLabels.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/SetupPack.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/InputCompletion.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/XDGDesktopFile.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/XDGHelper.cpp
@@ -46,6 +54,14 @@ set(test_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/ModerationAction.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Scrollbar.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/ChannelView.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/GifTimer.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/RoomReviewDialog.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/TwitchNameHistory.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/UsercardAppearance.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/EditUserNotesDialog.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/UsercardMessageHistory.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/UsercardTwitchBadges.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/RoomTools.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Commands.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/FlagsEnum.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/MessageLayoutContainer.cpp
@@ -126,4 +142,6 @@ if (CHATTERINO_STATIC_QT_BUILD)
     )
 endif ()
 
-gtest_discover_tests(${PROJECT_NAME})
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    MUGGYRINO_EXPECTED_VERSION="${CMAKE_PROJECT_VERSION}")
+gtest_discover_tests(${PROJECT_NAME} WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")

@@ -427,6 +427,13 @@ struct HelixModerators {
     }
 };
 
+enum class HelixChannelRole { Moderator, VIP };
+
+namespace detail {
+std::optional<bool> parseHelixChannelRoleAssignment(const QJsonObject &response,
+                                                    const QString &userID);
+}  // namespace detail
+
 struct HelixBadgeVersion {
     QString id;
     Url imageURL1x;
@@ -1005,6 +1012,12 @@ public:
         ResultCallback<std::vector<HelixVip>> successCallback,
         FailureCallback<HelixListVIPsError, QString> failureCallback) = 0;
 
+    // Resolve membership of one user using Twitch's user_id filter. API
+    // failures, malformed data, and incomplete responses yield no result.
+    virtual void getChannelRoleAssignment(
+        HelixChannelRole role, QString broadcasterID, QString userID,
+        ResultCallback<std::optional<bool>> callback) = 0;
+
     virtual void startCommercial(
         QString broadcasterID, int length,
         ResultCallback<HelixStartCommercialResponse> successCallback,
@@ -1369,6 +1382,10 @@ public:
         QString broadcasterID,
         ResultCallback<std::vector<HelixVip>> successCallback,
         FailureCallback<HelixListVIPsError, QString> failureCallback) final;
+
+    void getChannelRoleAssignment(
+        HelixChannelRole role, QString broadcasterID, QString userID,
+        ResultCallback<std::optional<bool>> callback) final;
 
     void startCommercial(
         QString broadcasterID, int length,

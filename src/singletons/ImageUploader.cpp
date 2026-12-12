@@ -149,7 +149,8 @@ void ImageUploader::logToFile(const QString &originalFilePath,
 
 void ImageUploader::sendImageUploadRequest(RawImageData imageData,
                                            ChannelPtr channel,
-                                           QPointer<ResizingTextEdit> textEdit)
+                                           QPointer<ResizingTextEdit> textEdit,
+                                           std::function<bool()> canInsert)
 {
     QUrl url(getSettings()->imageUploaderUrl.getValue().isEmpty()
                  ? getSettings()->imageUploaderUrl.getDefaultValue()
@@ -178,11 +179,11 @@ void ImageUploader::sendImageUploadRequest(RawImageData imageData,
     NetworkRequest(url, NetworkRequestType::Post)
         .headerList(extraHeaders)
         .multiPart(payload)
-        .onSuccess(
-            [textEdit, channel, originalFilePath, this](NetworkResult result) {
-                this->handleSuccessfulUpload(result, originalFilePath, channel,
-                                             textEdit);
-            })
+        .onSuccess([textEdit, channel, originalFilePath, this,
+                    canInsert = std::move(canInsert)](NetworkResult result) {
+            this->handleSuccessfulUpload(result, originalFilePath, channel,
+                                         textEdit, canInsert);
+        })
         .onError([channel, this](NetworkResult result) -> bool {
             this->handleFailedUpload(result, channel);
             return true;
@@ -228,11 +229,11 @@ void ImageUploader::handleFailedUpload(const NetworkResult &result,
 void ImageUploader::handleSuccessfulUpload(const NetworkResult &result,
                                            QString originalFilePath,
                                            ChannelPtr channel,
-                                           QPointer<ResizingTextEdit> textEdit)
+                                           QPointer<ResizingTextEdit> textEdit,
+                                           std::function<bool()> canInsert)
 {
     if (textEdit == nullptr)
     {
-
         while (!this->uploadQueue_.empty())
         {
             this->uploadQueue_.pop();
@@ -250,7 +251,10 @@ void ImageUploader::handleSuccessfulUpload(const NetworkResult &result,
             : getLinkFromResponse(result,
                                   getSettings()->imageUploaderDeletionLink);
     qCDebug(chatterinoImageuploader) << link << deletionLink;
-    textEdit->insertPlainText(link + " ");
+    if (!canInsert || canInsert())
+    {
+        textEdit->insertPlainText(link + " ");
+    }
 
     auto timeToUpload = this->uploadQueue_.size() * (UPLOAD_DELAY / 1000 + 1);
     MessageBuilder builder(imageUploaderResultMessage, link, deletionLink,
@@ -262,9 +266,10 @@ void ImageUploader::handleSuccessfulUpload(const NetworkResult &result,
     }
     else
     {
-        QTimer::singleShot(UPLOAD_DELAY, [channel, textEdit, this]() {
+        QTimer::singleShot(UPLOAD_DELAY, [channel, textEdit, this,
+                                          canInsert = std::move(canInsert)] {
             this->sendImageUploadRequest(this->uploadQueue_.front(), channel,
-                                         textEdit);
+                                         textEdit, canInsert);
             this->uploadQueue_.pop();
         });
     }
@@ -384,7 +389,8 @@ std::pair<std::queue<RawImageData>, QString> ImageUploader::getImages(
 }
 
 void ImageUploader::upload(std::queue<RawImageData> images, ChannelPtr channel,
-                           QPointer<ResizingTextEdit> outputTextEdit)
+                           QPointer<ResizingTextEdit> outputTextEdit,
+                           std::function<bool()> canInsert)
 {
     BenchmarkGuard benchmarkGuard("upload");
     if (!this->uploadMutex_.tryLock())
@@ -401,8 +407,8 @@ void ImageUploader::upload(std::queue<RawImageData> images, ChannelPtr channel,
     channel->addSystemMessage("Started upload...");
 
     this->sendImageUploadRequest(this->uploadQueue_.front(), std::move(channel),
-                                 std::move(outputTextEdit));
+                                 std::move(outputTextEdit),
+                                 std::move(canInsert));
     this->uploadQueue_.pop();
 }
-
 }

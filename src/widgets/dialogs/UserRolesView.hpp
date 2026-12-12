@@ -2,11 +2,13 @@
 
 #include "providers/twitch/TwitchRoles.hpp"
 
+#include <QFont>
 #include <QVector>
 #include <QWidget>
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 
 class QComboBox;
 class QListView;
@@ -29,7 +31,8 @@ public:
     void setRoleManagementCallback(std::function<void(QWidget *)> callback);
     void activate();
     void deactivate();
-    void refreshStyle(float scale);
+    void refreshStyle(float scale,
+                      const std::optional<QFont> &detailFont = std::nullopt);
 
 private:
     void resetPerspective();

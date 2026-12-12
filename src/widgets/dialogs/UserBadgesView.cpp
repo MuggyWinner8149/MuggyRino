@@ -252,10 +252,10 @@ protected:
     }
 
 private:
-    static constexpr int LOGICAL_BADGE_SIZE = 24;
-    static constexpr int LOGICAL_BADGE_SPACING = 6;
-    static constexpr int LOGICAL_HEADER_HEIGHT = 24;
-    static constexpr int LOGICAL_MARGIN = 8;
+    static constexpr int LOGICAL_BADGE_SIZE = 30;
+    static constexpr int LOGICAL_BADGE_SPACING = 8;
+    static constexpr int LOGICAL_HEADER_HEIGHT = 30;
+    static constexpr int LOGICAL_MARGIN = 10;
     static constexpr int TOOLTIP_IMAGE_SIZE = 72;
     static constexpr int LOGICAL_TOOLTIP_WIDTH = 260;
 
@@ -271,7 +271,7 @@ private:
 
     int headerHeight() const
     {
-        return std::max(QFontMetrics(this->font()).height(),
+        return std::max(QFontMetrics(this->font()).height() + 8,
                         qRound(LOGICAL_HEADER_HEIGHT * this->gridScale_));
     }
 
@@ -438,11 +438,11 @@ UserBadgesView::UserBadgesView(QWidget *parent)
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(5);
+    layout->setSpacing(7);
 
     auto *statusRow = new QHBoxLayout;
     statusRow->setContentsMargins(0, 0, 0, 0);
-    statusRow->setSpacing(5);
+    statusRow->setSpacing(6);
     this->statusLabel_ = new Label;
     this->statusLabel_->setPadding({9, 0, 0, 0});
     this->statusLabel_->setShouldElide(true);
@@ -453,7 +453,7 @@ UserBadgesView::UserBadgesView(QWidget *parent)
     this->retryButton_->setAutoDefault(false);
     this->retryButton_->hide();
     statusRow->addWidget(this->retryButton_);
-    this->profileButton_ = new QPushButton("Open BadgeHQ Profile", this);
+    this->profileButton_ = new QPushButton("Open BadgeHQ", this);
     this->profileButton_->setAutoDefault(false);
     this->profileButton_->setToolTip("Open this user's BadgeHQ profile");
     statusRow->addWidget(this->profileButton_);
@@ -531,9 +531,16 @@ void UserBadgesView::prefetch()
     }
 }
 
-void UserBadgesView::refreshStyle(float scale)
+void UserBadgesView::refreshStyle(float scale,
+                                  const std::optional<QFont> &detailFont)
 {
-    const auto font = getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
+    auto font = detailFont
+                    ? *detailFont
+                    : getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
+    if (!detailFont)
+    {
+        font.setPointSizeF(std::max(font.pointSizeF(), 12.0 * scale));
+    }
     const auto *theme = getTheme();
     auto palette = this->palette();
     palette.setColor(QPalette::Window, theme->window.background);
@@ -545,13 +552,18 @@ void UserBadgesView::refreshStyle(float scale)
     palette.setColor(QPalette::ButtonText, theme->window.text);
     this->setPalette(palette);
     this->setAutoFillBackground(true);
-
-    for (auto *widget : this->findChildren<QWidget *>())
-    {
-        widget->setFont(font);
-        widget->setPalette(palette);
-    }
     this->setFont(font);
+
+    for (auto *button : {this->retryButton_, this->profileButton_})
+    {
+        button->setFont(font);
+        button->setPalette(palette);
+        button->setMinimumHeight(
+            std::max(32, button->fontMetrics().height() + 12));
+    }
+    this->statusLabel_->setTextAppearance(font, theme->window.text);
+    this->statusLabel_->setMinimumHeight(
+        QFontMetrics(font, this->statusLabel_).height() + 4);
 
     // The collection sits on the same background as the messages it replaces.
     auto gridPalette = palette;
@@ -560,8 +572,10 @@ void UserBadgesView::refreshStyle(float scale)
     this->scrollArea_->viewport()->setAutoFillBackground(true);
     this->grid_->setPalette(gridPalette);
 
-    this->grid_->setStyle(scale, font,
-                          theme->messages.textColors.regular.darker(145));
+    auto headingFont = font;
+    headingFont.setWeight(QFont::DemiBold);
+    this->grid_->setStyle(scale, headingFont,
+                          theme->messages.textColors.regular);
 }
 
 void UserBadgesView::reset()
@@ -693,6 +707,7 @@ void UserBadgesView::updateStatus()
     const bool hasLogin = validLogin(this->login_);
     this->profileButton_->setEnabled(hasLogin);
     this->retryButton_->setVisible(!this->error_.isEmpty() && hasLogin);
+    this->statusLabel_->setToolTip(this->error_);
 
     if (!hasLogin)
     {

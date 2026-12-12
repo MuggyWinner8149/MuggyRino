@@ -1,50 +1,73 @@
 ---
-name: Build
+name: MuggyRino native packages
 
 on:
-  push:
-    branches:
-      - chatterino7
-      - "bugfix-release/**"
-      - "release/*"
-  pull_request:
   workflow_dispatch:
     inputs:
-      buildType:
-        description: "Build type"
-        required: true
-        type: choice
-        default: "auto"
-        options:
-          - auto
-          - nightly
-          - stable
-  merge_group:
+      updateRepository:
+        description: "Optional verified GitHub owner/MuggyRino release repository"
+        type: string
+        required: false
+        default: ""
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: muggy-packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 env:
-  C2_ENABLE_LTO: ${{ github.ref == 'refs/heads/chatterino7' || startsWith(github.ref, 'refs/heads/bugfix-release') || startsWith(github.ref, 'refs/heads/release/')}}
   CHATTERINO_REQUIRE_CLEAN_GIT: On
-  CHATTERINO_BUILD_TYPE: ${{ case(inputs.buildType != '', inputs.buildType, 'auto') }}
+  CHATTERINO_BUILD_TYPE: stable
+  MUGGYRINO_UPDATE_REPOSITORY: ${{ github.event_name == 'push' && github.repository || inputs.updateRepository }}
   CONAN_VERSION: 2.28.1
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
 
 jobs:
+  release-preflight:
+    name: Verify release destination and version
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.ref_type == 'tag' && !github.event.deleted && !github.event.repository.private &&
+      github.server_url == 'https://github.com' && endsWith(github.repository, '/MuggyRino'))
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - name: Match a stable tag to the app version
+        id: verify
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          stable_tag='^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
+          version="$(sed -nE 's/^ +VERSION ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' CMakeLists.txt)"
+          if [[ ! "$GITHUB_REF_NAME" =~ $stable_tag || "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo 'A public MuggyRino release needs a stable tag matching the CMake project version.' >&2
+            exit 1
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build-ubuntu-docker:
     # Our Ubuntu builds are built using Docker images that have been pre-published.
     # This speeds up builds for us since we do some pre-building of packages that takes a long time
     # However, this means if you need to add a dependency to the build, you'll need to do that
     # in the https://github.com/Chatterino/docker repository first.
     name: "Build Ubuntu in Docker"
+    needs: release-preflight
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
     strategy:
       matrix:
         include:
           - os: ubuntu-22.04
-            container: ghcr.io/chatterino/chatterino2-build-ubuntu-22.04:latest
+            container: ghcr.io/chatterino/chatterino2-build-ubuntu-22.04@sha256:527a74297b874b8da70d71e00f87fb8962640457cf727bb2e456de460a858b39
             qt-version: 6.7.2
             force-lto: false
             skip-artifact: false
@@ -61,7 +84,7 @@ jobs:
 
       - name: Fix git permission error
         run: |
-          git config --global --add safe.directory '*'
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Determine build type
         id: build-type
@@ -109,6 +132,7 @@ jobs:
             -DFORCE_JSON_GENERATION=Off \
             -DCHATTERINO_PLUGINS=${{ case(matrix.plugins, 'On', 'Off') }} \
             -DMOLTORINO_VELOPACK=Off \
+            -DMUGGYRINO_UPDATE_REPOSITORY="$MUGGYRINO_UPDATE_REPOSITORY" \
             -DCMAKE_PREFIX_PATH="$MOLTORINO_VIDEO_PREFIX;$Qt6_DIR/lib/cmake" \
             -DMOLTORINO_MEDIA_TOOLS_DIR="$MOLTORINO_VIDEO_PREFIX/support/media" \
             ..
@@ -119,40 +143,115 @@ jobs:
         run: |
           cd build
           sh ./../.CI/CreateAppImage.sh
+          env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=minimal ./MuggyRino-linux-x86_64.AppImage --appimage-extract-and-run --version > version.txt
+          grep -E '^MuggyRino v[0-9]+[.][0-9]+[.][0-9]+' version.txt
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            read -r _ version _ < version.txt
+            test "$version" = "$GITHUB_REF_NAME"
+            sha256sum MuggyRino-linux-x86_64.AppImage > SHA256SUMS
+          fi
 
       - name: Upload artifact - AppImage (Ubuntu)
         if: matrix.build-appimage
         uses: actions/upload-artifact@v7
         with:
-          name: Chatterino-x86_64-Qt-${{ matrix.qt-version }}.AppImage
-          path: build/Moltorino7-x86_64.AppImage
+          name: MuggyRino-linux-x86_64
+          path: |
+            build/MuggyRino-linux-x86_64.AppImage
+            build/SHA256SUMS
+          if-no-files-found: error
+
+  build-linux-arm64:
+    name: Build Linux ARM64 AppImage
+    needs: release-preflight
+    runs-on: ubuntu-24.04-arm
+    env:
+      QT_QPA_PLATFORM: minimal
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4.3.1
+        with:
+          host: linux_arm64
+          arch: linux_gcc_arm64
+          version: 6.9.3
+          modules: qtimageformats
+          cache: true
+          cache-key-prefix: linux-arm64-qt-6.9.3
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 nasm meson ninja-build pkg-config libboost-dev \
+            libssl-dev libwebp-dev libwebkit2gtk-4.1-dev libjson-glib-dev libsecret-1-dev \
+            libgl-dev libegl-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
+          pkg-config --atleast-version=2.42 webkit2gtk-4.1
+          bash .CI/build-video-dependencies.sh
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPAJLADA_SETTINGS_USE_BOOST_FILESYSTEM=On \
+            -DUSE_PRECOMPILED_HEADERS=OFF -DCHATTERINO_LTO=Off \
+            -DFORCE_JSON_GENERATION=Off -DCHATTERINO_NIGHTLY_BUILD=Off \
+            -DCHATTERINO_NO_AVIF_PLUGIN=On -DMOLTORINO_VELOPACK=Off \
+            -DMUGGYRINO_UPDATE_REPOSITORY="$MUGGYRINO_UPDATE_REPOSITORY" \
+            -DCMAKE_PREFIX_PATH="$MOLTORINO_VIDEO_PREFIX;$Qt6_DIR" \
+            -DMOLTORINO_MEDIA_TOOLS_DIR="$MOLTORINO_VIDEO_PREFIX/support/media"
+          cmake --build build --parallel 4
+      - name: Package and smoke-test AppImage
+        working-directory: build
+        run: |
+          sh ../.CI/CreateAppImage.sh
+          env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH ./MuggyRino-linux-aarch64.AppImage --appimage-extract-and-run --version > version.txt
+          grep -E '^MuggyRino v[0-9]+[.][0-9]+[.][0-9]+' version.txt
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            read -r _ version _ < version.txt
+            test "$version" = "$GITHUB_REF_NAME"
+            sha256sum MuggyRino-linux-aarch64.AppImage > SHA256SUMS
+          fi
+      - name: Upload artifact (Linux ARM64)
+        uses: actions/upload-artifact@v7
+        with:
+          name: MuggyRino-linux-aarch64
+          path: |
+            build/MuggyRino-linux-aarch64.AppImage
+            build/SHA256SUMS
+          if-no-files-found: error
 
   build:
     name: "Build ${{ matrix.os }}, Qt ${{ matrix.qt-version }} (LTO:${{ matrix.force-lto }})"
+    needs: release-preflight
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         include:
           # Windows
-          - os: windows-latest
+          - os: windows-2022
+            arch: x64
+            qt-arch: win64_msvc2022_64
             qt-version: 6.9.3
             force-lto: true
-            skip-artifact: false
           # Windows on ARM
           - os: windows-11-arm
+            arch: arm64
+            qt-arch: win64_msvc2022_arm64
             qt-version: 6.9.3
             force-lto: true
-            skip-artifact: false
           # macOS (ARM)
-          - os: macos-latest
+          - os: macos-15
+            arch: universal
+            qt-arch: clang_64
             qt-version: 6.9.3
             force-lto: true
-            skip-artifact: false
 
       fail-fast: false
     env:
       C2_ENABLE_LTO: ${{ matrix.force-lto }}
-      C2_ARCH: ${{ case(endsWith(matrix.os, '-arm') || startsWith(matrix.os, 'macos'), 'arm', 'x86-64') }}
 
     steps:
       - uses: actions/checkout@v6
@@ -188,8 +287,9 @@ jobs:
         uses: jurplel/install-qt-action@v4.3.1
         with:
           cache: true
-          cache-key-prefix: ${{ runner.os }}-QtCache-${{ matrix.qt-version }}-v2
-          modules: qtimageformats qtsvg
+          cache-key-prefix: ${{ runner.os }}-${{ matrix.qt-arch }}-QtCache-${{ matrix.qt-version }}-v3
+          arch: ${{ matrix.qt-arch }}
+          modules: qtimageformats
           version: ${{ matrix.qt-version }}
 
       # WINDOWS
@@ -197,7 +297,7 @@ jobs:
         if: startsWith(matrix.os, 'windows')
         uses: Chatterino/msvc-dev-cmd@v2.0.5
         with:
-          arch: ${{env.C2_ARCH == 'arm' && 'arm64' || 'x64' }}
+          arch: ${{ matrix.arch }}
 
       - name: Setup sccache (Windows)
         # sccache v0.7.4
@@ -239,6 +339,7 @@ jobs:
           cd build
           conan install .. \
               -s build_type=RelWithDebInfo \
+              -s arch=${{ matrix.arch == 'arm64' && 'armv8' || 'x86_64' }} \
               -c tools.cmake.cmaketoolchain:generator="Ninja" \
               -b missing \
               -c tools.build:jobs=4 \
@@ -259,64 +360,69 @@ jobs:
               -DUSE_PRECOMPILED_HEADERS=ON `
               -DBUILD_WITH_CRASHPAD=Off `
               -DCHATTERINO_LTO="$Env:C2_ENABLE_LTO" `
-              -DFORCE_JSON_GENERATION=${{ env.C2_ARCH == 'arm' && 'Off' || 'On' }} `
-              -DSKIP_JSON_GENERATION=${{ env.C2_ARCH == 'arm' && 'On' || 'Off' }} `
+              -DSKIP_JSON_GENERATION=${{ matrix.arch == 'arm64' && 'On' || 'Off' }} `
               -DCHATTERINO_NIGHTLY_BUILD="${{ steps.build-type.outputs.NIGHTLY_BUILD }}" `
               -DFORCE_JSON_GENERATION=Off `
               -DCHATTERINO_SPELLCHECK=On `
               -DMOLTORINO_VELOPACK=Off `
+              -DMUGGYRINO_UPDATE_REPOSITORY="$Env:MUGGYRINO_UPDATE_REPOSITORY" `
               ..
           cmake --build . --parallel 4
 
-      - name: Prepare build dir (windows)
+      - name: Package and smoke-test Windows installer
         if: startsWith(matrix.os, 'windows')
-        working-directory: build
+        shell: pwsh
         run: |
-          windeployqt bin/Moltorino7.exe --release --no-compiler-runtime --no-translations --no-opengl-sw --dir Chatterino2/ --force-openssl
-          cp bin/Moltorino7.exe Chatterino2/
-          cp -r bin/licenses Chatterino2/
-          ..\.CI\deploy-crt.ps1 Chatterino2 -Architecture ${{ env.C2_ARCH == 'arm' && 'arm64' || 'x64' }}
-          7z a bin/chatterino-${{ env.C2_ARCH }}-Qt-${{ matrix.qt-version }}.pdb.7z bin/Moltorino7.pdb
+          ./.CI/package-muggyrino-windows.ps1 -Architecture ${{ matrix.arch }}
+          if ($Env:GITHUB_EVENT_NAME -eq 'push') {
+            $version = (Get-Item -LiteralPath 'build/MuggyRino/MuggyRino.exe').VersionInfo.ProductVersion
+            if ("v$version" -cne $Env:GITHUB_REF_NAME) {
+              throw 'The Windows package version does not match the release tag.'
+            }
+            $files = 'MuggyRino-windows-${{ matrix.arch }}-setup.exe', 'MuggyRino-windows-${{ matrix.arch }}-portable.zip'
+            $files | ForEach-Object {
+              $hash = (Get-FileHash -LiteralPath "build/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $_"
+            } | Set-Content -LiteralPath 'build/SHA256SUMS' -Encoding ascii
+          }
 
-      - name: Package (windows)
+      - name: Upload artifact (Windows)
         if: startsWith(matrix.os, 'windows')
-        working-directory: build
-        run: |
-          7z a chatterino-windows-${{ env.C2_ARCH }}-Qt-${{ matrix.qt-version }}.zip Chatterino2/
-
-      - name: Upload artifact (Windows - binary)
-        if: startsWith(matrix.os, 'windows') && !matrix.skip-artifact
         uses: actions/upload-artifact@v7
         with:
-          name: chatterino-windows-${{ env.C2_ARCH }}-Qt-${{ matrix.qt-version }}.zip
-          path: build/chatterino-windows-${{ env.C2_ARCH }}-Qt-${{ matrix.qt-version }}.zip
+          name: MuggyRino-windows-${{ matrix.arch }}
+          path: |
+            build/MuggyRino-windows-${{ matrix.arch }}-setup.exe
+            build/MuggyRino-windows-${{ matrix.arch }}-portable.zip
+            build/SHA256SUMS
+          if-no-files-found: error
 
-      - name: Upload artifact (Windows - symbols)
-        if: startsWith(matrix.os, 'windows') && !matrix.skip-artifact
+      - name: Upload artifact (Windows symbols)
+        if: startsWith(matrix.os, 'windows')
         uses: actions/upload-artifact@v7
         with:
-          name: chatterino-windows-${{ env.C2_ARCH }}-Qt-${{ matrix.qt-version }}-symbols.pdb.7z
-          path: build/bin/chatterino-${{ env.C2_ARCH }}-Qt-${{ matrix.qt-version }}.pdb.7z
+          name: MuggyRino-windows-${{ matrix.arch }}-symbols
+          path: build/MuggyRino-windows-${{ matrix.arch }}-symbols.zip
+          if-no-files-found: error
 
       # MACOS
       - name: Install dependencies (MacOS)
         if: startsWith(matrix.os, 'macos')
         run: |
-          # binary dependencies
-          ./.CI/SetupHomebrewDeps.sh boost openssl webp
-          # build and header-only dependencies
-          brew install rapidjson p7zip create-dmg tree meson ninja nasm pkg-config
-          MACOSX_DEPLOYMENT_TARGET=13.0 bash .CI/build-video-dependencies.sh
+          brew install boost rapidjson meson ninja nasm pkg-config
+          bash .CI/build-macos-runtime.sh
+          bash .CI/build-video-dependencies.sh
         shell: bash
 
       - name: Build (MacOS)
         if: startsWith(matrix.os, 'macos')
         run: |
+          boost_prefix="$(cd "$(brew --prefix boost)" && pwd -P)"
           mkdir -p build
           cd build
           cmake \
               -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
               -DUSE_PRECOMPILED_HEADERS=OFF \
               -DCHATTERINO_LTO="$C2_ENABLE_LTO" \
               -DCHATTERINO_NO_AVIF_PLUGIN=On \
@@ -324,133 +430,128 @@ jobs:
               -DFORCE_JSON_GENERATION=Off \
               -DCHATTERINO_NIGHTLY_BUILD=${{ steps.build-type.outputs.NIGHTLY_BUILD }} \
               -DMOLTORINO_VELOPACK=Off \
-              -DCMAKE_PREFIX_PATH="$MOLTORINO_VIDEO_PREFIX" \
+              -DMUGGYRINO_UPDATE_REPOSITORY="$MUGGYRINO_UPDATE_REPOSITORY" \
+              -DOPENSSL_ROOT_DIR="$MUGGYRINO_MAC_RUNTIME" \
+              -DCMAKE_PREFIX_PATH="$MUGGYRINO_MAC_RUNTIME;$MOLTORINO_VIDEO_PREFIX;$boost_prefix" \
               -DMOLTORINO_MEDIA_TOOLS_DIR="$MOLTORINO_VIDEO_PREFIX/support/media" \
               ..
           cmake --build . --parallel 4
         shell: bash
 
-      - name: Package (MacOS)
-        if: startsWith(matrix.os, 'macos')
-        env:
-          OUTPUT_DMG_PATH: chatterino-macos-Qt-${{ matrix.qt-version}}-universal.dmg
-        run: |
-          set -ex
-          ls -la
-          pwd
-          ls -la build || true
-          cd build
-          export MACOS_CODESIGN_CERTIFICATE="-"
-          echo "-> $MACOS_CODESIGN_CERTIFICATE"
-
-          echo "Downloading kimageformats plugins"
-          curl -SsfLo kimg.zip "https://github.com/nerixyz/kimageformats-binaries/releases/download/cont/kimageformats-macos-14-${{ matrix.qt-version}}.zip"
-
-          ./../.CI/MacDeploy.sh
-
-          # Copy dynamic library dependencies into the Frameworks directory
-          cp /opt/universal-lib/libcrypto.dylib Moltorino7.app/Contents/Frameworks/libcrypto.3.dylib
-          cp /opt/universal-lib/libssl.dylib Moltorino7.app/Contents/Frameworks/libssl.3.dylib
-
-          ls -la Moltorino7.app/Contents/Frameworks
-
-          # Fix the library IDs to match their new location
-          install_name_tool -id @executable_path/../Frameworks/libssl.3.dylib Moltorino7.app/Contents/Frameworks/libssl.3.dylib
-          install_name_tool -id @executable_path/../Frameworks/libcrypto.3.dylib Moltorino7.app/Contents/Frameworks/libcrypto.3.dylib
-
-          otool -L Moltorino7.app/Contents/Frameworks/libssl.3.dylib
-          # Fix the search path for libcrypto in libssl
-          otool -L Moltorino7.app/Contents/Frameworks/libssl.3.dylib \
-            | grep libcrypto.3.dylib \
-            | cut -d" " -f1 \
-            | cut -f2 \
-            | while read input_crypto_dylib; do \
-                install_name_tool -change \
-                  "$input_crypto_dylib" \
-                  @executable_path/../Frameworks/libcrypto.3.dylib \
-                  Moltorino7.app/Contents/Frameworks/libssl.3.dylib; \
-              done
-          # Fix the search path for lib{crypto,ssl} in chatterino
-          otool -L Moltorino7.app/Contents/MacOS/Moltorino7 \
-            | grep /opt \
-            | cut -d" " -f1 \
-            | cut -f2 \
-            | while read og_entry; do \
-                echo $og_entry; \
-                install_name_tool -change \
-                  "$og_entry" \
-                  @executable_path/../Frameworks/$(echo $og_entry | sed -E 's/.*(libssl|libcrypto)/\1/') \
-                  Moltorino7.app/Contents/MacOS/Moltorino7; \
-              done
-
-          ./../.CI/CreateDMG.sh
+      - name: Package (macOS)
+        if: startsWith(matrix.os, 'macos') && github.event_name == 'workflow_dispatch'
         shell: bash
+        run: |
+          bash .CI/package-muggyrino-macos.sh build/bin/MuggyRino.app build/MuggyRino-macos-universal.dmg
+
+      - name: Sign, notarize, and package the macOS release
+        if: startsWith(matrix.os, 'macos') && github.event_name == 'push'
+        shell: bash
+        env:
+          MUGGYRINO_MAC_SIGN_IDENTITY: ${{ vars.MUGGYRINO_MAC_SIGN_IDENTITY }}
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MUGGYRINO_MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MUGGYRINO_MAC_CERTIFICATE_PASSWORD }}
+          MAC_NOTARY_KEY_BASE64: ${{ secrets.MUGGYRINO_MAC_NOTARY_KEY_BASE64 }}
+          MAC_NOTARY_KEY_ID: ${{ secrets.MUGGYRINO_MAC_NOTARY_KEY_ID }}
+          MAC_NOTARY_ISSUER: ${{ secrets.MUGGYRINO_MAC_NOTARY_ISSUER }}
+        run: |
+          : "${MUGGYRINO_MAC_SIGN_IDENTITY:?Configure the Developer ID Application signing identity}"
+          : "${MAC_CERTIFICATE_BASE64:?Configure the Developer ID certificate and key}"
+          : "${MAC_CERTIFICATE_PASSWORD:?Configure the certificate password}"
+          : "${MAC_NOTARY_KEY_BASE64:?Configure an App Store Connect team key}"
+          : "${MAC_NOTARY_KEY_ID:?Configure the notarization key ID}"
+          : "${MAC_NOTARY_ISSUER:?Configure the notarization issuer}"
+
+          umask 077
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/muggyrino-mac-signing.XXXXXX")"
+          keychain="$signing_dir/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          echo "::add-mask::$keychain_password"
+          trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf -- "$signing_dir"' EXIT
+
+          printf %s "$MAC_CERTIFICATE_BASE64" | base64 --decode -o "$signing_dir/signing.p12"
+          printf %s "$MAC_NOTARY_KEY_BASE64" | base64 --decode -o "$signing_dir/notary.p8"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$signing_dir/signing.p12" -P "$MAC_CERTIFICATE_PASSWORD" -t cert \
+            -f pkcs12 -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          export MUGGYRINO_MAC_NOTARY_PROFILE=muggyrino-release
+          xcrun notarytool store-credentials "$MUGGYRINO_MAC_NOTARY_PROFILE" --keychain "$keychain" \
+            --key "$signing_dir/notary.p8" --key-id "$MAC_NOTARY_KEY_ID" --issuer "$MAC_NOTARY_ISSUER"
+
+          bash .CI/package-muggyrino-macos.sh build/bin/MuggyRino.app build/MuggyRino-macos-universal.dmg
+          xcrun stapler validate build/MuggyRino-macos-universal.dmg
+          (cd build && shasum -a 256 MuggyRino-macos-universal.dmg > SHA256SUMS)
 
       - name: Upload artifact (MacOS)
         if: startsWith(matrix.os, 'macos')
         uses: actions/upload-artifact@v7
         with:
-          name: chatterino-macos-Qt-${{ matrix.qt-version }}-universal.dmg
-          path: build/chatterino-macos-Qt-${{ matrix.qt-version }}-universal.dmg
+          name: MuggyRino-macos-universal
+          path: |
+            build/MuggyRino-macos-universal.dmg
+            build/SHA256SUMS
+          if-no-files-found: error
 
-  create-release:
-    needs: [build-ubuntu-docker, build]
+  smoke-macos:
+    name: Smoke-test universal package on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: MuggyRino-macos-universal
+      - name: Mount and start the packaged app
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            shasum -a 256 -c SHA256SUMS
+          fi
+          mount_root="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_root" MuggyRino-macos-universal.dmg
+          trap 'hdiutil detach "$mount_root"' EXIT
+          app="$mount_root/MuggyRino.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/support/media/ffprobe" -version > ffprobe-version.txt
+          grep '^ffprobe version ' ffprobe-version.txt
+          QT_QPA_PLATFORM=cocoa "$app/Contents/MacOS/MuggyRino" --version > version.txt
+          grep -E '^MuggyRino v[0-9]+[.][0-9]+[.][0-9]+' version.txt
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            read -r _ version _ < version.txt
+            test "$version" = "$GITHUB_REF_NAME"
+            xcrun stapler validate MuggyRino-macos-universal.dmg
+          fi
+
+  publish:
+    name: Publish the complete MuggyRino release
+    if: github.event_name == 'push'
+    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos]
     runs-on: ubuntu-latest
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/chatterino7')
+    concurrency:
+      group: muggyrino-stable-release
+      cancel-in-progress: false
     permissions:
-      contents: write # create release
-
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 0 # allows for tags access
-
-      - uses: actions/download-artifact@v8
-        name: Download artifacts
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
         with:
-          path: release-artifacts/
-          merge-multiple: true
-
-      - name: Rename artifacts
-        run: |
-          ls -l
-          # Rename the macos build to indicate that it's for macOS 13.0 users
-          mv chatterino-macos-Qt-6.9.3-universal.dmg Chatterino-macOS-13.0-universal.dmg
-          # Rename Windows ARM64 to indicate that it's not well tested
-          mv chatterino-windows-arm-Qt-6.9.3.zip Experimental-ARM64-chatterino-windows-Qt-6.9.3.zip
-        working-directory: release-artifacts
+          pattern: 'MuggyRino-{linux-x86_64,linux-aarch64,macos-universal,windows-x64,windows-arm64}'
+          path: packages
+      - name: Publish verified platform assets as the latest stable release
         shell: bash
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
-      - name: Format changes
-        id: format-changes
-        run: |
-          delimiter=$(openssl rand -hex 32)
-          {
-            echo "changelog<<$delimiter"
-            python3 ./.CI/format-recent-changes.py
-            echo $delimiter
-          } >> "$GITHUB_OUTPUT"
-        shell: bash
-
-      - name: Create release
-        uses: ncipollo/release-action@v1.21.0
-        with:
-          replacesArtifacts: true
-          allowUpdates: true
-          artifactErrorsFailBuild: true
-          artifacts: "release-artifacts/*"
-          body: ${{ steps.format-changes.outputs.changelog }}
-          prerelease: true
-          name: Nightly Release
-          tag: nightly-build
-
-      - name: Update nightly-build tag
-        run: |
-          git tag -f nightly-build
-          git push -f origin nightly-build
-        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MUGGYRINO_RELEASE_COMMIT: ${{ needs.release-preflight.outputs.commit }}
+        run: bash .CI/publish-muggyrino-release.sh packages

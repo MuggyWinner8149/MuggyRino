@@ -10,6 +10,7 @@
 #include "widgets/BaseWidget.hpp"
 
 #include <QHBoxLayout>
+#include <QHash>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPaintEvent>
@@ -21,12 +22,11 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
-#if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
-#    include <functional>
-#endif
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QMenu;
@@ -66,9 +66,12 @@ public:
     QString getInputText() const;
     void insertText(const QString &text);
     void focusEditor(Qt::FocusReason reason);
+    ChannelPtr sendingDestination() const;
+    QString sendingDestinationKey() const;
 
     void setReply(MessagePtr target, std::weak_ptr<Channel> channel);
     void setPlaceholderText(const QString &text);
+    void setControlIconScale(qreal scale);
 
     /**
      * @brief Hide the widget
@@ -167,8 +170,15 @@ protected:
     void updateChannelPointsDisplay(TwitchChannel *channel);
     void updateActionRowCompactness();
     void addMultiChannelDestinationActions(QMenu *menu, bool createSubmenu);
+    void addSavedDraftActions(QMenu *menu);
+    QString savedDraftRoute() const;
+    bool canSaveChatDraft(const QString &text) const;
     void openMultiChannelDestinationMenu();
     void updateMultiChannelDestinationButton();
+    void setSendDestinationLocked(bool locked);
+    void switchRoomDraft();
+    void showSendDestinationNotice(const QString &text);
+    std::function<bool()> makeDestinationCheck();
     void updateCompletionPopup();
     void updateOutgoingTranslationPreview();
     void scheduleOutgoingTranslationPreview(const QString &text);
@@ -278,7 +288,23 @@ protected:
 
     MessagePtr replyTarget_ = nullptr;
     std::weak_ptr<Channel> replyChannel_;
+    QString replyDestinationKey_;
     bool enableInlineReplying_;
+
+    struct RoomDraft {
+        QString text;
+        int position = 0;
+        int anchor = 0;
+        MessagePtr reply;
+        std::weak_ptr<Channel> replyChannel;
+        QString replyDestinationKey;
+    };
+    QHash<QString, RoomDraft> roomDrafts_;
+    std::optional<QString> roomDraftKey_;
+    QString lockedDestinationKey_;
+    QString lockedDestinationName_;
+    uint64_t destinationRevision_ = 0;
+    bool restoringRoomDraft_ = false;
 
     pajlada::Signals::SignalHolder managedConnections_;
     pajlada::Signals::SignalHolder channelConnections_;

@@ -239,6 +239,16 @@ const std::set<QString> &HotkeyController::removedOrDeprecatedHotkeys() const
     return this->removedOrDeprecatedHotkeys_;
 }
 
+bool HotkeyController::keySequenceInUse(const QKeySequence &sequence,
+                                        const QString &ignoreName) const
+{
+    return std::ranges::any_of(this->hotkeys_, [&](const auto &hotkey) {
+        return hotkey->name() != ignoreName && hotkey->validAction() &&
+               (sequence.matches(hotkey->keySequence()) != QKeySequence::NoMatch ||
+                hotkey->keySequence().matches(sequence) != QKeySequence::NoMatch);
+    });
+}
+
 void HotkeyController::loadHotkeys()
 {
     auto defaultHotkeysAdded =
@@ -393,6 +403,9 @@ void HotkeyController::addDefaults(std::set<QString> &addedHotkeys)
         this->tryAddDefault(addedHotkeys, HotkeyCategory::Split,
                             QKeySequence("Ctrl+Shift+F"), "showGlobalSearch",
                             std::vector<QString>(), "show global search");
+        this->tryAddDefault(addedHotkeys, HotkeyCategory::Split,
+                            QKeySequence("Ctrl+Shift+R"), "toggleReadingView",
+                            std::vector<QString>(), "toggle reading view");
         this->tryAddDefault(addedHotkeys, HotkeyCategory::Split,
                             QKeySequence("Ctrl+F5"), "reconnect",
                             std::vector<QString>(), "reconnect");
@@ -559,6 +572,9 @@ void HotkeyController::addDefaults(std::set<QString> &addedHotkeys)
         this->tryAddDefault(addedHotkeys, HotkeyCategory::Window,
                             QKeySequence("Ctrl+K"), "openQuickSwitcher",
                             std::vector<QString>(), "open quick switcher");
+        this->tryAddDefault(addedHotkeys, HotkeyCategory::Window,
+                            QKeySequence("Ctrl+Shift+P"), "openPowerCommandPalette",
+                            std::vector<QString>(), "open command palette");
 
         this->tryAddDefault(addedHotkeys, HotkeyCategory::Window,
                             QKeySequence("Ctrl+U"), "setTabVisibility",

@@ -183,8 +183,6 @@ public:
     QStringSetting darkSystemThemeName{"/appearance/theme/darkSystem", "Dark"};
 
 private:
-    BoolSetting defaultApplied{"/appearance/theme/defaultApplied", false};
-    BoolSetting bluzyrinoMigrated{"/appearance/theme/bluzyrinoMigrated", false};
     QStringSetting moltorinoSelection{"/appearance/theme/moltorinoSelection",
                                       ""};
     QString themesDirectory_;
@@ -200,7 +198,6 @@ private:
     QObject lifetime_;
 
     void loadAvailableThemes(const Paths &paths);
-    void migrateBluzyrinoTheme(const Paths &paths, bool preserveSelection);
 
     std::optional<ThemeDescriptor> findThemeByKey(const QString &key);
 

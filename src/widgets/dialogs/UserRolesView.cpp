@@ -13,6 +13,7 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFontMetrics>
+#include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QListView>
@@ -141,6 +142,7 @@ public:
                 return entry.partner;
             case Affiliate:
                 return entry.affiliate;
+            case Qt::AccessibleTextRole:
             case Qt::ToolTipRole: {
                 QStringList lines{entry.displayName + QStringLiteral(" (@") +
                                   entry.login + u')'};
@@ -189,6 +191,21 @@ private:
 
 namespace {
 
+class RoleTabBar final : public QTabBar
+{
+public:
+    using QTabBar::QTabBar;
+
+protected:
+    QSize tabSizeHint(int index) const override
+    {
+        auto size = QTabBar::tabSizeHint(index);
+        size.setHeight(
+            std::max({34, size.height(), this->fontMetrics().height() + 14}));
+        return size;
+    }
+};
+
 class UserRoleDelegate final : public QStyledItemDelegate
 {
 public:
@@ -196,23 +213,20 @@ public:
 
     void setColors(const QColor &background, const QColor &alternate,
                    const QColor &hover, const QColor &selected,
-                   const QColor &text, const QColor &muted,
-                   const QColor &badge)
+                   const QColor &text)
     {
         this->background_ = background;
         this->alternate_ = alternate;
         this->hover_ = hover;
         this->selected_ = selected;
         this->text_ = text;
-        this->muted_ = muted;
-        this->badge_ = badge;
     }
 
     QSize sizeHint(const QStyleOptionViewItem &option,
                    const QModelIndex &) const override
     {
         return {option.rect.width(),
-                std::max(42, QFontMetrics(option.font).height() * 2 + 10)};
+                std::max(52, QFontMetrics(option.font).lineSpacing() * 2 + 14)};
     }
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
@@ -227,13 +241,14 @@ public:
         painter->fillRect(option.rect, background);
 
         const QFontMetrics metrics(option.font);
-        const auto left = option.rect.left() + 9;
-        const auto right = option.rect.right() - 9;
-        const auto lineHeight = metrics.height();
+        const auto left = option.rect.left() + 10;
+        const auto right = option.rect.right() - 10;
+        const auto lineSpacing = metrics.lineSpacing();
         const auto firstBaseline =
-            option.rect.top() + (option.rect.height() - lineHeight * 2) / 2 +
+            option.rect.top() +
+            (option.rect.height() - metrics.height() - lineSpacing) / 2 +
             metrics.ascent();
-        const auto secondBaseline = firstBaseline + lineHeight;
+        const auto secondBaseline = firstBaseline + lineSpacing;
 
         QString badge;
         if (index.data(UserRolesModel::Partner).toBool())
@@ -262,7 +277,6 @@ public:
         if (!badge.isEmpty())
         {
             painter->setFont(option.font);
-            painter->setPen(this->badge_);
             painter->drawText(right - badgeWidth + 12, firstBaseline, badge);
         }
 
@@ -280,7 +294,6 @@ public:
             details.push_back(since);
         }
         painter->setFont(option.font);
-        painter->setPen(this->muted_);
         painter->drawText(
             left, secondBaseline,
             metrics.elidedText(details.join(QStringLiteral(" · ")),
@@ -294,8 +307,6 @@ private:
     QColor hover_;
     QColor selected_;
     QColor text_;
-    QColor muted_;
-    QColor badge_;
 };
 
 }
@@ -307,11 +318,13 @@ UserRolesView::UserRolesView(QWidget *parent)
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(5);
+    layout->setSpacing(7);
 
-    auto *viewRow = new QHBoxLayout;
+    auto *viewRow = new QFormLayout;
     viewRow->setContentsMargins(0, 0, 0, 0);
-    viewRow->setSpacing(5);
+    viewRow->setSpacing(6);
+    viewRow->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    viewRow->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     this->perspectiveBox_ = new QComboBox(this);
     this->perspectiveBox_->addItem("Their roles",
                                   static_cast<int>(
@@ -322,23 +335,28 @@ UserRolesView::UserRolesView(QWidget *parent)
     this->perspectiveBox_->setToolTip(
         "Switch between roles this user holds and roles in their channel");
     this->perspectiveBox_->setAccessibleName("Role view");
-    viewRow->addWidget(this->perspectiveBox_);
-    viewRow->addStretch(1);
+    auto *viewActions = new QHBoxLayout;
+    viewActions->setSpacing(6);
+    viewActions->addStretch(1);
     this->manageButton_ = new QPushButton("Manage", this);
     this->manageButton_->setAutoDefault(false);
     this->manageButton_->setToolTip(
         "Manage this user's roles in the current chat");
     this->manageButton_->hide();
-    viewRow->addWidget(this->manageButton_);
-    this->webButton_ = new QPushButton("Open on web", this);
+    viewActions->addWidget(this->manageButton_);
+    this->webButton_ = new QPushButton("Roles.tv", this);
     this->webButton_->setAutoDefault(false);
-    viewRow->addWidget(this->webButton_);
+    this->webButton_->setToolTip("Open these roles on Roles.tv");
+    this->webButton_->setAccessibleName("Open roles on Roles.tv");
+    viewActions->addWidget(this->webButton_);
+    viewRow->addRow(this->perspectiveBox_, viewActions);
     layout->addLayout(viewRow);
 
-    this->roleTabs_ = new QTabBar(this);
+    this->roleTabs_ = new RoleTabBar(this);
     this->roleTabs_->setDrawBase(false);
     this->roleTabs_->setExpanding(true);
-    this->roleTabs_->setUsesScrollButtons(false);
+    this->roleTabs_->setElideMode(Qt::ElideRight);
+    this->roleTabs_->setUsesScrollButtons(true);
     this->roleTabs_->setAccessibleName("Role type");
     this->roleTabs_->hide();
     layout->addWidget(this->roleTabs_);
@@ -355,11 +373,12 @@ UserRolesView::UserRolesView(QWidget *parent)
     this->list_->setMouseTracking(true);
     this->list_->setUniformItemSizes(true);
     this->list_->setContextMenuPolicy(Qt::CustomContextMenu);
+    this->list_->setAccessibleName("Role results");
     layout->addWidget(this->list_, 1);
 
     auto *statusRow = new QHBoxLayout;
     statusRow->setContentsMargins(0, 0, 0, 0);
-    statusRow->setSpacing(5);
+    statusRow->setSpacing(6);
     this->statusLabel_ = new Label;
     this->statusLabel_->setPadding({9, 0, 0, 0});
     this->statusLabel_->setShouldElide(true);
@@ -495,9 +514,16 @@ void UserRolesView::deactivate()
     this->activated_ = false;
 }
 
-void UserRolesView::refreshStyle(float scale)
+void UserRolesView::refreshStyle(float scale,
+                                 const std::optional<QFont> &detailFont)
 {
-    const auto font = getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
+    auto font = detailFont
+                    ? *detailFont
+                    : getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
+    if (!detailFont)
+    {
+        font.setPointSizeF(std::max(font.pointSizeF(), 12.0 * scale));
+    }
     const auto *theme = getTheme();
     auto palette = this->palette();
     palette.setColor(QPalette::Window, theme->window.background);
@@ -515,24 +541,35 @@ void UserRolesView::refreshStyle(float scale)
     palette.setColor(QPalette::PlaceholderText, theme->window.text.darker(160));
     this->setPalette(palette);
     this->setAutoFillBackground(true);
+    this->setFont(font);
 
-    for (auto *widget : this->findChildren<QWidget *>())
+    for (auto *widget : {static_cast<QWidget *>(this->perspectiveBox_),
+                         static_cast<QWidget *>(this->manageButton_),
+                         static_cast<QWidget *>(this->webButton_),
+                         static_cast<QWidget *>(this->retryButton_),
+                         static_cast<QWidget *>(this->loadMoreButton_)})
     {
         widget->setFont(font);
         widget->setPalette(palette);
+        widget->setMinimumHeight(
+            std::max(32, widget->fontMetrics().height() + 12));
     }
-    this->setFont(font);
+    this->roleTabs_->setFont(font);
+    this->roleTabs_->setPalette(palette);
+    this->statusLabel_->setTextAppearance(font, theme->window.text);
+    this->statusLabel_->setMinimumHeight(
+        QFontMetrics(font, this->statusLabel_).height() + 4);
+    this->list_->setFont(font);
+    this->list_->setPalette(palette);
 
     if (auto *delegate =
             static_cast<UserRoleDelegate *>(this->list_->itemDelegate()))
     {
-        delegate->setColors(
-            theme->messages.backgrounds.regular,
-            theme->messages.backgrounds.alternate,
-            theme->messages.backgrounds.regular.lighter(115),
-            theme->messages.selection, theme->messages.textColors.regular,
-            theme->messages.textColors.regular.darker(145),
-            theme->tabs.selected.text);
+        delegate->setColors(theme->messages.backgrounds.regular,
+                            theme->messages.backgrounds.alternate,
+                            theme->messages.backgrounds.regular.lighter(115),
+                            theme->messages.selection,
+                            theme->messages.textColors.regular);
     }
     this->list_->doItemsLayout();
     this->list_->viewport()->update();
@@ -620,7 +657,9 @@ void UserRolesView::rebuildRoleTabs()
         {
             continue;
         }
-        const auto index = this->roleTabs_->addTab(roleTabText(role, count));
+        const auto text = roleTabText(role, count);
+        const auto index = this->roleTabs_->addTab(text);
+        this->roleTabs_->setTabToolTip(index, text);
         this->roleTabs_->setTabData(index, static_cast<int>(role));
         if (selectedIndex < 0)
         {

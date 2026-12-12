@@ -66,6 +66,20 @@ void Button::setBorderColor(const QColor &color)
     this->update();
 }
 
+void Button::setIconScale(qreal scale)
+{
+    if (this->iconScale_ != scale)
+    {
+        this->iconScale_ = scale;
+        this->invalidateContent();
+    }
+}
+
+qreal Button::iconScale() const
+{
+    return this->iconScale_;
+}
+
 std::optional<QColor> Button::mouseEffectColor() const
 {
     return this->mouseEffectColor_;

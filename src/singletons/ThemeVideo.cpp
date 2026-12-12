@@ -122,8 +122,14 @@ void ThemeVideo::detach(QWidget *consumer)
 
 bool ThemeVideo::shouldPlay() const
 {
+    const auto appState = QGuiApplication::applicationState();
+    if (appState == Qt::ApplicationHidden ||
+        appState == Qt::ApplicationSuspended)
+    {
+        return false;
+    }
     if (!this->frame_.isNull() && getSettings()->animationsWhenFocused &&
-        QApplication::applicationState() != Qt::ApplicationActive)
+        appState != Qt::ApplicationActive)
     {
         return false;
     }

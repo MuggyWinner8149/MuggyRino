@@ -11,26 +11,29 @@ struct SettingsTheme {
     QColor raisedSurface;
     QColor text;
     QColor mutedText;
+    QColor disabledText;
+    QColor border;
     QColor accent;
     QColor selectionSurface;
-    QString interfaceFontFamily;
-    int interfaceFontSize;
 };
 
 inline const SettingsTheme &settingsTheme()
 {
     static const SettingsTheme value{
-        .background = QColor(QStringLiteral("#0f0e0d")),
-        .surface = QColor(QStringLiteral("#191817")),
-        .raisedSurface = QColor(QStringLiteral("#22211f")),
-        .text = QColor(QStringLiteral("#e8e7e4")),
-        .mutedText = QColor(QStringLiteral("#9c9b97")),
-        .accent = QColor(QStringLiteral("#f3922b")),
-        .selectionSurface = QColor(QStringLiteral("#2f261c")),
-        .interfaceFontFamily = QStringLiteral("Gabarito"),
-        .interfaceFontSize = 10,
+        .background = QColor(QStringLiteral("#171a1f")),
+        .surface = QColor(QStringLiteral("#20242b")),
+        .raisedSurface = QColor(QStringLiteral("#2c323c")),
+        .text = QColor(QStringLiteral("#f1f3f6")),
+        .mutedText = QColor(QStringLiteral("#b8c0cd")),
+        .disabledText = QColor(QStringLiteral("#8994a4")),
+        .border = QColor(QStringLiteral("#687487")),
+        .accent = QColor(QStringLiteral("#9ccaff")),
+        .selectionSurface = QColor(QStringLiteral("#283d55")),
     };
     return value;
 }
+
+inline constexpr int minimumSettingsTextSize = 11;
+inline constexpr int maximumSettingsTextSize = 16;
 
 }

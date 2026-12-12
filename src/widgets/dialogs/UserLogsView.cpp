@@ -15,6 +15,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFontMetrics>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QListView>
@@ -199,6 +200,7 @@ public:
                                ->timestamp.toLocalTime()
                                .date() !=
                            message.timestamp.toLocalTime().date();
+            case Qt::AccessibleTextRole:
             case Qt::ToolTipRole:
                 return QStringLiteral("%1\n%2").arg(
                     timestampText(message.timestamp), message.text);
@@ -251,7 +253,7 @@ public:
                    const QModelIndex &) const override
     {
         return {option.rect.width(),
-                std::max(24, QFontMetrics(option.font).height() + 8)};
+                std::max(31, QFontMetrics(option.font).height() + 12)};
     }
 
     void paint(QPainter *painter, const QStyleOptionViewItem &option,
@@ -273,24 +275,30 @@ public:
         }
 
         const QFontMetrics metrics(option.font);
-        const auto horizontalPadding = 8;
-        const auto timestamp = formattedTimestamp(
+        constexpr int HORIZONTAL_PADDING = 10;
+        constexpr int COLUMN_SPACING = 12;
+        const auto timestampText = formattedTimestamp(
             index.data(UserLogsModel::Timestamp).toDateTime(), this->showDate_,
             this->dateStyle_, this->timeStyle_, this->allHistory_);
-        const auto timestampWidth = metrics.horizontalAdvance(timestamp) + 14;
+        const auto timestamp = metrics.elidedText(timestampText, Qt::ElideRight,
+                                                  option.rect.width() / 2);
+        const auto timestampWidth =
+            timestamp.isEmpty()
+                ? 0
+                : metrics.horizontalAdvance(timestamp) + COLUMN_SPACING;
         const auto baseline = option.rect.top() +
                               (option.rect.height() - metrics.height()) / 2 +
                               metrics.ascent();
 
         painter->setFont(option.font);
         painter->setPen(this->timestamp_);
-        painter->drawText(option.rect.left() + horizontalPadding, baseline,
+        painter->drawText(option.rect.left() + HORIZONTAL_PADDING, baseline,
                           timestamp);
 
         const auto messageLeft =
-            option.rect.left() + horizontalPadding + timestampWidth;
+            option.rect.left() + HORIZONTAL_PADDING + timestampWidth;
         const auto messageWidth =
-            std::max(0, option.rect.right() - messageLeft - horizontalPadding);
+            std::max(0, option.rect.right() - messageLeft - HORIZONTAL_PADDING);
         const auto message = metrics.elidedText(
             index.data(UserLogsModel::MessageText).toString(), Qt::ElideRight,
             messageWidth);
@@ -322,52 +330,51 @@ UserLogsView::UserLogsView(QWidget *parent)
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(5);
+    layout->setSpacing(7);
 
-    auto *periodRow = new QHBoxLayout;
-    periodRow->setContentsMargins(0, 0, 0, 0);
-    periodRow->setSpacing(5);
+    auto *periodControls = new QWidget(this);
+    auto *periodNavigation = new QHBoxLayout(periodControls);
+    periodNavigation->setContentsMargins(0, 0, 0, 0);
+    periodNavigation->setSpacing(6);
     this->olderButton_ = new QToolButton(this);
     this->olderButton_->setArrowType(Qt::LeftArrow);
     this->olderButton_->setToolTip("Older period");
     this->olderButton_->setAccessibleName("Older period");
-    periodRow->addWidget(this->olderButton_);
+    periodNavigation->addWidget(this->olderButton_);
     this->periodBox_ = new CompactPeriodComboBox(this);
     this->periodBox_->setSizeAdjustPolicy(
         QComboBox::AdjustToMinimumContentsLengthWithIcon);
     this->periodBox_->setMinimumContentsLength(7);
     this->periodBox_->setAccessibleName("Log period");
-    periodRow->addWidget(this->periodBox_);
+    periodNavigation->addWidget(this->periodBox_);
     this->newerButton_ = new QToolButton(this);
     this->newerButton_->setArrowType(Qt::RightArrow);
     this->newerButton_->setToolTip("Newer period");
     this->newerButton_->setAccessibleName("Newer period");
-    periodRow->addWidget(this->newerButton_);
-    this->statusLabel_ = new Label;
-    this->statusLabel_->setPadding({0, 0, 0, 0});
-    this->statusLabel_->setShouldElide(true);
-    this->statusLabel_->setSizePolicy(QSizePolicy::Expanding,
-                                      QSizePolicy::Preferred);
-    periodRow->addWidget(this->statusLabel_, 1);
-    this->retryButton_ = new QPushButton("Retry", this);
-    this->retryButton_->setAutoDefault(false);
-    this->retryButton_->hide();
-    periodRow->addWidget(this->retryButton_);
+    periodNavigation->addWidget(this->newerButton_);
+    auto *periodActions = new QHBoxLayout;
+    periodActions->addStretch(1);
     this->webButton_ = new QPushButton("Open on web", this);
     this->webButton_->setAutoDefault(false);
-    periodRow->addWidget(this->webButton_);
+    periodActions->addWidget(this->webButton_);
+    auto *periodRow = new QFormLayout;
+    periodRow->setContentsMargins(0, 0, 0, 0);
+    periodRow->setSpacing(6);
+    periodRow->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    periodRow->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    periodRow->addRow(periodControls, periodActions);
     layout->addLayout(periodRow);
 
     auto *searchRow = new QHBoxLayout;
     searchRow->setContentsMargins(0, 0, 0, 0);
-    searchRow->setSpacing(5);
+    searchRow->setSpacing(6);
     this->searchInput_ = new QLineEdit(this);
     this->searchInput_->setPlaceholderText("Search this period");
     this->searchInput_->setClearButtonEnabled(true);
     this->searchInput_->setMaxLength(500);
     this->searchInput_->setAccessibleName("Search logs");
     searchRow->addWidget(this->searchInput_, 1);
-    this->allHistoryButton_ = new QPushButton("Search all history", this);
+    this->allHistoryButton_ = new QPushButton("Search all logs", this);
     this->allHistoryButton_->setAutoDefault(false);
     searchRow->addWidget(this->allHistoryButton_);
     layout->addLayout(searchRow);
@@ -384,7 +391,22 @@ UserLogsView::UserLogsView(QWidget *parent)
     this->list_->setMouseTracking(true);
     this->list_->setUniformItemSizes(true);
     this->list_->setContextMenuPolicy(Qt::CustomContextMenu);
+    this->list_->setAccessibleName("Message logs");
     layout->addWidget(this->list_, 1);
+
+    auto *statusRow = new QHBoxLayout;
+    statusRow->setSpacing(6);
+    this->statusLabel_ = new Label;
+    this->statusLabel_->setPadding({8, 0, 0, 0});
+    this->statusLabel_->setShouldElide(true);
+    this->statusLabel_->setSizePolicy(QSizePolicy::Expanding,
+                                      QSizePolicy::Preferred);
+    statusRow->addWidget(this->statusLabel_, 1);
+    this->retryButton_ = new QPushButton("Retry", this);
+    this->retryButton_->setAutoDefault(false);
+    this->retryButton_->hide();
+    statusRow->addWidget(this->retryButton_);
+    layout->addLayout(statusRow);
 
     this->filterTimer_ = new QTimer(this);
     this->filterTimer_->setSingleShot(true);
@@ -542,9 +564,16 @@ void UserLogsView::deactivate()
     this->activated_ = false;
 }
 
-void UserLogsView::refreshStyle(float scale)
+void UserLogsView::refreshStyle(float scale,
+                                const std::optional<QFont> &detailFont)
 {
-    const auto font = getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
+    auto font = detailFont
+                    ? *detailFont
+                    : getApp()->getFonts()->getFont(FontStyle::UiMedium, scale);
+    if (!detailFont)
+    {
+        font.setPointSizeF(std::max(font.pointSizeF(), 12.0 * scale));
+    }
     const auto *theme = getTheme();
 
     auto palette = this->palette();
@@ -568,17 +597,28 @@ void UserLogsView::refreshStyle(float scale)
                      theme->tabs.regular.text);
 
     this->setPalette(palette);
+    this->setFont(font);
     for (auto *widget : {static_cast<QWidget *>(this->olderButton_),
                          static_cast<QWidget *>(this->newerButton_),
                          static_cast<QWidget *>(this->periodBox_),
-                         static_cast<QWidget *>(this->statusLabel_),
                          static_cast<QWidget *>(this->retryButton_),
                          static_cast<QWidget *>(this->webButton_),
                          static_cast<QWidget *>(this->allHistoryButton_),
-                         static_cast<QWidget *>(this->list_)})
+                         static_cast<QWidget *>(this->searchInput_)})
     {
+        widget->setFont(font);
         widget->setPalette(palette);
+        widget->setMinimumHeight(
+            std::max(32, widget->fontMetrics().height() + 12));
     }
+    this->olderButton_->setMinimumWidth(this->olderButton_->minimumHeight());
+    this->newerButton_->setMinimumWidth(this->newerButton_->minimumHeight());
+    this->statusLabel_->setTextAppearance(font, theme->window.text);
+    this->statusLabel_->setMinimumHeight(
+        QFontMetrics(font, this->statusLabel_).height() + 4);
+    this->list_->setFont(font);
+    this->list_->setPalette(palette);
+
     auto inputPalette = palette;
     inputPalette.setColor(QPalette::Base, theme->splits.input.background);
     inputPalette.setColor(QPalette::Text, theme->splits.input.text);
@@ -593,8 +633,6 @@ void UserLogsView::refreshStyle(float scale)
         theme->messages.textColors.regular,
         theme->messages.textColors.timestamp, theme->splits.messageSeperator);
 
-    this->setFont(font);
-    this->list_->setFont(font);
     this->refreshPeriodWidths();
     this->list_->doItemsLayout();
     this->list_->viewport()->update();
@@ -1009,8 +1047,8 @@ void UserLogsView::updateControls()
     this->periodBox_->setEnabled(!busy && hasPeriods);
     this->searchInput_->setEnabled(!busy && hasPeriods);
 
-    this->allHistoryButton_->setText(currentSearch ? "Search this period"
-                                                  : "Search all history");
+    this->allHistoryButton_->setText(currentSearch ? "Back to period"
+                                                   : "Search all logs");
     this->allHistoryButton_->setEnabled(
         !busy && hasPeriods && (!currentQuery.isEmpty() || currentSearch));
     this->retryButton_->setVisible(this->retryAction_ != RetryAction::None);

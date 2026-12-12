@@ -47,6 +47,7 @@
 #include "providers/youtube/YouTubeChannel.hpp"
 #include "providers/youtube/YouTubeChatServer.hpp"
 #include "providers/youtube/YouTubeMessageBuilder.hpp"
+#include "singletons/Paths.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/StreamerMode.hpp"
@@ -56,16 +57,25 @@
 #include "singletons/ThemeVideoDecoder.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/Clipboard.hpp"
+#include "util/CustomMessageActions.hpp"
 #include "util/DistanceBetweenPoints.hpp"
 #include "util/Helpers.hpp"
 #include "util/IncognitoBrowser.hpp"
 #include "util/MemoryReclaimer.hpp"
 #include "util/MultiChannel.hpp"
 #include "util/QMagicEnum.hpp"
+#include "util/SavedMessages.hpp"
 #include "util/Twitch.hpp"
 #include "util/Variant.hpp"
 #include "widgets/buttons/LabelButton.hpp"
+#include "widgets/dialogs/CrossChatTools.hpp"
+#include "widgets/dialogs/RoomReviewDialog.hpp"
+#include "widgets/dialogs/RoomToolsDialog.hpp"
+#include "widgets/dialogs/HistoryPowerTools.hpp"
+#include "widgets/dialogs/ChatTriageTools.hpp"
+#include "widgets/dialogs/LocalChatHistoryDialog.hpp"
 #include "widgets/dialogs/ModerationReportDialog.hpp"
+#include "widgets/dialogs/PowerCommandPalette.hpp"
 #include "widgets/dialogs/ReplyThreadPopup.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/UserInfoPopup.hpp"
@@ -75,6 +85,7 @@
 #include "widgets/Scrollbar.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
+#include "widgets/splits/SplitHeader.hpp"
 #include "widgets/splits/SplitInput.hpp"
 #include "widgets/TooltipWidget.hpp"
 #include "widgets/Window.hpp"
@@ -96,6 +107,8 @@
 #include <QJsonDocument>
 #include <QKeyEvent>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QToolTip>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
@@ -1865,6 +1878,8 @@ void ChannelView::initializeLayout()
     this->goToBottom_->setStyleSheet(
         "background-color: rgba(0,0,0,0.66); color: #FFF;");
     this->goToBottom_->setVisible(false);
+    this->updateGoToBottomFont();
+    this->updateScrollWidgetGeometries();
 
     QObject::connect(this->goToBottom_, &Button::leftClicked, this, [this] {
         QTimer::singleShot(180, this, [this] {
@@ -1879,7 +1894,7 @@ void ChannelView::initializeScrollbar()
     // We can safely ignore the scroll bar's signal connection since the scroll bar will
     // always be destroyed before the ChannelView
     std::ignore = this->scrollBar_->getCurrentValueChanged().connect([this] {
-        if (this->isVisible())
+        if (this->hasVisibleChatSurface())
         {
             this->performLayout(true);
             this->queueUpdate();
@@ -1893,6 +1908,16 @@ void ChannelView::initializeScrollbar()
 
 void ChannelView::initializeSignals()
 {
+    QObject::connect(qApp, &QGuiApplication::applicationStateChanged, this,
+                     [this] {
+                         if (this->layoutQueued_ &&
+                             this->hasVisibleChatSurface())
+                         {
+                             this->materializeMessageLayouts();
+                             this->performLayout(false, true);
+                         }
+                     });
+
     if (auto *hiddenUsers = getApp()->getHiddenUsers())
     {
         this->signalHolder_.managedConnect(hiddenUsers->changed, [this] {
@@ -1930,38 +1955,6 @@ void ChannelView::initializeSignals()
         },
         this->signalHolder_, false);
 
-    const auto repaintAnimation = [this](const QRegion &region) {
-        if (!this->isVisible() || region.isEmpty())
-        {
-            return;
-        }
-
-        if (this->hoverAnimateOnly_ && !this->animatedPicker_)
-        {
-            if (auto layout = this->hoveredMessageLayout_.lock())
-            {
-                layout->invalidateBuffer();
-            }
-            else
-            {
-                this->animationRegion_ = {};
-                this->selfTimedAnimationRegion_ = {};
-                return;
-            }
-        }
-
-        this->update(region);
-    };
-    this->signalHolder_.managedConnect(
-        getApp()->getWindows()->gifRepaintRequested, [this, repaintAnimation] {
-            repaintAnimation(this->animationRegion_);
-        });
-    this->signalHolder_.managedConnect(
-        getApp()->getWindows()->twitchGifRepaintRequested,
-        [this, repaintAnimation] {
-            repaintAnimation(this->selfTimedAnimationRegion_);
-        });
-
     this->signalHolder_.managedConnect(
         getApp()->getWindows()->layoutRequested, [&](Channel *channel) {
             if (this->isVisible() &&
@@ -1985,6 +1978,8 @@ void ChannelView::initializeSignals()
 
     this->signalHolder_.managedConnect(getApp()->getFonts()->fontChanged,
                                        [this] {
+                                           this->updateGoToBottomFont();
+                                           this->updateScrollWidgetGeometries();
                                            this->queueLayout();
                                        });
 }
@@ -2369,6 +2364,28 @@ std::optional<float> ChannelView::getOverrideBadgeScale() const
     return this->overrideBadgeScale_;
 }
 
+void ChannelView::setChatAppearance(const ChatAppearance &appearance)
+{
+    const auto previous = this->chatAppearance_;
+    this->chatAppearance_ = appearance;
+    if (appearance.stillEmotes != previous.stillEmotes)
+    {
+        this->invalidateBuffers();
+    }
+    else if (appearance.textSize != previous.textSize ||
+             appearance.timestampSize != previous.timestampSize ||
+             appearance.lineSpacing != previous.lineSpacing ||
+             appearance.badgeSize != previous.badgeSize)
+    {
+        this->queueLayout(true);
+        this->update();
+    }
+    else if (appearance.backgroundDimming != previous.backgroundDimming)
+    {
+        this->update();
+    }
+}
+
 float ChannelView::effectiveBadgeScale() const
 {
     if (this->overrideBadgeScale_)
@@ -2376,8 +2393,10 @@ float ChannelView::effectiveBadgeScale() const
         return *this->overrideBadgeScale_;
     }
 
-    return this->scale() *
-           normalizedBadgeScale(getSettings()->badgeScale.getValue());
+    const float badgeScale = this->chatAppearance_.badgeSize != 0
+                                 ? this->chatAppearance_.badgeSize / 100.F
+                                 : getSettings()->badgeScale.getValue();
+    return this->scale() * normalizedBadgeScale(badgeScale);
 }
 
 void ChannelView::setCenterBadges(bool value)
@@ -2403,21 +2422,17 @@ void ChannelView::scaleChangedEvent(float scale)
         this->tooltipWidget_->setOverrideScale(scale);
     }
 
-    if (this->goToBottom_)
-    {
-        auto factor = this->scale();
-#ifdef Q_OS_MACOS
-        factor = scale * 80.F /
-                 std::max<float>(
-                     0.01, this->logicalDpiX() * this->devicePixelRatioF());
-#endif
-        this->goToBottom_->setFont(
-            getApp()->getFonts()->getFont(FontStyle::UiMedium, factor));
-    }
-
+    this->updateGoToBottomFont();
     this->updateScrollWidgetGeometries();
 
     this->queueLayout();
+}
+
+void ChannelView::updateGoToBottomFont()
+{
+    // Qt already accounts for the monitor's device pixel ratio with point fonts.
+    this->goToBottom_->setFont(
+        getApp()->getFonts()->getFont(FontStyle::UiMedium, this->scale()));
 }
 
 void ChannelView::updateScrollWidgetGeometries()
@@ -2431,7 +2446,10 @@ void ChannelView::updateScrollWidgetGeometries()
 
     if (this->goToBottom_)
     {
-        const auto goToBottomHeight = int(this->scale() * 26);
+        const auto goToBottomHeight = std::min(
+            this->height(), std::max(int(this->scale() * 26),
+                                     this->goToBottom_->sizeHint().height() +
+                                         qRound(this->scale() * 4)));
         this->goToBottom_->setGeometry(0, this->height() - goToBottomHeight,
                                        this->width(), goToBottomHeight);
     }
@@ -2458,7 +2476,7 @@ void ChannelView::invalidateBuffers()
 
 void ChannelView::queueLayout(bool disableAnimation)
 {
-    if (this->isVisible())
+    if (this->hasVisibleChatSurface())
     {
         this->performLayout(/*causedByScrollbar=*/false, disableAnimation);
     }
@@ -2468,8 +2486,58 @@ void ChannelView::queueLayout(bool disableAnimation)
     }
 }
 
+bool ChannelView::hasVisibleChatSurface() const
+{
+    const auto state = QGuiApplication::applicationState();
+    return state != Qt::ApplicationHidden &&
+           state != Qt::ApplicationSuspended &&
+           this->isVisible() && !this->window()->isMinimized();
+}
+
+void ChannelView::flushAppendedMessageLayout()
+{
+    if (this->appendLayoutScheduled_ && this->layoutQueued_ &&
+        this->hasVisibleChatSurface())
+    {
+        this->performLayout();
+    }
+}
+
 void ChannelView::showEvent(QShowEvent * /*event*/)
 {
+    this->visibleAnimationSignals_.clear();
+    const auto repaintAnimation = [this](const QRegion &region) {
+        if (region.isEmpty() || !this->hasVisibleChatSurface())
+        {
+            return;
+        }
+
+        if (this->hoverAnimateOnly_ && !this->animatedPicker_)
+        {
+            if (auto layout = this->hoveredMessageLayout_.lock())
+            {
+                layout->invalidateBuffer();
+            }
+            else
+            {
+                this->animationRegion_ = {};
+                this->selfTimedAnimationRegion_ = {};
+                return;
+            }
+        }
+
+        this->update(region);
+    };
+    this->visibleAnimationSignals_.managedConnect(
+        getApp()->getWindows()->gifRepaintRequested, [this, repaintAnimation] {
+            repaintAnimation(this->animationRegion_);
+        });
+    this->visibleAnimationSignals_.managedConnect(
+        getApp()->getWindows()->twitchGifRepaintRequested,
+        [this, repaintAnimation] {
+            repaintAnimation(this->selfTimedAnimationRegion_);
+        });
+
     const bool isAutoMod =
         this->underlyingChannel_ &&
         this->underlyingChannel_->getType() == Channel::Type::TwitchAutomod;
@@ -2546,6 +2614,7 @@ void ChannelView::performLayout(bool causedByScrollbar, bool disableAnimation)
 
     /// Update scrollbar
     this->updateScrollbar(messages, causedByScrollbar, disableAnimation);
+    this->updateLastReadMarker(messages);
 
     this->goToBottom_->setText(this->followTop_ ? u"More messages above"_s
                                                 : u"More messages below"_s);
@@ -2841,6 +2910,7 @@ void ChannelView::resetMessageState()
     this->nukePreviewMessageIds_.clear();
     this->revealAutoModSelectionOnMaterialize_ = false;
     this->scrollBar_->clearHighlights();
+    this->scrollBar_->setLastReadMarker(std::nullopt);
     this->scrollBar_->resetBounds();
     this->scrollBar_->setPageSize(0);
     this->scrollBar_->setMaximum(0);
@@ -3071,6 +3141,7 @@ void ChannelView::releaseHiddenMessageLayouts()
     this->messages_.releaseStorage();
     std::vector<MessageLayoutPtr>().swap(this->snapshot_);
     this->scrollBar_->releaseHighlightsStorage();
+    this->scrollBar_->setLastReadMarker(std::nullopt);
     this->messageLayoutsMaterialized_ = false;
 
     if (messages.size() >= 128)
@@ -3433,14 +3504,16 @@ void ChannelView::setChannel(const ChannelPtr &underlyingChannel,
     const bool sourceChanged = this->underlyingChannel_ != underlyingChannel;
     if (sourceChanged)
     {
+        this->unpause(PauseReason::CatchUp);
         /// Clear connections from the last channel
         this->channelConnections_.clear();
     }
     this->proxyConnections_.clear();
 
-    const bool shouldMaterialize =
-        !this->canReleaseHiddenMessageLayouts() || this->isVisible() ||
-        (this->messageLayoutsMaterialized_ && this->paused());
+    const bool shouldMaterialize = !this->canReleaseHiddenMessageLayouts() ||
+                                   this->hasVisibleChatSurface() ||
+                                   (this->messageLayoutsMaterialized_ &&
+                                    this->paused());
 
     this->messageLayoutsMaterialized_ = true;
     this->resetMessageState();
@@ -3517,6 +3590,11 @@ void ChannelView::setChannel(const ChannelPtr &underlyingChannel,
                     }
                     this->channel_->addMessage(message, MessageContext::Repost,
                                                overridingFlags);
+                    if (this->context_ == Context::None && this->split_ != nullptr &&
+                        this->parentWidget() == this->split_)
+                    {
+                        observePersonalInbox(this->split_, message, overridingFlags);
+                    }
                     this->messageAddedToChannel(message);
                     this->maybeAutoTranslateMessage(message);
                 }
@@ -4682,6 +4760,7 @@ bool ChannelView::hasSourceChannel() const
 void ChannelView::messageAppended(MessagePtr &message,
                                   std::optional<MessageFlags> overridingFlags)
 {
+    const bool visible = this->hasVisibleChatSurface();
     // A newer message expires after the pending ones, so keep a running timer
     if (message->isConnectionMessage() &&
         !this->connectionMessageTimer_.isActive())
@@ -4727,7 +4806,7 @@ void ChannelView::messageAppended(MessagePtr &message,
             else
             {
                 this->scrollBar_->offsetMinimum(1);
-                if (this->followingScrollEdge_ && !this->isVisible())
+                if (this->followingScrollEdge_ && !visible)
                 {
                     this->scrollToFollowedEdge(false);
                 }
@@ -4809,10 +4888,31 @@ void ChannelView::messageAppended(MessagePtr &message,
         }
     }
 
-    this->queueLayout();
-    if (!this->isVisible())
+    if (!visible)
     {
+        this->layoutQueued_ = true;
         this->releaseHiddenMessageLayouts();
+    }
+    else if (this->context_ != Context::None)
+    {
+        this->queueLayout();
+    }
+    else
+    {
+        // Messages and alerts are already delivered. Only combine the visual
+        // layout requests made by messages in this event-loop turn.
+        this->layoutQueued_ = true;
+        if (!this->appendLayoutScheduled_)
+        {
+            this->appendLayoutScheduled_ = true;
+            QTimer::singleShot(0, this, [this] {
+                this->appendLayoutScheduled_ = false;
+                if (this->layoutQueued_)
+                {
+                    this->queueLayout();
+                }
+            });
+        }
     }
 }
 
@@ -5085,7 +5185,11 @@ void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
         {
             shiftSelection(this->selection_);
             shiftSelection(this->doubleClickSelection_);
-            if (this->scrollBar_->isAtBottom())
+            const bool atBottom = this->scrollBar_->isAtBottom();
+            // Set the new range before applying the prepend offset so it
+            // cannot be clamped to the old bottom.
+            this->scrollBar_->offsetMaximum(qreal(addedMessages.size()));
+            if (atBottom)
             {
                 this->scrollBar_->scrollToBottom();
             }
@@ -5093,10 +5197,6 @@ void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
             {
                 this->scrollBar_->offset(qreal(addedMessages.size()));
             }
-        }
-        if (!this->paused())
-        {
-            this->scrollBar_->offsetMaximum(qreal(addedMessages.size()));
         }
     }
 
@@ -5429,6 +5529,22 @@ void ChannelView::messagesUpdated()
     this->queueLayout();
 }
 
+void ChannelView::updateLastReadMarker(
+    const std::vector<MessageLayoutPtr> &messages)
+{
+    const auto marker =
+        this->lastReadMessage_ == nullptr
+            ? messages.end()
+            : std::ranges::find(messages, this->lastReadMessage_);
+    // Match the line drawn below the message, including within frozen snapshots.
+    this->scrollBar_->setLastReadMarker(
+        marker == messages.end()
+            ? std::nullopt
+            : std::optional<qreal>(
+                  static_cast<qreal>(marker - messages.begin() + 1) /
+                  static_cast<qreal>(messages.size())));
+}
+
 void ChannelView::updateLastReadMessage()
 {
     if (!this->messageLayoutsMaterialized_)
@@ -5443,6 +5559,7 @@ void ChannelView::updateLastReadMessage()
     if (auto lastMessage = this->messages_.last())
     {
         this->lastReadMessage_ = *lastMessage;
+        this->updateLastReadMarker(this->getMessagesSnapshot());
     }
 
     this->update();
@@ -5617,6 +5734,11 @@ void ChannelView::paintWallpaper(QPainter &painter)
 {
     const auto &profile = getTheme()->customization;
     painter.fillRect(this->rect(), profile.chatBackground);
+    const qreal strength = 1 - this->chatAppearance_.backgroundDimming / 100.0;
+    if (strength == 0)
+    {
+        return;
+    }
     this->refreshWallpaper();
     if (!this->wallpaperVideo_ &&
         (!this->wallpaperPixmap_ || this->wallpaperPixmap_->isNull()))
@@ -5626,7 +5748,7 @@ void ChannelView::paintWallpaper(QPainter &painter)
 
     painter.save();
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter.setOpacity(profile.wallpaperOpacity / 100.0);
+    painter.setOpacity(profile.wallpaperOpacity / 100.0 * strength);
     QRectF target(this->rect());
     if (getSettings()->continuousSplitBackground && this->split_ != nullptr &&
         this->context_ == Context::None && this->parentWidget() == this->split_)
@@ -5667,7 +5789,7 @@ void ChannelView::paintWallpaper(QPainter &painter)
     {
         auto overlay = profile.wallpaperOverlayColor;
         overlay.setAlphaF(overlay.alphaF() * profile.wallpaperOverlayOpacity /
-                          100.0);
+                          100.0 * strength);
         painter.fillRect(this->rect(), overlay);
     }
 }
@@ -5863,6 +5985,140 @@ bool ChannelView::scrollToMessageId(const QString &messageId)
     return true;
 }
 
+MessagePtr ChannelView::lastReadMessageForTools() const
+{
+    return this->messageLayoutsMaterialized_
+               ? (this->lastReadMessage_ ? this->lastReadMessage_->getMessagePtr()
+                                         : MessagePtr{})
+               : this->virtualizedLastReadMessage_;
+}
+
+std::optional<ChannelView::ReadingAnchor> ChannelView::captureReadingAnchor()
+{
+    if (!this->channel_)
+    {
+        return std::nullopt;
+    }
+    this->flushAppendedMessageLayout();
+    const auto &snapshot = this->getMessagesSnapshot();
+    if (snapshot.empty())
+    {
+        return std::nullopt;
+    }
+    const auto relative = std::clamp(this->scrollBar_->getRelativeCurrentValue(),
+                                     qreal(0), static_cast<qreal>(snapshot.size() - 1));
+    const auto index = static_cast<size_t>(relative);
+    return ReadingAnchor{snapshot[index]->getMessagePtr(),
+                         relative - static_cast<qreal>(index)};
+}
+
+bool ChannelView::restoreReadingAnchor(const ReadingAnchor &anchor)
+{
+    if (!anchor.message || !this->channel_)
+    {
+        return false;
+    }
+    this->flushAppendedMessageLayout();
+    const auto &snapshot = this->getMessagesSnapshot();
+    const auto found = std::ranges::find_if(snapshot, [&](const auto &layout) {
+        const auto &message = layout->getMessagePtr();
+        return message == anchor.message ||
+               (!anchor.message->id.isEmpty() && message->id == anchor.message->id &&
+                message->platform == anchor.message->platform &&
+                message->channelName == anchor.message->channelName);
+    });
+    if (found == snapshot.end())
+    {
+        return false;
+    }
+    const auto index = static_cast<qreal>(found - snapshot.begin());
+    this->scrollBar_->setDesiredValue(this->scrollBar_->getMinimum() +
+                                         index + anchor.fraction,
+                                     false);
+    return true;
+}
+
+void ChannelView::jumpToLiveForCommand()
+{
+    this->unpause(PauseReason::CatchUp);
+    this->flushAppendedMessageLayout();
+    this->scrollToFollowedEdge(false);
+}
+
+std::optional<SavedMessage> ChannelView::publicMessageForTools(
+    const Message &message) const
+{
+    if (message.messageText.trimmed().isEmpty() || message.loginName.isEmpty() ||
+        message.flags.hasAny(MessageFlag::Whisper, MessageFlag::DoNotLog,
+                             MessageFlag::System, MessageFlag::Disabled,
+                             MessageFlag::RestrictedMessage, MessageFlag::AutoMod))
+    {
+        return std::nullopt;
+    }
+    const auto source = this->inferChannel(message);
+    if (!source || source->isEmpty())
+    {
+        return std::nullopt;
+    }
+    QString platform;
+    switch (source->getType())
+    {
+        case Channel::Type::Twitch:
+            platform = QStringLiteral("Twitch");
+            break;
+        case Channel::Type::Kick:
+            platform = QStringLiteral("Kick");
+            break;
+        case Channel::Type::YouTube:
+            platform = QStringLiteral("YouTube");
+            break;
+        case Channel::Type::TikTok:
+            platform = QStringLiteral("TikTok");
+            break;
+        default:
+            return std::nullopt;
+    }
+    return SavedMessage{
+        .messageId = message.id,
+        .platform = platform,
+        .channel = source->getName(),
+        .author = message.loginName,
+        .text = message.messageText,
+        .sentAt = message.serverReceivedTime,
+    };
+}
+
+std::optional<SavedMessage> ChannelView::publicMessageForRoomAction(
+    const Message &message) const
+{
+    auto candidate = this->publicMessageForTools(message);
+    if (candidate && message.flags.has(MessageFlag::SharedMessage))
+    {
+        const auto origin = getApp()->getTwitch()->getChannelOrEmptyByID(
+            message.sharedChatSourceId);
+        if (!origin || origin->isEmpty())
+        {
+            return std::nullopt;
+        }
+        candidate->channel = origin->getName();
+    }
+    return candidate;
+}
+
+std::optional<SavedMessage> ChannelView::selectedMessageForCommand()
+{
+    if (this->context_ != Context::None || this->split_ == nullptr ||
+        this->selection_.isEmpty() || !this->selection_.isSingleMessage())
+    {
+        return std::nullopt;
+    }
+    const auto &snapshot = this->getMessagesSnapshot();
+    const auto index = this->selection_.selectionMin.messageIndex;
+    return index < snapshot.size()
+               ? this->publicMessageForTools(*snapshot[index]->getMessage())
+               : std::nullopt;
+}
+
 bool ChannelView::containsMessage(const MessagePtr &message) const
 {
     if (message == nullptr || this->channel_ == nullptr)
@@ -5946,6 +6202,7 @@ void ChannelView::clearNukePreview()
 void ChannelView::scrollToMessageLayout(MessageLayout *layout,
                                         size_t messageIdx)
 {
+    this->flushAppendedMessageLayout();
     this->highlightedMessage_ = layout;
     this->highlightAnimation_.setCurrentTime(0);
     this->highlightAnimation_.start(QAbstractAnimation::KeepWhenStopped);
@@ -5960,6 +6217,12 @@ void ChannelView::scrollToMessageLayout(MessageLayout *layout,
 void ChannelView::paintEvent(QPaintEvent *event)
 {
     //    BenchmarkGuard benchmark("paint");
+
+    if (this->layoutQueued_)
+    {
+        this->materializeMessageLayouts();
+        this->performLayout();
+    }
 
     QPainter painter(this);
 
@@ -6090,6 +6353,7 @@ void ChannelView::drawMessages(QPainter &painter, const QRegion &area)
         .highlightOpacityAdjustment = appearance.highlightOpacityAdjustment,
         .hoveredElement = this->hoveredLayoutElement_,
         .hoverAnimateOnly = this->hoverAnimateOnly_,
+        .stillEmotes = this->chatAppearance_.stillEmotes != 0,
     };
     bool showLastMessageIndicator = getSettings()->showLastMessageIndicator;
 
@@ -6212,6 +6476,12 @@ MessageLayoutContext ChannelView::makeLayoutContext(const Message &message,
             message.autoModReview->key == this->autoModReviewSelectedKey_,
         .autoModReviewChannel = isAutoModReviewChannel,
         .preferences = &this->messagePreferences_,
+        .textScaleMultiplier = this->chatAppearance_.textSize != 0
+                                   ? this->chatAppearance_.textSize / 100.F
+                                   : 1.F,
+        .extraLineSpacing = qRound(this->chatAppearance_.lineSpacing *
+                                  this->scale()),
+        .timestampScaleMultiplier = this->chatAppearance_.timestampSize / 100.F,
     };
 }
 
@@ -6263,7 +6533,9 @@ void ChannelView::clearMessageCaches()
 
 void ChannelView::wheelEvent(QWheelEvent *event)
 {
-    if (event->angleDelta().y() == 0)
+    const int pixelDelta = event->pixelDelta().y();
+    const int angleDelta = event->angleDelta().y();
+    if (pixelDelta == 0 && angleDelta == 0)
     {
         // Ignore any scrolls where no vertical scrolling has taken place
         return;
@@ -6276,15 +6548,23 @@ void ChannelView::wheelEvent(QWheelEvent *event)
         return;
     }
 
+    this->flushAppendedMessageLayout();
+
     if (this->scrollBar_->isVisible())
     {
         float mouseMultiplier = getSettings()->mouseScrollMultiplier;
 
         // This ensures snapshot won't be indexed out of bounds when scrolling really fast
         qreal desired = std::max<qreal>(0, this->scrollBar_->getDesiredValue());
-        qreal delta = event->angleDelta().y() * qreal(1.5) * mouseMultiplier;
+        qreal delta =
+            (pixelDelta != 0 ? pixelDelta : angleDelta * qreal(1.5)) *
+            mouseMultiplier;
 
         auto &snapshot = this->getMessagesSnapshot();
+        if (snapshot.empty())
+        {
+            return;
+        }
         int snapshotLength = int(snapshot.size());
         int i = std::min<int>(int(desired - this->scrollBar_->getMinimum()),
                               snapshotLength - 1);
@@ -6365,7 +6645,8 @@ void ChannelView::wheelEvent(QWheelEvent *event)
             }
         }
 
-        this->scrollBar_->setDesiredValue(desired, true);
+        this->scrollBar_->revealThumb();
+        this->scrollBar_->setDesiredValue(desired, pixelDelta == 0);
     }
 }
 
@@ -7320,6 +7601,7 @@ void ChannelView::addContextMenuItems(
 
     // Add message options
     this->addMessageContextMenuItems(menu, layout);
+    this->addStyleContextMenuItems(menu, hoveredElement, *layout->getMessage());
 
     this->addUsernameContextMenuItems(menu, hoveredElement, layout);
 
@@ -7350,6 +7632,196 @@ void ChannelView::addContextMenuItems(
     menu->raise();
 }
 
+void ChannelView::addStyleContextMenuItems(QMenu *menu,
+                                          const MessageLayoutElement *element,
+                                          const Message &message)
+{
+    auto *split = this->findParentSplit();
+    if (split == nullptr)
+    {
+        return;
+    }
+
+    const auto flags = element ? element->getFlags() : MessageElementFlags{};
+    const bool timestamp = flags.hasAny(MessageElementFlag::Timestamp,
+                                        MessageElementFlag::HeaderTimestamp);
+    const bool badge = flags.hasAny(MessageElementFlag::Badges,
+                                    MessageElementFlag::ChannelAvatar);
+    const auto control = timestamp ? QStringLiteral("Timestamp size")
+                         : badge   ? QStringLiteral("Chat badge size")
+                                   : QStringLiteral("Chat text size");
+    const QPointer<Split> context(split);
+    menu->addAction("Customize from here…", this, [context, control] {
+        if (context)
+        {
+            showChatAppearanceEditor(context, control);
+        }
+    });
+
+    const auto &appearance = split->effectiveChatAppearance();
+    const auto sizeField = badge ? &ChatAppearance::badgeSize
+                           : timestamp && appearance.timestampSize != 0
+                               ? &ChatAppearance::timestampSize
+                               : &ChatAppearance::textSize;
+    QStringList details{QStringLiteral("Size source: %1")
+                            .arg(split->appearanceSource(sizeField))};
+    if (badge)
+    {
+        details.append(QStringLiteral("Badge size: %1%")
+                           .arg(qRound(100 * this->effectiveBadgeScale() /
+                                       this->scale())));
+    }
+    if (const auto *text = dynamic_cast<const TextLayoutElement *>(element))
+    {
+        const auto color = text->baseTextColor();
+        const auto points = text->textPointSize();
+        if (color.isValid())
+        {
+            const auto colorSource = text->baseTextColorType() == MessageColor::Custom
+                                         ? QStringLiteral("message or username color")
+                                         : getTheme()->themeName.getValue();
+            details.append(QStringLiteral("Base text color: %1 (%2)")
+                               .arg(color.name(QColor::HexRgb), colorSource));
+        }
+        if (points > 0)
+        {
+            details.append(QStringLiteral("Rendered text size: %1 pt")
+                               .arg(points, 0, 'f', 1));
+        }
+        if (!text->getPaintTooltip().isEmpty())
+        {
+            details.append(QStringLiteral("A 7TV paint styles this username."));
+        }
+    }
+    const bool highlight = message.flags.has(MessageFlag::Highlighted);
+    if (highlight)
+    {
+        if (this->messagePreferences_.showHighlights && message.highlightColor)
+        {
+            details.append(QStringLiteral("Highlight color: %1")
+                               .arg(message.highlightColor->name(QColor::HexRgb)));
+        }
+        else if (!this->messagePreferences_.showHighlights)
+        {
+            details.append(QStringLiteral("This view hides the message highlight."));
+        }
+    }
+    QStringList rules;
+    std::optional<HighlightMatch> recordedRule;
+    if (message.highlightMatches)
+    {
+        for (const auto &match : *message.highlightMatches)
+        {
+            if (!recordedRule && match.source != HighlightMatchSource::AutoMod)
+            {
+                recordedRule = match;
+            }
+            const auto name = (match.ruleName.isEmpty() ? match.pattern : match.ruleName).left(120);
+            if (!name.isEmpty() && !rules.contains(name))
+            {
+                rules.append(name);
+            }
+            if (rules.size() == 8)
+            {
+                break;
+            }
+        }
+    }
+    if (!rules.isEmpty())
+    {
+        details.append(QStringLiteral("Matched rules: %1").arg(rules.join(QStringLiteral(", "))));
+    }
+    else if (highlight)
+    {
+        details.append(QStringLiteral("The message did not retain a rule name."));
+    }
+    menu->addAction("Explain this style…", this,
+                    [this, context, control, details, recordedRule,
+                     hasHighlight = highlight || !rules.isEmpty()] {
+        auto *dialog = new QMessageBox(QMessageBox::Information,
+                                      QStringLiteral("Explain this style"), {},
+                                      QMessageBox::Close, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setTextFormat(Qt::PlainText);
+        dialog->setText(details.join(u'\n'));
+        auto *appearanceButton = dialog->addButton("Open appearance", QMessageBox::ActionRole);
+        QObject::connect(appearanceButton, &QPushButton::clicked, dialog,
+                         [context, control] {
+            if (context)
+            {
+                showChatAppearanceEditor(context, control);
+            }
+        });
+        if (hasHighlight)
+        {
+            auto *highlightsButton = dialog->addButton("Open highlight settings", QMessageBox::ActionRole);
+            QObject::connect(highlightsButton, &QPushButton::clicked, dialog, [recordedRule] {
+                SettingsDialog::showDialog(SettingsDialogPreference::Highlights,
+                                           recordedRule ? &*recordedRule : nullptr);
+            });
+        }
+        dialog->show();
+    });
+}
+
+void ChannelView::copyChatMoment(const MessagePtr &centerMessage, bool review)
+{
+    const auto candidate = review ? this->publicMessageForRoomAction(*centerMessage)
+                                  : this->publicMessageForTools(*centerMessage);
+    if (!candidate)
+    {
+        return;
+    }
+    const auto &snapshot = this->getMessagesSnapshot();
+    const auto center = std::ranges::find_if(snapshot, [&](const auto &layout) {
+        return layout->getMessagePtr() == centerMessage;
+    });
+    const auto format = [](const SavedMessage &entry) {
+        const auto time = entry.sentAt.isValid()
+                              ? entry.sentAt.toLocalTime().toString(QStringLiteral("HH:mm:ss"))
+                              : QStringLiteral("time unavailable");
+        return QStringLiteral("[%1] %2 · %3 · %4: %5")
+            .arg(time, entry.platform, entry.channel, entry.author, entry.text);
+    };
+    QStringList before;
+    QStringList after;
+    if (center != snapshot.end())
+    {
+        constexpr qsizetype lines = 12;
+        const auto centerIndex = static_cast<qsizetype>(center - snapshot.begin());
+        const auto front = std::max<qsizetype>(0, centerIndex - lines);
+        const auto end = std::min<qsizetype>(static_cast<qsizetype>(snapshot.size()),
+                                            centerIndex + lines + 1);
+        for (auto index = front; index < end; ++index)
+        {
+            if (index == centerIndex)
+            {
+                continue;
+            }
+            const auto &nearby = *snapshot[index]->getMessage();
+            if (const auto message = review ? this->publicMessageForRoomAction(nearby)
+                                            : this->publicMessageForTools(nearby);
+                message && (!review || (message->platform == candidate->platform &&
+                                       message->channel == candidate->channel)))
+            {
+                (index < centerIndex ? before : after).append(format(*message));
+            }
+        }
+    }
+    if (review)
+    {
+        showRoomReviewQueue(this->window(), candidate, before, after,
+                            centerMessage->userID);
+        return;
+    }
+    const auto source = QStringLiteral("%1 · %2 · %3")
+                            .arg(candidate->platform, candidate->channel,
+                                 candidate->sentAt.isValid()
+                                     ? candidate->sentAt.toLocalTime().date().toString(Qt::ISODate)
+                                     : QStringLiteral("date unavailable"));
+    showCopyChatMoment(this->window(), source, before, format(*candidate), after);
+}
+
 void ChannelView::addMessageContextMenuItems(QMenu *menu,
                                              const MessageLayoutPtr &layout)
 {
@@ -7378,6 +7850,84 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                     });
 
     auto contextMessage = layout->getMessagePtr();
+    if (auto candidate = this->publicMessageForTools(*contextMessage))
+    {
+        const auto profileDirectory = getApp()->getPaths().miscDirectory;
+        menu->addAction("Copy a moment with context…", this, [this, contextMessage] {
+            this->copyChatMoment(contextMessage);
+        });
+        if (const auto source = this->publicMessageForRoomAction(*contextMessage))
+        {
+            menu->addAction("Prepare a handoff…", this, [this, message = *source] {
+                showRoomHandoff(this->window(), message);
+            });
+            menu->addAction("Review across rooms…", this, [this, contextMessage] {
+                this->copyChatMoment(contextMessage, true);
+            });
+        }
+        else if (contextMessage->flags.has(MessageFlag::SharedMessage))
+        {
+            menu->addAction("Open the Shared Chat source for room tools")->setEnabled(false);
+        }
+        if (getSettings()->isSaveEnabled())
+        {
+            menu->addAction("Label this chatter…", this,
+                            [this, profileDirectory, platform = candidate->platform,
+                             author = candidate->author] {
+                showChatterLabels(this->window(), profileDirectory, platform, author);
+            });
+            menu->addAction("Save message for later", this,
+                            [this, candidate = *candidate, profileDirectory] {
+                const auto saved = saveChatMessage(profileDirectory, candidate);
+                if (!saved)
+                {
+                    QMessageBox::warning(this, "Couldn’t save message",
+                                         saved.error());
+                    return;
+                }
+                QToolTip::showText(QCursor::pos(),
+                                   "Saved to Saved messages", this);
+            });
+            addCustomMessageActions(*menu, this, *candidate, profileDirectory);
+        }
+        if (auto *split = this->findParentSplit())
+        {
+            menu->addAction("Run command on this message…", this,
+                            [split = QPointer<Split>(split), candidate = std::move(*candidate)] {
+                if (split)
+                {
+                    if (auto *window = qobject_cast<Window *>(split->window()))
+                    {
+                        showPowerCommandPalette(window, candidate, split);
+                    }
+                }
+            });
+        }
+    }
+    if (this->context_ == Context::None &&
+        this->underlyingChannel_->getType() == Channel::Type::Twitch &&
+        !contextMessage->loginName.isEmpty() &&
+        contextMessage->serverReceivedTime.isValid())
+    {
+        menu->addAction(
+            "Open local history for this date", this,
+            [this, name = this->underlyingChannel_->getName(),
+             date = contextMessage->serverReceivedTime.toLocalTime().date()] {
+                auto *dialog = new LocalChatHistoryDialog(
+                    name, getApp()->getPaths().messageLogDirectory, this,
+                    date);
+                const auto *theme = getTheme();
+                auto palette = theme->palette;
+                palette.setColor(QPalette::Window, theme->window.background);
+                palette.setColor(QPalette::WindowText, theme->window.text);
+                palette.setColor(QPalette::Base,
+                                 theme->messages.backgrounds.regular);
+                palette.setColor(QPalette::Text,
+                                 theme->messages.textColors.regular);
+                dialog->setPalette(palette);
+                dialog->show();
+            });
+    }
     if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
             this->underlyingChannel_))
     {
@@ -8110,6 +8660,7 @@ void ChannelView::mouseDoubleClickEvent(QMouseEvent *event)
 
 void ChannelView::hideEvent(QHideEvent * /*event*/)
 {
+    this->visibleAnimationSignals_.clear();
     this->wallpaperPixmap_.reset();
     this->releaseVideoWallpaper();
     this->wallpaperCacheKey_.clear();
@@ -8251,7 +8802,8 @@ void ChannelView::showTikTokUserPopup(const MessagePtr &message)
 
 void ChannelView::showUserInfoPopup(const QString &userName,
                                     MessagePlatform platform,
-                                    QString alternativePopoutChannel)
+                                    QString alternativePopoutChannel,
+                                    const MessagePtr &badgeSource)
 {
     if (!this->split_)
     {
@@ -8291,7 +8843,7 @@ void ChannelView::showUserInfoPopup(const QString &userName,
         contextChannel =
             getApp()->getTwitch()->getChannelOrEmpty(alternativePopoutChannel);
     }
-    userPopup->setData(userName, contextChannel, openingChannel);
+    userPopup->setData(userName, contextChannel, openingChannel, badgeSource);
 
     QPoint offset(userPopup->width() / 3, userPopup->height() / 5);
     userPopup->moveTo(QCursor::pos() - offset,
@@ -8433,9 +8985,9 @@ void ChannelView::handleLinkClick(QMouseEvent *event, const Link &link,
                 break;
             }
 
-            auto user = link.value;
-            this->showUserInfoPopup(user, layout->getMessage()->platform,
-                                    layout->getMessage()->channelName);
+            const auto message = layout->getMessagePtr();
+            this->showUserInfoPopup(link.value, message->platform,
+                                    message->channelName, message);
         }
         break;
 
@@ -8858,6 +9410,7 @@ bool ChannelView::tryGetMessageAt(QPointF p,
                                   std::shared_ptr<MessageLayout> &_message,
                                   QPointF &relativePos, int &index)
 {
+    this->flushAppendedMessageLayout();
     auto &messagesSnapshot = this->getMessagesSnapshot();
 
     const auto start = size_t(this->scrollBar_->getRelativeCurrentValue());

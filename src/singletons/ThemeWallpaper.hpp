@@ -9,6 +9,9 @@ namespace chatterino {
 
 bool isThemeWallpaperId(const QString &id);
 QString themeWallpaperFileFilter();
+QString managedThemeWallpaperDirectory(const QString &themesDirectory);
+QString resolveThemeWallpaperSource(const QString &source,
+                                    const QString &themesDirectory);
 
 struct ThemeWallpaperData {
     QByteArray bytes;

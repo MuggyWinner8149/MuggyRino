@@ -233,6 +233,8 @@ private:
     QAction *alwaysVisibleAction_{};
 
     int growWidth_ = 0;
+    int tabLabelSizeOverride_ = 0;
+    float tabLabelScale() const;
     QSize computedMinimumSize;
 
     QPoint queuedMove;

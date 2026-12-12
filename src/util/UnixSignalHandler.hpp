@@ -6,7 +6,9 @@
 
 #include <QtGlobal>
 
-#if defined(Q_OS_UNIX)
+// Qt 6.9's moc can miss Q_OS_UNIX when preprocessing Apple SDK headers.
+#if defined(Q_OS_UNIX) || \
+    (defined(Q_MOC_RUN) && (defined(__APPLE__) || defined(__unix__)))
 #    include <QObject>
 #    include <QSocketNotifier>
 

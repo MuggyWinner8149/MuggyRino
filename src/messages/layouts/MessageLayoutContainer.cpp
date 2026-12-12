@@ -44,6 +44,13 @@ bool usesCompactEmoteLayout(const MessageLayoutElement &element,
            element.getCreator().getFlags().has(MessageElementFlag::EmoteImage);
 }
 
+bool isEmoteImage(const MessageLayoutElement &element)
+{
+    return element.getCreator().getFlags().hasAny(
+        MessageElementFlag::EmoteImage, MessageElementFlag::EmojiImage,
+        MessageElementFlag::BitsStatic, MessageElementFlag::BitsAnimated);
+}
+
 }  // namespace
 
 namespace chatterino {
@@ -51,7 +58,10 @@ namespace chatterino {
 void MessageLayoutContainer::beginLayout(qreal width, float scale,
                                          float imageScale, float emoteScale,
                                          float badgeScale, bool centerBadges,
-                                         MessageFlags flags)
+                                         MessageFlags flags,
+                                         float textScaleMultiplier,
+                                         int extraLineSpacing,
+                                         float timestampScaleMultiplier)
 {
     this->elements_.clear();
     this->lines_.clear();
@@ -71,13 +81,19 @@ void MessageLayoutContainer::beginLayout(qreal width, float scale,
             : width;
     this->height_ = 0;
     this->scale_ = scale;
+    this->textScale_ = scale * textScaleMultiplier;
+    this->timestampScale_ = timestampScaleMultiplier > 0.F
+                                ? scale * timestampScaleMultiplier
+                                : this->textScale_;
+    this->extraLineSpacing_ = extraLineSpacing;
     this->imageScale_ = imageScale;
     this->emoteScale_ = emoteScale;
     this->badgeScale_ = badgeScale;
     this->centerBadges_ = centerBadges;
     this->flags_ = flags;
     auto mediumFontMetrics =
-        getApp()->getFonts()->getFontMetrics(FontStyle::ChatMedium, scale);
+        getApp()->getFonts()->getFontMetrics(FontStyle::ChatMedium,
+                                             this->textScale_);
     this->descent_ = mediumFontMetrics.descent();
     this->useBalancedMetadataAlignment_ =
         static_cast<BadgeAlignmentMode>(
@@ -106,7 +122,7 @@ void MessageLayoutContainer::endLayout()
             dotdotdot, dotdotdotText,
             QSizeF(this->dotdotdotWidth_, this->textLineHeight_),
             QColor("#00D80A"), FontStyle::ChatMediumBold, MessageColor::Text,
-            this->scale_);
+            this->textScale_);
 
         if (this->isRTL())
         {
@@ -130,7 +146,10 @@ void MessageLayoutContainer::endLayout()
         this->breakLine();
     }
 
-    this->height_ += this->lineHeight_;
+    if (this->lineHeight_ > 0)
+    {
+        this->height_ += this->lineHeight_ + this->extraLineSpacing_;
+    }
 
     if (!this->lines_.empty())
     {
@@ -291,12 +310,13 @@ void MessageLayoutContainer::breakLine()
         this->lines_.back().endIndex = this->lineStart_;
         this->lines_.back().endCharIndex = this->charIndex_;
     }
+    const auto lineAdvance = this->lineHeight_ + this->extraLineSpacing_;
     this->lines_.push_back({
         .startIndex = this->lineStart_,
         .endIndex = 0,
         .startCharIndex = this->charIndex_,
         .endCharIndex = 0,
-        .rect = QRectF(-100000, this->currentY_, 200000, this->lineHeight_),
+        .rect = QRectF(-100000, this->currentY_, 200000, lineAdvance),
     });
 
     for (auto i = this->lineStart_; i < this->elements_.size(); i++)
@@ -315,7 +335,7 @@ void MessageLayoutContainer::breakLine()
     }
 
     this->currentX_ = 0;
-    this->currentY_ += this->lineHeight_;
+    this->currentY_ += lineAdvance;
     this->height_ = this->currentY_ + int(MARGIN.bottom() * this->scale_);
     this->lineHeight_ = 0;
     this->line_++;
@@ -345,11 +365,7 @@ void MessageLayoutContainer::paintElements(QPainter &painter,
 
     for (const auto &element : this->elements_)
     {
-        if (!paintEmotes &&
-            element->getCreator().getFlags().hasAny(
-                MessageElementFlag::EmoteImage, MessageElementFlag::EmojiImage,
-                MessageElementFlag::BitsStatic,
-                MessageElementFlag::BitsAnimated))
+        if (!paintEmotes && isEmoteImage(*element))
         {
             continue;
         }
@@ -383,6 +399,10 @@ void MessageLayoutContainer::paintElements(QPainter &painter,
         {
             textElement->paintWithoutFragmentHighlights(painter);
         }
+        else if (ctx.stillEmotes && isEmoteImage(*element))
+        {
+            element->paintStill(painter, ctx.messageColors);
+        }
         else if (ctx.hoverAnimateOnly)
         {
             element->paint(painter, ctx.messageColors, true,
@@ -410,7 +430,8 @@ void MessageLayoutContainer::paintElements(QPainter &painter,
         }
 
         if (lastElement != nullptr) {
-            auto font = getApp()->getFonts()->getFont(FontStyle::ChatMedium, this->scale_);
+            auto font = getApp()->getFonts()->getFont(FontStyle::ChatMedium,
+                                                      this->textScale_);
             QFontMetrics metrics(font);
             QString ellipsis = "...";
             int ellipsisWidth = metrics.horizontalAdvance(ellipsis);
@@ -442,12 +463,14 @@ void MessageLayoutContainer::paintElements(QPainter &painter,
 AnimatedElementRegions MessageLayoutContainer::paintAnimatedElements(
     QPainter &painter, qreal yOffset, bool isCollapsed,
     const AnimatedMessageShadow *shadow,
-    const MessageLayoutElement *hoveredElement, bool hoverAnimateOnly) const
+    const MessageLayoutElement *hoveredElement, bool hoverAnimateOnly,
+    bool stillEmotes) const
 {
     AnimatedElementRegions paintedRegions;
     for (const auto &element : this->elements_)
     {
-        if (isCollapsed && element->getLine() > 0)
+        if ((isCollapsed && element->getLine() > 0) ||
+            (stillEmotes && isEmoteImage(*element)))
         {
             continue;
         }
@@ -461,11 +484,7 @@ AnimatedElementRegions MessageLayoutContainer::paintAnimatedElements(
             }
         }
         const auto *elementShadow = shadow;
-        if (shadow && !shadow->emotes &&
-            element->getCreator().getFlags().hasAny(
-                MessageElementFlag::EmoteImage, MessageElementFlag::EmojiImage,
-                MessageElementFlag::BitsStatic,
-                MessageElementFlag::BitsAnimated))
+        if (shadow && !shadow->emotes && isEmoteImage(*element))
         {
             elementShadow = nullptr;
         }
@@ -796,6 +815,16 @@ float MessageLayoutContainer::getScale() const
     return this->scale_;
 }
 
+float MessageLayoutContainer::getTextScale() const
+{
+    return this->textScale_;
+}
+
+float MessageLayoutContainer::getTimestampScale() const
+{
+    return this->timestampScale_;
+}
+
 float MessageLayoutContainer::getImageScale() const
 {
     return this->imageScale_;
@@ -871,7 +900,7 @@ void MessageLayoutContainer::addElement(MessageLayoutElement *element,
             {
                 const auto &alignment =
                     getApp()->getFonts()->getUsernameAlignmentMetrics(
-                        this->scale_);
+                        this->textScale_);
                 this->metadataCenterAboveBottom_ =
                     character.isLower() ? alignment.lowercaseCenterAboveBottom
                                         : alignment.uppercaseCenterAboveBottom;

@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "common/ChatAppearance.hpp"
+
 #include "common/Common.hpp"
 #include "common/FlagsEnum.hpp"
 #include "messages/layouts/MessageLayoutContext.hpp"
@@ -11,6 +13,7 @@
 #include "messages/MessageFlag.hpp"
 #include "messages/Selection.hpp"
 #include "util/ThreadGuard.hpp"
+#include "util/SavedMessages.hpp"
 #include "widgets/BaseWidget.hpp"
 #include "widgets/TooltipWidget.hpp"
 
@@ -70,6 +73,7 @@ enum class PauseReason {
     Selection,
     DoubleClick,
     KeyboardModifier,
+    CatchUp,
 };
 
 enum class FromTwitchLinkOpenChannelIn {
@@ -155,6 +159,17 @@ public:
      */
     bool scrollToMessageId(const QString &id);
 
+    struct ReadingAnchor {
+        MessagePtr message;
+        qreal fraction{};
+    };
+    MessagePtr lastReadMessageForTools() const;
+    std::optional<ReadingAnchor> captureReadingAnchor();
+    bool restoreReadingAnchor(const ReadingAnchor &anchor);
+    void jumpToLiveForCommand();
+    std::optional<SavedMessage> publicMessageForTools(const Message &message) const;
+    std::optional<SavedMessage> selectedMessageForCommand();
+
     bool containsMessage(const MessagePtr &message) const;
     bool canReplyToMessage(const MessagePtr &message) const;
     bool replyToMessage(const MessagePtr &message);
@@ -188,6 +203,7 @@ public:
     std::optional<float> getOverrideEmoteScale() const;
 
     void setOverrideBadgeScale(std::optional<float> value);
+    void setChatAppearance(const ChatAppearance &appearance);
     std::optional<float> getOverrideBadgeScale() const;
 
     void setCenterBadges(bool value);
@@ -279,7 +295,8 @@ public:
      * @param alternativePopoutChannel Optional parameter containing the channel name to use for context
      **/
     void showUserInfoPopup(const QString &userName, MessagePlatform platform,
-                           QString alternativePopoutChannel = QString());
+                           QString alternativePopoutChannel = QString(),
+                           const MessagePtr &badgeSource = {});
     void showTikTokUserPopup(const QString &userID, const QString &handle,
                              const QString &channelName);
 
@@ -390,10 +407,14 @@ private:
 
     void updateScrollbar(const std::vector<MessageLayoutPtr> &messages,
                          bool causedByScrollbar, bool disableAnimation);
+    void updateLastReadMarker(const std::vector<MessageLayoutPtr> &messages);
     void measureScrollbarForScrollRestore();
+    void updateGoToBottomFont();
     void updateScrollWidgetGeometries();
 
     void resetMessageState();
+    bool hasVisibleChatSurface() const;
+    void flushAppendedMessageLayout();
     bool isLogicallyAtBottom() const;
     bool isLogicallyAtTop() const;
     bool isAtFollowedEdge() const;
@@ -418,6 +439,11 @@ private:
                              MessageLayoutPtr layout, QMouseEvent *event);
     void addMessageContextMenuItems(QMenu *menu,
                                     const MessageLayoutPtr &layout);
+    void addStyleContextMenuItems(QMenu *menu,
+                                  const MessageLayoutElement *element,
+                                  const Message &message);
+    std::optional<SavedMessage> publicMessageForRoomAction(const Message &message) const;
+    void copyChatMoment(const MessagePtr &centerMessage, bool review = false);
     void addTwitchLinkContextMenuItems(
         QMenu *menu, const MessageLayoutElement *hoveredElement);
     void addUsernameContextMenuItems(QMenu *menu,
@@ -463,6 +489,7 @@ private:
     ChannelViewID id_{};
 
     bool layoutQueued_ = false;
+    bool appendLayoutScheduled_ = false;
     std::weak_ptr<const Message> lastClearedMessage_;
     bool bufferInvalidationQueued_ = false;
 
@@ -544,6 +571,7 @@ private:
 
     bool isOverlay_ = false;
     bool transparentBackground_ = false;
+    ChatAppearance chatAppearance_;
     std::optional<float> overrideImageScale_;
     std::optional<float> overrideEmoteScale_;
     std::optional<float> overrideBadgeScale_;
@@ -606,6 +634,7 @@ private:
     std::vector<size_t> virtualizedAlternateBreaksFromBottom_;
 
     pajlada::Signals::SignalHolder signalHolder_;
+    pajlada::Signals::SignalHolder visibleAnimationSignals_;
 
     // channelConnections_ will be cleared when the underlying channel of the channelview changes
     pajlada::Signals::SignalHolder channelConnections_;

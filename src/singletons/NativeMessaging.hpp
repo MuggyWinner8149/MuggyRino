@@ -41,7 +41,6 @@ class Modes;
 using ChannelPtr = std::shared_ptr<Channel>;
 
 void registerNmHost(const Modes &modes, const Paths &paths);
-std::string &getNmQueueName(const Paths &paths);
 
 Atomic<std::optional<QString>> &nmIpcError();
 

@@ -28,6 +28,9 @@ class AutoModReviewBar;
 struct Message;
 struct TwitchUser;
 
+void showChatAppearanceEditor(Split *split, const QString &controlLabel = {});
+void showPasteChatLookDialog(Split &split, const QString &encoded);
+
 class SplitHeader final : public BaseWidget
 {
     Q_OBJECT
@@ -37,6 +40,7 @@ public:
     ~SplitHeader() override;
 
     void setAddButtonVisible(bool value);
+    void setControlIconScale(qreal scale);
     void setAutoModReviewBar(AutoModReviewBar *bar);
 
     void updateChannelText();
@@ -75,6 +79,7 @@ private:
     std::unique_ptr<QMenu> createSharedChatMenu();
     void initializeLayout();
     std::unique_ptr<QMenu> createMainMenu();
+    void addChatAppearanceMenu(QMenu &menu);
     std::unique_ptr<QMenu> createChatModeMenu();
 
     void resetThumbnail();

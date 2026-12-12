@@ -578,15 +578,14 @@ struct ChatRecordingController::Impl {
 
 ChatRecordingController::ChatRecordingController(const Paths &paths)
     : ChatRecordingController(
-          QDir(QStandardPaths::writableLocation(
-                   QStandardPaths::AppLocalDataLocation))
+          QDir(paths.miscDirectory)
               .filePath(
                   "RecordingRecovery/" +
                   recording::stableKey({{"profile", paths.settingsDirectory}})
                       .left(16)),
           QDir(paths.settingsDirectory).filePath("chat-recording.json"),
           QDir(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation))
-              .filePath("Moltorino Recordings"))
+              .filePath("MuggyRino Recordings"))
 {
 }
 

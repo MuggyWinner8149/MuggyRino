@@ -5,59 +5,42 @@
 #include "widgets/helper/SettingsDialogTab.hpp"
 
 #include "widgets/dialogs/SettingsDialog.hpp"
-#include "widgets/helper/SettingsTheme.hpp"
 #include "widgets/settingspages/SettingsPage.hpp"
 
-#include <QPainter>
-#include <QStyleOption>
-
-#include <cmath>
+#include <QIcon>
 
 namespace chatterino {
 
-SettingsDialogTab::SettingsDialogTab(SettingsDialog *_dialog,
-                                     std::function<SettingsPage *()> _lazyPage,
-                                     const QString &name, QString imageFileName,
-                                     SettingsTabId id, float iconOpticalScale)
-    : BaseWidget(_dialog)
-    , dialog_(_dialog)
-    , lazyPage_(std::move(_lazyPage))
+SettingsDialogTab::SettingsDialogTab(SettingsDialog *dialog,
+                                     std::function<SettingsPage *()> lazyPage,
+                                     const QString &name,
+                                     const QString &imageFileName,
+                                     SettingsTabId id)
+    : QPushButton(QIcon(imageFileName), name, dialog)
+    , lazyPage_(std::move(lazyPage))
     , id_(id)
     , name_(name)
-    , iconOpticalScale_(iconOpticalScale)
 {
-    this->ui_.labelText = name;
-    this->ui_.icon.addFile(imageFileName);
-
+    this->setObjectName("settingsNavigationTab");
+    this->setIconSize(QSize(20, 20));
+    this->setCheckable(true);
+    this->setAutoExclusive(true);
+    this->setAutoDefault(false);
+    this->setFocusPolicy(Qt::StrongFocus);
     this->setCursor(QCursor(Qt::PointingHandCursor));
-
-    this->themeChangedEvent();
+    this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    QObject::connect(this, &QPushButton::toggled, dialog,
+                     [this, dialog](bool checked) {
+        if (checked)
+        {
+            dialog->selectTab(this);
+        }
+    });
 }
 
-void SettingsDialogTab::setSelected(bool _selected)
+void SettingsDialogTab::setSelected(bool selected)
 {
-    if (this->selected_ == _selected)
-    {
-        return;
-    }
-
-    //    height: <checkbox-size>px;
-
-    this->selected_ = _selected;
-    this->themeChangedEvent();
-    this->update();
-    this->selectedChanged(this->selected_);
-}
-
-void SettingsDialogTab::themeChangedEvent()
-{
-    const auto &appearance = settingsTheme();
-    this->setStyleSheet(QStringLiteral("background:%1; color:%2;")
-                            .arg(this->selected_
-                                     ? appearance.selectionSurface.name()
-                                     : QStringLiteral("transparent"),
-                                 this->selected_ ? appearance.accent.name()
-                                                 : appearance.text.name()));
+    this->setChecked(selected);
 }
 
 SettingsPage *SettingsDialogTab::page()
@@ -75,45 +58,6 @@ SettingsPage *SettingsDialogTab::page()
 SettingsPage *SettingsDialogTab::createdPage() const
 {
     return this->page_;
-}
-
-void SettingsDialogTab::paintEvent(QPaintEvent *)
-{
-    QPainter painter(this);
-
-    QStyleOption opt;
-    opt.initFrom(this);
-
-    this->style()->drawPrimitive(QStyle::PE_Widget, &opt, &painter, this);
-
-    const auto baseIconSize =
-        static_cast<int>(std::lround(20.F * this->scale()));
-    const auto iconSize =
-        static_cast<int>(std::lround(baseIconSize * this->iconOpticalScale_));
-    const auto iconPad = (this->height() - iconSize) / 2;
-    QPixmap pixmap = this->ui_.icon.pixmap(QSize(iconSize, iconSize));
-
-    painter.drawPixmap(iconPad, iconPad, pixmap);
-
-    const auto basePad = (this->height() - baseIconSize) / 2;
-    const auto textPad = (3 * basePad) + baseIconSize;
-
-    this->style()->drawItemText(
-        &painter, QRect(textPad, 0, this->width() - textPad, this->height()),
-        Qt::AlignLeft | Qt::AlignVCenter, this->palette(), false,
-        this->ui_.labelText);
-}
-
-void SettingsDialogTab::mousePressEvent(QMouseEvent *event)
-{
-    if (event->button() != Qt::LeftButton)
-    {
-        return;
-    }
-
-    this->dialog_->selectTab(this);
-
-    this->setFocus();
 }
 
 const QString &SettingsDialogTab::name() const

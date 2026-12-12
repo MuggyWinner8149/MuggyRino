@@ -16,10 +16,10 @@
       "selection": "#40ffffff",
       "textColors": {
         "caret": "#ffffff",
-        "chatPlaceholder": "#5d5555",
-        "link": "#4286f4",
+        "chatPlaceholder": "#a0a6ae",
+        "link": "#72b7ff",
         "regular": "#ffffff",
-        "system": "#8c7f7f"
+        "system": "#aeb5c0"
       }
     },
     "overlayMessages": {
@@ -109,7 +109,7 @@
           "regular": "#444444",
           "unfocused": "#444444"
         },
-        "text": "#aaaaaa"
+          "text": "#c2c4c8"
       },
       "selected": {
         "backgrounds": {

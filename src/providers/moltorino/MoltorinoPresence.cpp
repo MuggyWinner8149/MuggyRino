@@ -66,7 +66,7 @@ QString platformKey()
 
 QString savedClientId()
 {
-    QSettings settings(QStringLiteral("Moltorino"), QStringLiteral("Moltorino7"));
+    QSettings settings;
     auto id = settings.value(QStringLiteral("presence/clientInstanceId"))
                   .toString()
                   .trimmed();
@@ -168,8 +168,8 @@ private:
 };
 
 MoltorinoPresence::MoltorinoPresence()
-    : heartbeatUrl_(configuredUrl("MOLTORINO_HEARTBEAT_URL", false))
-    , badgeSocketUrl_(configuredUrl("MOLTORINO_BADGE_SOCKET_URL", true))
+    : heartbeatUrl_(configuredUrl("MUGGYRINO_HEARTBEAT_URL", false))
+    , badgeSocketUrl_(configuredUrl("MUGGYRINO_BADGE_SOCKET_URL", true))
     , clientInstanceId_(savedClientId())
 {
     this->heartbeatTimer_.setInterval(HEARTBEAT_INTERVAL_MS);

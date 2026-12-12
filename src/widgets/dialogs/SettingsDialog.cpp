@@ -9,10 +9,12 @@
 #include "controllers/commands/CommandController.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "singletons/Settings.hpp"
+#include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/LayoutCreator.hpp"
 #include "widgets/BaseWindow.hpp"
 #include "widgets/helper/SettingsDialogTab.hpp"
+#include "widgets/helper/SettingsTheme.hpp"
 #include "widgets/settingspages/AboutPage.hpp"
 #include "widgets/settingspages/AccountsPage.hpp"
 #include "widgets/settingspages/BackupSharingPage.hpp"
@@ -31,11 +33,79 @@
 #include "widgets/settingspages/PluginsPage.hpp"
 #include "widgets/Window.hpp"
 
+#include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFontMetrics>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSignalBlocker>
+#include <QStackedWidget>
+#include <QStyle>
+#include <QTimer>
+
+#include <algorithm>
 
 namespace chatterino {
+
+namespace {
+
+class SettingsPageStack : public QStackedWidget
+{
+public:
+    SettingsPageStack()
+    {
+        QObject::connect(this, &QStackedWidget::currentChanged, this,
+                         [this] { this->updateGeometry(); });
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        const auto *page = this->currentWidget();
+        return page ? page->minimumSizeHint().expandedTo(page->minimumSize())
+                    : QSize();
+    }
+
+    QSize sizeHint() const override
+    {
+        const auto *page = this->currentWidget();
+        return page ? page->sizeHint().expandedTo(this->minimumSizeHint())
+                    : QSize();
+    }
+};
+
+void setScrollbarActivity(QScrollBar *bar, bool active)
+{
+    if (bar->property("recentlyScrolled").toBool() == active)
+    {
+        return;
+    }
+    bar->setProperty("recentlyScrolled", active);
+    bar->style()->unpolish(bar);
+    bar->style()->polish(bar);
+    bar->update();
+}
+
+void revealScrollbarOnScroll(QScrollBar *bar)
+{
+    auto *timeout = new QTimer(bar);
+    timeout->setSingleShot(true);
+    timeout->setInterval(800);
+    QObject::connect(bar, &QScrollBar::valueChanged, timeout, [bar, timeout] {
+        if (bar->isVisible() && bar->minimum() != bar->maximum())
+        {
+            setScrollbarActivity(bar, true);
+            timeout->start();
+        }
+    });
+    QObject::connect(timeout, &QTimer::timeout, bar, [bar] {
+        setScrollbarActivity(bar, false);
+    });
+}
+
+}
 
 SettingsDialog::SettingsDialog(QWidget *parent)
     : BaseWindow(
@@ -49,16 +119,17 @@ SettingsDialog::SettingsDialog(QWidget *parent)
           parent)
 {
     this->setObjectName("SettingsDialog");
-    this->setWindowTitle("Moltorino Settings");
+    this->setWindowTitle("MuggyRino Settings");
     // Disable the ? button in the titlebar until we decide to use it
     this->setWindowFlags(this->windowFlags() &
                          ~Qt::WindowContextHelpButtonHint);
 
-    this->resize(915, 600);
+    this->resize(1000, 640);
     this->themeChangedEvent();
 
     this->initUi();
     this->addTabs();
+    this->updateSettingsGeometry();
 
     this->addShortcuts();
     this->signalHolder_.managedConnect(getApp()->getHotkeys()->onItemsUpdated,
@@ -109,40 +180,74 @@ void SettingsDialog::initUi()
                         .withoutSpacing();
 
     // TOP
-    auto title = outerBox.emplace<PageHeader>();
-    auto edit = LayoutCreator<PageHeader>(title.getElement())
-                    .setLayoutType<QHBoxLayout>()
-                    .withoutMargin()
-                    .emplace<QLineEdit>()
-                    .assign(&this->ui_.search);
+    auto header = outerBox.emplace<PageHeader>()
+                      .setLayoutType<QHBoxLayout>()
+                      .withoutMargin();
+    header->setSpacing(10);
+    auto edit = header.emplace<QLineEdit>().assign(&this->ui_.search);
+    edit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    edit->setAccessibleName("Find in settings");
     this->setSearchPlaceholderText();
     edit->setClearButtonEnabled(true);
-    edit->findChild<QAbstractButton *>()->setIcon(
-        QPixmap(":/buttons/clearSearch.png"));
     this->ui_.search->installEventFilter(this);
+
+    auto textSizeLabel = header.emplace<QLabel>("Settings text");
+    auto textSize = header.emplace<QComboBox>().assign(&this->ui_.textSize);
+    textSizeLabel->setBuddy(textSize.getElement());
+    textSize->setAccessibleName("Settings text size");
+    textSize->setToolTip("Changes Settings text size without changing chat text.");
+    for (int size = minimumSettingsTextSize; size <= maximumSettingsTextSize; ++size)
+    {
+        textSize->addItem(QStringLiteral("%1 pt").arg(size), size);
+    }
+    getSettings()->muggySettingsTextSize.connect(
+        [this](int value) {
+            const QSignalBlocker blocker(this->ui_.textSize);
+            const int size = std::clamp(value, minimumSettingsTextSize,
+                                        maximumSettingsTextSize);
+            this->ui_.textSize->setCurrentIndex(
+                this->ui_.textSize->findData(size));
+            this->themeChangedEvent();
+            this->updateSettingsGeometry();
+        },
+        this->signalHolder_);
+    QObject::connect(textSize.getElement(), &QComboBox::currentIndexChanged,
+                     this, [this] {
+                         getSettings()->muggySettingsTextSize =
+                             this->ui_.textSize->currentData().toInt();
+                     });
 
     QObject::connect(edit.getElement(), &QLineEdit::textChanged, this,
                      &SettingsDialog::filterElements);
 
     // CENTER
     auto centerBox =
-        outerBox.emplace<QHBoxLayout>().withoutMargin().withoutSpacing();
+        outerBox.emplace<QHBoxLayout>().withoutMargin();
+    centerBox->setSpacing(12);
 
-    // left side (tabs)
-    centerBox.emplace<QWidget>()
-        .assign(&this->ui_.tabContainerContainer)
+    // Keep navigation accessible on short screens and at larger text sizes.
+    auto sidebar = centerBox.emplace<QScrollArea>().assign(&this->ui_.tabScroll);
+    sidebar->setObjectName("settingsSidebar");
+    sidebar->setWidgetResizable(true);
+    sidebar->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    revealScrollbarOnScroll(sidebar->verticalScrollBar());
+    sidebar->setAccessibleName("Settings sections");
+    auto navigation = sidebar.emplaceScrollAreaWidget();
+    navigation->setObjectName("settingsNavigation");
+    navigation
         .setLayoutType<QVBoxLayout>()
         .withoutMargin()
         .assign(&this->ui_.tabContainer);
-    this->ui_.tabContainerContainer->setFixedWidth(
-        static_cast<int>(150 * this->dpi_));
+    this->updateSettingsGeometry();
 
-    // right side (pages)
-    centerBox.emplace<QStackedLayout>()
-        .assign(&this->ui_.pageStack)
-        .withoutMargin();
-
-    this->ui_.pageStack->setContentsMargins(0, 0, 0, 0);
+    // Keep the footer and navigation visible when a page needs more space
+    // than the available window.
+    auto pages = centerBox.emplace<QScrollArea>().assign(&this->ui_.pageScroll);
+    pages->setWidgetResizable(true);
+    revealScrollbarOnScroll(pages->verticalScrollBar());
+    revealScrollbarOnScroll(pages->horizontalScrollBar());
+    this->ui_.pageStack = new SettingsPageStack;
+    pages->setWidget(this->ui_.pageStack);
 
     outerBox->addSpacing(12);
 
@@ -150,13 +255,15 @@ void SettingsDialog::initUi()
     auto buttons = outerBox.emplace<QDialogButtonBox>(Qt::Horizontal);
     {
         this->ui_.okButton =
-            buttons->addButton("Ok", QDialogButtonBox::YesRole);
+            buttons->addButton("Done", QDialogButtonBox::AcceptRole);
+        this->ui_.okButton->setObjectName("settingsDone");
         this->ui_.cancelButton =
-            buttons->addButton("Cancel", QDialogButtonBox::NoRole);
+            buttons->addButton("Cancel", QDialogButtonBox::RejectRole);
+        this->ui_.cancelButton->setToolTip(
+            "Discard pending settings. Theme changes are saved as you edit.");
     }
 
     // ---- misc
-    this->ui_.tabContainerContainer->setObjectName("tabWidget");
     this->ui_.pageStack->setObjectName("pages");
 
     QObject::connect(this->ui_.okButton, &QPushButton::clicked, this,
@@ -200,7 +307,7 @@ void SettingsDialog::filterElements(const QString &text)
         auto *item = this->ui_.tabContainer->itemAt(i);
         if (auto *x = dynamic_cast<QSpacerItem *>(item); x)
         {
-            x->changeSize(10, shouldShowSpace ? 16 : 0);
+            x->changeSize(10, shouldShowSpace ? 8 : 0);
             shouldShowSpace = false;
         }
         else if (item->widget())
@@ -208,11 +315,18 @@ void SettingsDialog::filterElements(const QString &text)
             shouldShowSpace |= item->widget()->isVisible();
         }
     }
+    this->ui_.tabContainer->invalidate();
 }
 
 void SettingsDialog::setElementFilter(const QString &query)
 {
     this->ui_.search->setText(query);
+}
+
+void SettingsDialog::showCustomizationPage()
+{
+    this->setElementFilter({});
+    this->selectTab(SettingsTabId::Customization);
 }
 
 bool SettingsDialog::eventFilter(QObject *object, QEvent *event)
@@ -232,45 +346,42 @@ bool SettingsDialog::eventFilter(QObject *object, QEvent *event)
 
 void SettingsDialog::addTabs()
 {
-    this->ui_.tabContainer->setSpacing(0);
-    this->ui_.tabContainer->setContentsMargins(0, 20, 0, 20);
+    this->ui_.tabContainer->setSpacing(2);
+    this->ui_.tabContainer->setContentsMargins(5, 8, 5, 8);
 
     // Constructors are wrapped in std::function to remove some strain from first time loading.
 
     // clang-format off
-    this->addTab([]{return new GeneralPage;},          "General",        ":/settings/about.svg", SettingsTabId::General, 0.88F);
-    this->addTab([]{return new CustomizationPage;},    "Customization",  ":/settings/customization.svg", SettingsTabId::Customization, 1.09F);
-    this->addTab([]{return new MoltorinoPage;},        "Moltorino",      ":/settings/moltorino.svg", SettingsTabId::Moltorino, 0.90F);
-    this->ui_.tabContainer->addSpacing(16);
-    this->addTab([]{return new AccountsPage;},         "Accounts",       ":/settings/accounts.svg", SettingsTabId::Accounts, 1.06F);
-    this->addTab([]{return new NicknamesPage;},        "Nicknames",      ":/settings/nicknames.svg", {}, 1.12F);
-    this->ui_.tabContainer->addSpacing(16);
-    this->addTab([]{return new CommandPage;},          "Commands",       ":/settings/commands.svg", {}, 1.10F);
-    this->addTab([]{return new HighlightingPage;},     "Highlights",     ":/settings/highlights.svg", SettingsTabId::Highlights, 1.01F);
-    this->addTab([]{return new IgnoresPage;},          "Ignores",        ":/settings/ignores.svg", {}, 1.08F);
-    this->addTab([]{return new FiltersPage;},          "Filters",        ":/settings/filters.svg", {}, 1.04F);
-    this->ui_.tabContainer->addSpacing(16);
-    this->addTab([]{return new KeyboardSettingsPage;}, "Hotkeys",        ":/settings/hotkeys.svg", {}, 1.05F);
-    this->addTab([]{return new ModerationPage;},       "Moderation",     ":/settings/moderation.svg", SettingsTabId::Moderation, 1.00F);
-    this->addTab([]{return new NotificationPage;},     "Live Notifications",  ":/settings/live-notifications.svg", {}, 1.15F);
-    this->addTab([]{return new ExternalToolsPage;},    "External tools", ":/settings/external-tools.svg", {}, 1.05F);
+    this->addTab([]{return new GeneralPage;},          "General",        ":/settings/about.svg", SettingsTabId::General);
+    this->addTab([]{return new CustomizationPage;},    "Customization",  ":/settings/customization.svg", SettingsTabId::Customization);
+    this->addTab([]{return new MoltorinoPage;},        "MuggyRino",      ":/icon.png",          SettingsTabId::Moltorino);
+    this->ui_.tabContainer->addSpacing(8);
+    this->addTab([]{return new AccountsPage;},         "Accounts",       ":/settings/accounts.svg", SettingsTabId::Accounts);
+    this->addTab([]{return new NicknamesPage;},        "Nicknames",      ":/settings/nicknames.svg");
+    this->ui_.tabContainer->addSpacing(8);
+    this->addTab([]{return new CommandPage;},          "Commands",       ":/settings/commands.svg");
+    this->addTab([]{return new HighlightingPage;},     "Highlights",     ":/settings/highlights.svg", SettingsTabId::Highlights);
+    this->addTab([]{return new IgnoresPage;},          "Ignores",        ":/settings/ignores.svg");
+    this->addTab([]{return new FiltersPage;},          "Filters",        ":/settings/filters.svg");
+    this->ui_.tabContainer->addSpacing(8);
+    this->addTab([]{return new KeyboardSettingsPage;}, "Hotkeys",        ":/settings/hotkeys.svg");
+    this->addTab([]{return new ModerationPage;},       "Moderation",     ":/settings/moderation.svg", SettingsTabId::Moderation);
+    this->addTab([]{return new NotificationPage;},     "Live Notifications",  ":/settings/live-notifications.svg");
+    this->addTab([]{return new ExternalToolsPage;},    "External tools", ":/settings/external-tools.svg");
 #ifdef CHATTERINO_HAVE_PLUGINS
-    this->addTab([]{return new PluginsPage;},          "Plugins",        ":/settings/plugins.svg", {}, 1.04F);
+    this->addTab([]{return new PluginsPage;},          "Plugins",        ":/settings/plugins.svg");
 #endif
     this->ui_.tabContainer->addStretch(1);
-    this->addTab([]{return new BackupSharingPage;},    "Settings Manager", ":/settings/settings-manager.svg", SettingsTabId::SettingsManager, 1.12F, Qt::AlignBottom);
-    this->addTab([]{return new AboutPage;},            "About",          ":/settings/about.svg", SettingsTabId::About, 0.88F, Qt::AlignBottom);
+    this->addTab([]{return new BackupSharingPage;},    "Settings Manager", ":/settings/settings-manager.svg", SettingsTabId::SettingsManager, Qt::AlignBottom);
+    this->addTab([]{return new AboutPage;},            "About",          ":/settings/about.svg", SettingsTabId::About, Qt::AlignBottom);
     // clang-format on
 }
 
 void SettingsDialog::addTab(std::function<SettingsPage *()> page,
                             const QString &name, const QString &iconPath,
-                            SettingsTabId id, float iconOpticalScale,
-                            Qt::Alignment alignment)
+                            SettingsTabId id, Qt::Alignment alignment)
 {
-    auto *tab = new SettingsDialogTab(this, std::move(page), name, iconPath, id,
-                                      iconOpticalScale);
-    tab->setFixedHeight(static_cast<int>(30 * this->dpi_));
+    auto *tab = new SettingsDialogTab(this, std::move(page), name, iconPath, id);
 
     this->ui_.tabContainer->addWidget(tab, 0, alignment);
     this->tabs_.push_back(tab);
@@ -283,32 +394,34 @@ void SettingsDialog::addTab(std::function<SettingsPage *()> page,
 
 void SettingsDialog::selectTab(SettingsDialogTab *tab, bool byUser)
 {
-    // add page if it's not been added yet
-    [&] {
-        for (int i = 0; i < this->ui_.pageStack->count(); i++)
-        {
-            if (this->ui_.pageStack->itemAt(i)->widget() == tab->page())
-            {
-                return;
-            }
-        }
-
-        this->ui_.pageStack->addWidget(tab->page());
-    }();
-
-    this->ui_.pageStack->setCurrentWidget(tab->page());
-
-    if (this->selectedTab_ != nullptr)
-    {
-        this->selectedTab_->setSelected(false);
-    }
-
-    tab->setSelected(true);
+    const bool changed = this->selectedTab_ != tab;
     this->selectedTab_ = tab;
     if (byUser)
     {
         this->lastSelectedByUser_ = tab;
     }
+
+    // Programmatic selection (including filtering) must not re-enter via
+    // the button's toggled signal. Exclusive navigation handles the old row.
+    const QSignalBlocker blockNavigation(tab);
+    tab->setSelected(true);
+
+    auto *page = tab->page();
+    if (this->ui_.pageStack->indexOf(page) == -1)
+    {
+        this->ui_.pageStack->addWidget(page);
+        for (auto *bar : page->findChildren<QScrollBar *>())
+        {
+            revealScrollbarOnScroll(bar);
+        }
+    }
+    this->ui_.pageStack->setCurrentWidget(page);
+    if (changed)
+    {
+        this->ui_.pageScroll->verticalScrollBar()->setValue(0);
+        this->ui_.pageScroll->horizontalScrollBar()->setValue(0);
+    }
+    this->ui_.tabScroll->ensureWidgetVisible(tab, 0, 4);
 }
 
 void SettingsDialog::selectTab(SettingsTabId id)
@@ -337,7 +450,8 @@ SettingsDialogTab *SettingsDialog::tab(SettingsTabId id)
     return nullptr;
 }
 
-void SettingsDialog::showDialog(SettingsDialogPreference preferredTab)
+void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
+                               const HighlightMatch *recordedRule)
 {
     static QPointer<SettingsDialog> instance;
     if (instance == nullptr)
@@ -359,7 +473,17 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab)
             break;
 
         case SettingsDialogPreference::Highlights:
-            instance->selectTab(SettingsTabId::Highlights);
+            if (auto *tab = instance->tab(SettingsTabId::Highlights))
+            {
+                instance->selectTab(tab);
+                if (recordedRule != nullptr)
+                {
+                    if (auto *page = dynamic_cast<HighlightingPage *>(tab->page()))
+                    {
+                        page->selectRecordedRule(*recordedRule);
+                    }
+                }
+            }
             break;
 
         case SettingsDialogPreference::ModerationActions:
@@ -423,7 +547,7 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab)
     }
     if (instance->width() < 200 || instance->height() < 120)
     {
-        instance->resize(915, 600);
+        instance->resize(1000, 640);
     }
     instance->show();
     if (preferredTab == SettingsDialogPreference::StreamerMode)
@@ -450,20 +574,19 @@ void SettingsDialog::refresh()
     }
 }
 
-void SettingsDialog::scaleChangedEvent(float newScale)
+void SettingsDialog::updateSettingsGeometry()
 {
-    assert(newScale == 1.F &&
-           "Scaling is disabled for the settings dialog - its scale should "
-           "always be 1");
-
+    const QFontMetrics type(this->font());
+    int width = 168;
     for (SettingsDialogTab *tab : this->tabs_)
     {
-        tab->setFixedHeight(30);
+        tab->setMinimumHeight(std::max(34, type.height() + 12));
+        width = std::max(width, type.horizontalAdvance(tab->name()) + 68);
     }
 
-    if (this->ui_.tabContainerContainer)
+    if (this->ui_.tabScroll)
     {
-        this->ui_.tabContainerContainer->setFixedWidth(150);
+        this->ui_.tabScroll->setFixedWidth(width);
     }
 }
 
@@ -476,6 +599,7 @@ void SettingsDialog::showEvent(QShowEvent *e)
 ///// Widget creation helpers
 void SettingsDialog::onOkClicked()
 {
+    this->flushThemeEdits();
     if (!getApp()->getArgs().dontSaveSettings)
     {
         getApp()->getCommands()->save();
@@ -488,9 +612,23 @@ void SettingsDialog::onOkClicked()
 
 void SettingsDialog::onCancelClicked()
 {
+    this->flushThemeEdits();
+    const QString activeTheme = getTheme()->themeName.getValue();
     getSettings()->restoreSnapshot();
+    getTheme()->selectTheme(activeTheme);
+    getSettings()->requestSave();
 
     this->close();
+}
+
+void SettingsDialog::flushThemeEdits()
+{
+    auto *customization = this->tab(SettingsTabId::Customization);
+    if (auto *page =
+            static_cast<CustomizationPage *>(customization->createdPage()))
+    {
+        page->flushThemeEdits();
+    }
 }
 
 }  // namespace chatterino

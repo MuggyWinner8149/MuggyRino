@@ -12,6 +12,7 @@
 #include "providers/translation/Translator.hpp"
 #include "providers/twitch/ChannelManagement.hpp"
 #include "singletons/Fonts.hpp"
+#include "singletons/MuggyRinoUpdater.hpp"
 #include "singletons/Settings.hpp"
 #include "util/Clipboard.hpp"
 #include "util/FuzzyConvert.hpp"
@@ -40,6 +41,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHideEvent>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMap>
@@ -997,6 +999,60 @@ MoltorinoPage::MoltorinoPage()
                      &QStackedWidget::setCurrentIndex);
 
     auto &s = *getSettings();
+
+    auto *brand = new QWidget(view);
+    auto *brandLayout = new QHBoxLayout(brand);
+    brandLayout->setContentsMargins(0, 2, 0, 10);
+    brandLayout->setSpacing(12);
+
+    auto *mark = new QLabel(brand);
+    const QSize markSize(76, 76);
+    mark->setFixedSize(markSize);
+    mark->setPixmap(QIcon(QStringLiteral(":/icon.png"))
+                        .pixmap(markSize, mark->devicePixelRatioF()));
+    mark->setAccessibleName(QStringLiteral("MuggyRino app icon"));
+    brandLayout->addWidget(mark, 0, Qt::AlignTop);
+
+    auto *credits = new QVBoxLayout;
+    credits->setAlignment(Qt::AlignVCenter);
+    credits->setSpacing(3);
+    auto *brandTitle = new TitleLabel(QStringLiteral("MuggyRino"));
+    brandTitle->setWordWrap(true);
+    credits->addWidget(brandTitle);
+    auto *attribution = new QLabel(
+        QStringLiteral("Made by Marvin\nIdea by MuggyWinner8149"), brand);
+    attribution->setTextFormat(Qt::PlainText);
+    attribution->setWordWrap(true);
+    credits->addWidget(attribution);
+    brandLayout->addLayout(credits, 1);
+    view->pushWidget(brand);
+
+    auto &updater = MuggyRinoUpdater::instance();
+    view->addTitle(QStringLiteral("Updates"));
+    view->addDescription(QStringLiteral(
+        "Check for new MuggyRino releases and review the release notes."));
+    auto *automaticChecks = this->createCheckBox(
+        QStringLiteral("Notify me when an update is available"),
+        s.muggyAutomaticUpdateChecks);
+    if (!updater.isConfigured())
+    {
+        automaticChecks->setEnabled(false);
+        automaticChecks->setToolTip(
+            QStringLiteral("Automatic checks need a MuggyRino release feed."));
+    }
+    view->addWidget(automaticChecks, {automaticChecks->text(),
+                                      QStringLiteral("Automatic updates")});
+    auto *updateStatus = new QLabel(updater.statusSummary(), view);
+    updateStatus->setTextFormat(Qt::PlainText);
+    updateStatus->setWordWrap(true);
+    view->addWidget(updateStatus, {QStringLiteral("Update status")});
+    this->managedConnections_.managedConnect(
+        updater.changed, [updateStatus, &updater] {
+            updateStatus->setText(updater.statusSummary());
+        });
+    view->addButton(QStringLiteral("Check for updates"), [&updater, this] {
+        updater.showDialog(this->window(), true);
+    });
 
     view->addTitle("Authentication");
     view->addDescription(
@@ -2431,14 +2487,13 @@ MoltorinoPage::MoltorinoPage()
 
     SettingWidget::checkbox("Show a button to load older messages",
                             s.showUsercardLoadMoreMessagesButton)
-        ->setTooltip("Show a usercard button for loading older messages when "
-                     "your saved Moltorino login can moderate the channel.")
+        ->setTooltip("Show a button as an alternative to scrolling up in the "
+                     "profile card’s Messages pane.")
         ->addTo(*view);
-    SettingWidget::checkbox("Load older messages automatically",
+    SettingWidget::checkbox("Preload older messages when opening a profile card",
                             s.alwaysLoadMoreUsercardMessages)
-        ->setTooltip(
-            "Start loading older usercard messages without waiting for "
-            "a click.")
+        ->setTooltip("Fetch the first page of Twitch history when opening a "
+                     "profile. Scrolling up loads older messages either way.")
         ->addTo(*view);
 
     view->addSubtitle("Logs view");
@@ -2472,24 +2527,19 @@ MoltorinoPage::MoltorinoPage()
         ->setTooltip("Show role buttons on usercards when Twitch confirms you "
                      "are a lead moderator.")
         ->addTo(*view);
-    SettingWidget::checkbox("Show the editor and lead moderator menu",
+    SettingWidget::checkbox("Show Manage roles on Twitch profile cards",
                             s.showUsercardRoleManagementMenu)
         ->setTooltip(
-            "Show a usercard menu for adding or removing editor and lead "
-            "moderator roles. These actions still require a saved broadcaster "
-            "login.")
+            "Review roles for the selected Twitch account and room. Channel "
+            "owners and confirmed lead moderators can change eligible roles. "
+            "Artist management opens Twitch Roles Manager.")
         ->addTo(*view);
 
 #ifdef Q_OS_MACOS
     view->addTitle("macOS");
-    view->addDescription("Choose what happens when you close the main window.");
-
-    SettingWidget::checkbox(
-        "Keep Moltorino running after closing the main window",
-        s.macosKeepRunningAfterClose)
-        ->setTooltip("Close the window without quitting Moltorino. Open it "
-                     "again from the Dock. Command-Q still quits the app.")
-        ->addTo(*view);
+    view->addDescription(
+        "Closing the main window quits MuggyRino. Minimize it to keep chatting "
+        "in the background.");
 #else
     view->addTitle("System tray");
     view->addDescription("Keep Moltorino running in the system tray after you "
@@ -2631,12 +2681,6 @@ MoltorinoPage::MoltorinoPage()
             dialog.resize(qRound(dialog.width() * 1.2), dialog.height());
             dialog.exec();
         });
-
-    SettingWidget::checkbox("Show quote of the day", s.showDailyPositiveMessage)
-        ->setTooltip(
-            "Show one quiet note in the selected chat when a new local "
-            "day begins.")
-        ->addTo(*view);
 
     SettingWidget::intInput("Delay between /spam and /pyramid messages",
                             s.spamCommandIntervalMs,
@@ -2814,7 +2858,7 @@ void MoltorinoPage::showAccountSetup()
 {
     this->tabBar_->setCurrentIndex(0);
     QTimer::singleShot(0, this, [this] {
-        this->settingsView_->scrollToTop();
+        this->settingsView_->scrollToWidget(this->addAuthAccountButton_);
         this->addAuthAccountButton_->setFocus(Qt::OtherFocusReason);
         this->openAuthDialog();
     });

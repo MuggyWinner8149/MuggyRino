@@ -207,12 +207,18 @@ bool MessageLayout::layoutImpl(const MessageLayoutContext &ctx,
                         this->imageScale_ != ctx.imageScale ||
                         this->emoteScale_ != ctx.emoteScale ||
                         this->badgeScale_ != ctx.badgeScale ||
+                        this->textScaleMultiplier_ != ctx.textScaleMultiplier ||
+                        this->timestampScaleMultiplier_ != ctx.timestampScaleMultiplier ||
+                        this->extraLineSpacing_ != ctx.extraLineSpacing ||
                         this->centerBadges_ != ctx.centerBadges;
     layoutRequired |= scaleChanged;
     this->scale_ = ctx.scale;
     this->imageScale_ = ctx.imageScale;
     this->emoteScale_ = ctx.emoteScale;
     this->badgeScale_ = ctx.badgeScale;
+    this->textScaleMultiplier_ = ctx.textScaleMultiplier;
+    this->timestampScaleMultiplier_ = ctx.timestampScaleMultiplier;
+    this->extraLineSpacing_ = ctx.extraLineSpacing;
     this->centerBadges_ = ctx.centerBadges;
 
     if (!layoutRequired)
@@ -276,7 +282,9 @@ void MessageLayout::actuallyLayout(const MessageLayoutContext &ctx)
 
     container.beginLayout(ctx.width, this->scale_, this->imageScale_,
                           this->emoteScale_, this->badgeScale_,
-                          this->centerBadges_, messageFlags);
+                          this->centerBadges_, messageFlags,
+                          this->textScaleMultiplier_, this->extraLineSpacing_,
+                          this->timestampScaleMultiplier_);
 
     std::optional<ClientDetectionMarker> clientMarker;
     if (ctx.preferences != nullptr &&
@@ -448,7 +456,7 @@ MessagePaintResult MessageLayout::paint(const MessagePaintContext &ctx)
                              : nullptr;
     const auto animatedRegions = container.paintAnimatedElements(
         ctx.painter, ctx.y, ctx.isCollapsed, shadow, ctx.hoveredElement,
-        ctx.hoverAnimateOnly);
+        ctx.hoverAnimateOnly, ctx.stillEmotes);
     result.animatedRegion += animatedRegions.periodic;
     result.selfTimedAnimatedRegion += animatedRegions.selfTimed;
 

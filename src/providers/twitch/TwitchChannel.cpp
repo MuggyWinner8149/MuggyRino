@@ -2693,13 +2693,17 @@ void TwitchChannel::refreshLeadModStatus(bool force)
         return;
     }
 
-    auto auth = MoltorinoAuth::resolveCurrentUserToken();
-    if (!auth.hasToken())
+    const auto current = getApp()->getAccounts()->twitch.getCurrent();
+    const auto auth = MoltorinoAuth::resolveSelectedUserToken();
+    if (!current || current->isAnon() || this->isReadingAnonymously() ||
+        current->getUserId().isEmpty() || auth.userId != current->getUserId() ||
+        auth.legacy || !auth.hasToken())
     {
         this->setLeadMod(false, true);
         return;
     }
     const auto requestToken = auth.token;
+    const auto requestActorId = auth.userId;
 
     if (this->leadModLookupAttempted_ && !force)
     {
@@ -2724,8 +2728,10 @@ void TwitchChannel::refreshLeadModStatus(bool force)
     const auto authGeneration = this->personalAuthGeneration_;
     TwitchGql::getChannelSelfData(
         this->getName(), this->roomId(), requestToken,
-        [weak, authGeneration, requestToken](GqlChannelSelfData data) {
-            runInGuiThread([weak, authGeneration, requestToken, data] {
+        [weak, authGeneration, requestToken,
+         requestActorId](GqlChannelSelfData data) {
+            runInGuiThread([weak, authGeneration, requestToken, requestActorId,
+                            data] {
                 auto shared = weak.lock();
                 if (!shared)
                 {
@@ -2741,9 +2747,15 @@ void TwitchChannel::refreshLeadModStatus(bool force)
 
                 channel->leadModFetchInFlight_.store(false);
 
+                const auto current =
+                    getApp()->getAccounts()->twitch.getCurrent();
                 const auto currentAuth =
-                    MoltorinoAuth::resolveCurrentUserToken();
-                if (!currentAuth.hasToken() || currentAuth.token != requestToken)
+                    MoltorinoAuth::resolveSelectedUserToken();
+                if (!current || current->isAnon() ||
+                    channel->isReadingAnonymously() ||
+                    current->getUserId() != requestActorId ||
+                    currentAuth.userId != requestActorId ||
+                    currentAuth.token != requestToken)
                 {
                     channel->setLeadMod(false, false);
                     channel->leadModLookupAttempted_ = false;

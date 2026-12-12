@@ -4,6 +4,7 @@
 
 #include "widgets/splits/SplitInput.hpp"
 
+#include "common/Channel.hpp"
 #include "common/Literals.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/commands/Command.hpp"
@@ -11,21 +12,39 @@
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/EmoteController.hpp"
+#include "mocks/TwitchIrcServer.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
+#include "widgets/buttons/DrawnButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
+#include "widgets/dialogs/SelectChannelDialog.hpp"
 #include "widgets/helper/ResizingTextEdit.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitHeader.hpp"
 
+#include <QApplication>
+#include <QClipboard>
+#include <QComboBox>
+#include <QCoreApplication>
 #include <QDebug>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMenu>
+#include <QPushButton>
 #include <QString>
+#include <QWidgetAction>
+
+#include <algorithm>
 
 using namespace chatterino;
+using namespace Qt::Literals::StringLiterals;
 using ::testing::Exactly;
 
 namespace {
@@ -34,8 +53,28 @@ class TestableSplitInput : public SplitInput
 {
 public:
     using SplitInput::SplitInput;
+    using SplitInput::addSavedDraftActions;
+    using SplitInput::handleSendMessage;
+    using SplitInput::makeDestinationCheck;
+    using SplitInput::setSendDestinationLocked;
     using SplitInput::updateActionRowCompactness;
     using SplitInput::ui_;
+};
+
+class CapturingChannel : public Channel
+{
+public:
+    explicit CapturingChannel(const QString &name)
+        : Channel(name, Channel::Type::Misc)
+    {
+    }
+
+    void sendMessage(const QString &text) override
+    {
+        this->sent.append(text);
+    }
+
+    QStringList sent;
 };
 
 class MockApplication : public mock::BaseApplication
@@ -73,11 +112,17 @@ public:
         return &this->emotes;
     }
 
+    ITwitchIrcServer *getTwitch() override
+    {
+        return &this->twitch;
+    }
+
     HotkeyController hotkeys;
     WindowManager windowManager;
     AccountController accounts;
     CommandController commands;
     mock::EmoteController emotes;
+    mock::MockTwitchIrcServer twitch;
 };
 
 class SplitInputTest
@@ -96,6 +141,94 @@ public:
 };
 
 }  // namespace
+
+TEST(SplitInputTest, SavedDraftMenuRequiresARegularSignedInRoom)
+{
+    MockApplication app;
+    Split split(nullptr);
+    TestableSplitInput input(&split);
+    split.setChannel(IndirectChannel(
+        std::make_shared<Channel>(u"fixture_room"_s, Channel::Type::Twitch)));
+    input.setInputText(u"Unsaved chat"_s);
+
+    QMenu anonymousRoom;
+    input.addSavedDraftActions(&anonymousRoom);
+    EXPECT_TRUE(anonymousRoom.isEmpty());
+
+    split.setChannel(IndirectChannel(std::make_shared<Channel>(
+        u"/whispers"_s, Channel::Type::TwitchWhispers)));
+    input.setInputText(u"Private chat"_s);
+    QMenu whispers;
+    input.addSavedDraftActions(&whispers);
+    EXPECT_TRUE(whispers.isEmpty());
+}
+
+TEST(SplitInputTest, LockedDestinationKeepsRoomDraftsAndBlocksFallback)
+{
+    MockApplication app;
+    Split split(nullptr);
+    TestableSplitInput input(&split);
+    const auto first = std::make_shared<CapturingChannel>(u"first"_s);
+    const auto second = std::make_shared<CapturingChannel>(u"second"_s);
+
+    split.setChannel(IndirectChannel(first));
+    input.setInputText(u"first chat draft"_s);
+    input.setSendDestinationLocked(true);
+    const auto firstKey = input.sendingDestinationKey();
+    ASSERT_FALSE(firstKey.isEmpty());
+    const auto canInsertIntoOriginalDraft = input.makeDestinationCheck();
+    EXPECT_TRUE(canInsertIntoOriginalDraft());
+
+    split.setChannel(IndirectChannel(second));
+    EXPECT_TRUE(input.getInputText().isEmpty());
+    EXPECT_FALSE(input.sendingDestination());
+    EXPECT_FALSE(canInsertIntoOriginalDraft());
+    input.setInputText(u"second chat draft"_s);
+    input.handleSendMessage({});
+    EXPECT_TRUE(first->sent.isEmpty());
+    EXPECT_TRUE(second->sent.isEmpty());
+    EXPECT_EQ(input.getInputText(), u"second chat draft"_s);
+
+    split.setChannel(IndirectChannel(first));
+    EXPECT_EQ(input.sendingDestinationKey(), firstKey);
+    EXPECT_FALSE(canInsertIntoOriginalDraft());
+    EXPECT_EQ(input.getInputText(), u"first chat draft"_s);
+    input.handleSendMessage({});
+    EXPECT_EQ(first->sent, QStringList{u"first chat draft"_s});
+    EXPECT_TRUE(input.getInputText().isEmpty());
+
+    split.setChannel(IndirectChannel(second));
+    EXPECT_EQ(input.getInputText(), u"second chat draft"_s);
+    input.setSendDestinationLocked(false);
+    EXPECT_EQ(input.sendingDestination(), second);
+    input.handleSendMessage({});
+    EXPECT_EQ(second->sent, QStringList{u"second chat draft"_s});
+}
+
+TEST(SplitInputTest, ExpiredReplyDestinationKeepsDraft)
+{
+    MockApplication app;
+    Split split(nullptr);
+    TestableSplitInput input(&split);
+    const auto selected = std::make_shared<CapturingChannel>(u"selected"_s);
+    const auto fallback = std::make_shared<CapturingChannel>(u"fallback"_s);
+    auto origin = std::make_shared<CapturingChannel>(u"origin"_s);
+    split.setChannel(IndirectChannel(selected));
+    auto message = std::make_shared<Message>();
+    message->displayName = u"friend"_s;
+    input.setInputText(u"an unfinished reply"_s);
+    input.setReply(message, origin);
+    EXPECT_EQ(input.sendingDestination(), origin);
+
+    origin.reset();
+    const auto draft = input.getInputText();
+    split.setChannel(IndirectChannel(fallback));
+    split.setChannel(IndirectChannel(selected));
+    EXPECT_FALSE(input.sendingDestination());
+    input.handleSendMessage({});
+    EXPECT_EQ(input.getInputText(), draft);
+    EXPECT_TRUE(selected->sent.isEmpty());
+}
 
 TEST_P(SplitInputTest, Reply)
 {
@@ -190,6 +323,7 @@ TEST(ResizingTextEditTest, HeightForWidthUsesRequestedWidth)
 TEST(SplitInputTest, ChannelPointsChromeStaysCompact)
 {
     MockApplication mockApplication;
+    mockApplication.settings.openRewardsWithChannelPointsClick = false;
 
     auto split = std::make_unique<Split>(nullptr);
     TestableSplitInput input(split.get());
@@ -198,28 +332,264 @@ TEST(SplitInputTest, ChannelPointsChromeStaysCompact)
               input.ui_.textEditLength->font().pointSizeF());
     EXPECT_EQ(input.ui_.channelPointsLabel->toolTip(),
               QString("Channel Points (click to refresh)"));
-    EXPECT_FALSE(input.ui_.channelPointsLabel->isVisible());
+    EXPECT_TRUE(input.ui_.channelPointsLabel->isHidden());
+
+    mockApplication.settings.openRewardsWithChannelPointsClick = true;
+#if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
+    EXPECT_EQ(input.ui_.channelPointsLabel->toolTip(),
+              QString("Channel Points (click to open rewards)"));
+#else
+    EXPECT_EQ(input.ui_.channelPointsLabel->toolTip(),
+              QString("Channel Points (click to refresh)"));
+#endif
+    EXPECT_TRUE(input.ui_.channelPointsLabel->isHidden());
 }
 
 TEST(SplitInputTest, StatusLabelsReserveTextWidth)
 {
     MockApplication mockApplication;
+    mockApplication.settings.showMessageLength = true;
+    mockApplication.settings.showSendWaitTimer = true;
 
     auto split = std::make_unique<Split>(nullptr);
     TestableSplitInput input(split.get());
 
-    input.ui_.textEditLength->setText("123");
-    input.setSendWaitStatus("1:23");
-    input.updateActionRowCompactness();
+    auto *counter = input.ui_.textEditLength;
+    EXPECT_TRUE(counter->isHidden());
+    EXPECT_EQ(counter->minimumWidth(), 0);
 
-    EXPECT_EQ(input.ui_.buttonsRow->indexOf(input.ui_.textEditLength), -1);
-    EXPECT_GT(input.ui_.textEditLength->minimumWidth(), 0);
+    const auto emoteButtonSize = input.ui_.emoteButton->size();
+    input.setInputText("hello");
+    EXPECT_EQ(counter->text(), QString("5"));
+    EXPECT_FALSE(counter->isHidden());
+    const auto counterWidth = counter->minimumWidth();
+    EXPECT_GT(counterWidth, 0);
+
+    input.setInputText(QString(123, u'a'));
+    input.setSendWaitStatus("1:23");
+    EXPECT_EQ(counter->text(), QString("123"));
+    EXPECT_EQ(counter->minimumWidth(), counterWidth);
+    EXPECT_EQ(input.ui_.buttonsRow->indexOf(counter), -1);
     EXPECT_GT(input.ui_.sendWaitStatus->minimumWidth(), 0);
 
-    input.ui_.textEditLength->clear();
+    input.setInputText({});
     input.setSendWaitStatus({});
-    input.updateActionRowCompactness();
-
-    EXPECT_EQ(input.ui_.textEditLength->minimumWidth(), 0);
+    EXPECT_TRUE(counter->isHidden());
+    EXPECT_EQ(counter->minimumWidth(), 0);
+    EXPECT_TRUE(input.ui_.sendWaitStatus->isHidden());
     EXPECT_EQ(input.ui_.sendWaitStatus->minimumWidth(), 0);
+    EXPECT_EQ(input.ui_.emoteButton->size(), emoteButtonSize);
+}
+
+TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)
+{
+    MockApplication mockApplication;
+    auto channel =
+        std::make_shared<Channel>("appearance", Channel::Type::Direct);
+    auto other = std::make_shared<Channel>("other", Channel::Type::Direct);
+    Split split(nullptr);
+    Split sameChat(nullptr);
+    Split otherChat(nullptr);
+    split.setChannel(IndirectChannel(channel));
+    sameChat.setChannel(IndirectChannel(channel));
+    otherChat.setChannel(IndirectChannel(other));
+
+    SplitHeader header(&split);
+    const auto buttons = header.findChildren<DrawnButton *>();
+    const auto menuButton = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->accessibleName() == "Split menu";
+    });
+    ASSERT_NE(menuButton, buttons.end());
+    (*menuButton)->leftMousePress();
+
+    const auto actions = (*menuButton)->menu()->actions();
+    const auto item = std::ranges::find_if(actions, [](const auto *action) {
+        return action->text() == "Customize this chat";
+    });
+    ASSERT_NE(item, actions.end());
+    auto *submenu = (*item)->menu();
+    ASSERT_NE(submenu, nullptr);
+    ASSERT_EQ(submenu->actions().size(), 1);
+    auto *widgetAction = qobject_cast<QWidgetAction *>(submenu->actions().front());
+    ASSERT_NE(widgetAction, nullptr);
+    auto *editor = widgetAction->defaultWidget();
+    ASSERT_NE(editor, nullptr);
+    const auto controls = editor->findChildren<QComboBox *>();
+    ASSERT_EQ(controls.size(), 8);
+
+    const auto control = [&controls](const QString &name) -> QComboBox * {
+        const auto it = std::ranges::find_if(controls, [&](const auto *combo) {
+            return combo->accessibleName() == name;
+        });
+        return it == controls.end() ? nullptr : *it;
+    };
+    const auto choose = [](QComboBox *combo, int value) {
+        ASSERT_NE(combo, nullptr);
+        const int index = combo->findData(value);
+        ASSERT_GE(index, 0);
+        combo->setCurrentIndex(index);
+        combo->activated(index);
+    };
+
+    submenu->popup(QPoint{16, 16});
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(editor->isVisible());
+    choose(control("Chat text size"), 130);
+    choose(control("Control icon size"), 80);
+
+    EXPECT_EQ(split.chatAppearance().textSize, 130);
+    EXPECT_EQ(split.chatAppearance().iconSize, 80);
+    EXPECT_EQ(sameChat.chatAppearance(), split.chatAppearance());
+    EXPECT_EQ(otherChat.chatAppearance(), ChatAppearance{});
+    EXPECT_EQ(mockApplication.settings.chatFontSize.getValue(), DEFAULT_FONT_SIZE);
+
+    QFile saved(mockApplication.getPaths().settingsDirectory + "/settings.json");
+    ASSERT_TRUE(saved.open(QIODevice::ReadOnly));
+    const auto settings = QJsonDocument::fromJson(saved.readAll()).object();
+    const auto overrides =
+        settings[u"muggyrino"][u"appearance"][u"channels"].toObject();
+    ASSERT_EQ(overrides.size(), 1);
+    EXPECT_EQ(overrides.begin().value()[u"textSize"].toInt(), 130);
+    EXPECT_EQ(overrides.begin().value()[u"iconSize"].toInt(), 80);
+    saved.close();
+
+    auto *reset = editor->findChild<QPushButton *>();
+    ASSERT_NE(reset, nullptr);
+    reset->click();
+    EXPECT_EQ(split.chatAppearance(), ChatAppearance{});
+    EXPECT_EQ(sameChat.chatAppearance(), ChatAppearance{});
+    EXPECT_TRUE(mockApplication.settings.chatAppearance.getValue().empty());
+    submenu->close();
+}
+
+TEST(SplitAppearanceTest, LayersScopesAndKeepsReadingViewTemporary)
+{
+    MockApplication mockApplication;
+    auto channel = std::make_shared<Channel>("same", Channel::Type::Direct);
+    auto different = std::make_shared<Channel>("different", Channel::Type::Direct);
+    Split first(nullptr);
+    Split second(nullptr);
+    first.setChannel(IndirectChannel(channel));
+    second.setChannel(IndirectChannel(channel));
+
+    first.setAppearanceAtScope(ChatAppearanceScope::Everywhere,
+                               ChatAppearance{.textSize = 115, .iconSize = 120});
+    EXPECT_EQ(second.effectiveChatAppearance().textSize, 115);
+    second.setAppearanceAtScope(ChatAppearanceScope::Channel,
+                                ChatAppearance{.textSize = 150});
+    EXPECT_EQ(first.effectiveChatAppearance().textSize, 150);
+    EXPECT_EQ(first.effectiveChatAppearance().iconSize, 120);
+    first.setAppearanceAtScope(ChatAppearanceScope::Split,
+                               ChatAppearance{.textSize = 85});
+    EXPECT_EQ(first.effectiveChatAppearance().textSize, 85);
+    EXPECT_EQ(second.effectiveChatAppearance().textSize, 150);
+
+    first.toggleReadingView();
+    EXPECT_TRUE(first.readingViewEnabled());
+    EXPECT_EQ(first.effectiveChatAppearance().stillEmotes, 1);
+    EXPECT_EQ(first.effectiveChatAppearance().backgroundDimming, 50);
+    EXPECT_EQ(second.effectiveChatAppearance().stillEmotes, 0);
+    EXPECT_EQ(first.effectiveChatAppearance().textSize, 85);
+    first.setChannel(IndirectChannel(different));
+    EXPECT_FALSE(first.readingViewEnabled());
+    EXPECT_EQ(first.appearanceAtScope(ChatAppearanceScope::Split), ChatAppearance{});
+    EXPECT_EQ(first.effectiveChatAppearance().textSize, 115);
+}
+
+TEST(OpenChannelDialog, RecallsAndPinsAnonymousChannel)
+{
+    MockApplication mockApplication;
+    QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    mockApplication.paths_.miscDirectory = profile.path();
+
+    QFile saved(profile.filePath("open-channel-shortcuts.json"));
+    ASSERT_TRUE(saved.open(QIODevice::WriteOnly));
+    constexpr auto sample = R"([{"platform":"Twitch","source":"preview_channel",
+                                  "anonymous":true,"pinned":false}])";
+    ASSERT_GT(saved.write(sample), 0);
+    saved.close();
+
+    SelectChannelDialog dialog;
+    dialog.setSelectedChannel(std::nullopt);
+    const auto buttons = dialog.findChildren<QPushButton *>();
+    const auto quickOpen = std::ranges::find_if(buttons, [](auto *button) {
+        return button->text() == "Quick Open";
+    });
+    ASSERT_NE(quickOpen, buttons.end());
+    auto *menu = (*quickOpen)->menu();
+    ASSERT_NE(menu, nullptr);
+    menu->aboutToShow();
+
+    const auto actionNamed = [](QMenu &menu, const QString &name) -> QAction * {
+        const auto actions = menu.actions();
+        const auto found = std::ranges::find_if(actions, [&](auto *item) {
+            return item->text() == name;
+        });
+        return found == actions.end() ? nullptr : *found;
+    };
+    const auto name = QStringLiteral("Twitch · preview_channel (read only)");
+    auto *recall = actionNamed(*menu, name);
+    ASSERT_NE(recall, nullptr);
+    recall->trigger();
+
+    const auto fields = dialog.findChildren<QLineEdit *>();
+    const auto channel = std::ranges::find_if(fields, [](auto *field) {
+        return field->accessibleName() == "Twitch channel name";
+    });
+    ASSERT_NE(channel, fields.end());
+    EXPECT_EQ((*channel)->text(), QStringLiteral("preview_channel"));
+    EXPECT_FALSE(dialog.hasSeletedChannel());
+
+    auto *manage = actionNamed(*menu, QStringLiteral("Manage shortcuts"));
+    ASSERT_NE(manage, nullptr);
+    ASSERT_NE(manage->menu(), nullptr);
+    auto *entry = actionNamed(*manage->menu(), name);
+    ASSERT_NE(entry, nullptr);
+    ASSERT_NE(entry->menu(), nullptr);
+    auto *pin = actionNamed(*entry->menu(), QStringLiteral("Pin"));
+    ASSERT_NE(pin, nullptr);
+    pin->trigger();
+
+    ASSERT_TRUE(saved.open(QIODevice::ReadOnly));
+    const auto entries = QJsonDocument::fromJson(saved.readAll()).array();
+    ASSERT_EQ(entries.size(), 1);
+    EXPECT_TRUE(entries.first().toObject().value("pinned").toBool());
+    EXPECT_TRUE(entries.first().toObject().value("anonymous").toBool());
+}
+
+TEST(OpenChannelDialog, PasteFillsTheMatchingTabBeforeOpening)
+{
+    if (QApplication::platformName() != QStringLiteral("minimal"))
+    {
+        GTEST_SKIP() << "Use the minimal Qt platform for an isolated clipboard.";
+    }
+    MockApplication mockApplication;
+    SelectChannelDialog dialog;
+    dialog.setSelectedChannel(std::nullopt);
+    dialog.show();
+
+    const auto buttons = dialog.findChildren<QPushButton *>();
+    const auto paste = std::ranges::find_if(buttons, [](auto *button) {
+        return button->text() == "Paste link";
+    });
+    ASSERT_NE(paste, buttons.end());
+    QApplication::clipboard()->setText(QStringLiteral("https://youtu.be/dQw4w9WgXcQ"));
+    (*paste)->click();
+
+    const auto fields = dialog.findChildren<QLineEdit *>();
+    const auto target = std::ranges::find_if(fields, [](auto *field) {
+        return field->isVisible() &&
+               field->text() == "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    });
+    ASSERT_NE(target, fields.end());
+    EXPECT_FALSE(dialog.hasSeletedChannel());
+    EXPECT_TRUE(dialog.isVisible());
+
+    QApplication::clipboard()->setText(QStringLiteral("https://example.test/bad"));
+    (*paste)->click();
+    EXPECT_TRUE((*target)->isVisible());
+    EXPECT_EQ((*target)->text(), QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    EXPECT_FALSE(dialog.hasSeletedChannel());
+    QApplication::clipboard()->clear();
 }

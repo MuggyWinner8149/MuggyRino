@@ -12,16 +12,14 @@
 #include "singletons/Settings.hpp"
 #include "singletons/ThemeWallpaper.hpp"
 #include "singletons/WindowManager.hpp"
-#include "util/RapidjsonHelpers.hpp"
 
-#include <pajlada/settings/settingmanager.hpp>
 #include <QColor>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QSaveFile>
 #include <QSet>
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
 #    include <QStyleHints>
@@ -253,6 +251,13 @@ void parseColors(const QJsonObject &root, const QJsonObject &fallbackTheme,
 
 std::optional<QJsonObject> loadThemeFromPath(const QString &path)
 {
+    constexpr qint64 maxBytes = 2 * 1024 * 1024;
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink() || info.size() > maxBytes)
+    {
+        return std::nullopt;
+    }
+
     QFile file(path);
     if (!file.open(QFile::ReadOnly))
     {
@@ -261,7 +266,6 @@ std::optional<QJsonObject> loadThemeFromPath(const QString &path)
         return std::nullopt;
     }
 
-    constexpr qint64 maxBytes = 32 * 1024 * 1024;
     const auto bytes = file.read(maxBytes + 1);
     if (bytes.size() > maxBytes || !file.atEnd() ||
         file.error() != QFile::NoError)
@@ -291,7 +295,38 @@ std::optional<QJsonObject> loadTheme(const ThemeDescriptor &theme)
         }
         return std::nullopt;
     }
-    return loadThemeFromPath(theme.path);
+    const QFileInfo themeDirectory(QFileInfo(theme.path).absolutePath());
+    if (theme.custom && (!themeDirectory.isDir() || themeDirectory.isSymLink()))
+    {
+        return std::nullopt;
+    }
+
+    auto json = loadThemeFromPath(theme.path);
+    if (!json || !theme.custom)
+    {
+        return json;
+    }
+    if (!json->value(u"colors"_s).isObject())
+    {
+        return std::nullopt;
+    }
+
+    // Installed themes can also be added directly to the themes folder. Apply
+    // the same wallpaper boundary before the editor or renderer loads them.
+    auto metadata = json->value(u"metadata"_s).toObject();
+    auto customization = metadata.value(u"moltorino"_s).toObject();
+    auto wallpaper = customization.value(u"wallpaper"_s).toObject();
+    if (wallpaper.contains(u"source"_s))
+    {
+        wallpaper.insert(
+            u"source"_s,
+            resolveThemeWallpaperSource(wallpaper.value(u"source"_s).toString(),
+                                        themeDirectory.absoluteFilePath()));
+        customization.insert(u"wallpaper"_s, wallpaper);
+        metadata.insert(u"moltorino"_s, customization);
+        json->insert(u"metadata"_s, metadata);
+    }
+    return json;
 }
 
 }
@@ -344,6 +379,11 @@ const std::vector<ThemeDescriptor> Theme::builtInThemes{
         .path = "builtin:violet-dusk",
         .name = "Afterhours",
     },
+    {
+        .key = "Muggy Blue",
+        .path = ":/themes/MuggyBlue.json",
+        .name = "Muggy Blue",
+    },
 };
 
 const ThemeDescriptor Theme::fallbackTheme = Theme::builtInThemes.at(2);
@@ -361,61 +401,14 @@ bool Theme::isSystemTheme() const
 Theme::Theme(const Paths &paths)
     : themesDirectory_(paths.themesDirectory)
 {
-    const auto settings = pajlada::Settings::SettingManager::getInstance();
-    constexpr auto oldMarker =
-        "/appearance/theme/moltorinoDefaultMigrationDone";
-    if (const auto *old = settings->get(oldMarker))
-    {
-        if (settings->get(this->defaultApplied.getPath()) == nullptr)
-        {
-            this->defaultApplied.setValue(old->IsBool() && old->GetBool());
-        }
-        settings->removeSetting(oldMarker);
-    }
-    if (!this->defaultApplied.getValue())
-    {
-        if (this->themeName == u"Dark"_s)
-        {
-            this->themeName.setValue(u"Moltorino Midnight"_s);
-        }
-        this->defaultApplied.setValue(true);
-    }
-
     this->loadAvailableThemes(paths);
     const auto savedSelection = this->moltorinoSelection.getValue();
-    bool preserveSelection = !savedSelection.isEmpty() &&
-                             (savedSelection == u"System" ||
-                              this->findThemeByKey(savedSelection).has_value());
-    if (preserveSelection)
+    if (!savedSelection.isEmpty() &&
+        (savedSelection == u"System" || this->findThemeByKey(savedSelection)))
     {
         this->themeName = savedSelection;
     }
-    else if (const auto selected = this->findThemeByKey(this->themeName))
-    {
-        const auto json =
-            selected->custom ? loadTheme(*selected) : std::nullopt;
-        preserveSelection =
-            (selected->path.startsWith(u"builtin:") &&
-             selected->key != u"Moltorino Midnight") ||
-            (json && customizationProfileFromTheme(*json).has_value());
-        if (preserveSelection && getSettings()->isSaveEnabled())
-        {
-            this->moltorinoSelection = this->themeName.getValue();
-        }
-    }
-
-    const bool alreadyMigrated = this->bluzyrinoMigrated.getValue();
-    this->migrateBluzyrinoTheme(paths, preserveSelection);
-    if (!alreadyMigrated && this->bluzyrinoMigrated.getValue())
-    {
-        this->reloadAvailableThemes();
-    }
-
-    const auto *sharedPalette = settings->get("/bluzyrino/theme");
-    const bool pendingMigration = sharedPalette != nullptr &&
-                                  sharedPalette->IsObject() &&
-                                  !this->bluzyrinoMigrated.getValue();
-    if (getSettings()->isSaveEnabled() && !pendingMigration &&
+    if (getSettings()->isSaveEnabled() &&
         (this->isSystemTheme() || this->findThemeByKey(this->themeName)))
     {
         this->moltorinoSelection = this->themeName.getValue();
@@ -462,159 +455,6 @@ void Theme::selectTheme(const QString &key)
         this->moltorinoSelection = key;
     }
     this->themeName = key;
-}
-
-void Theme::migrateBluzyrinoTheme(const Paths &paths, bool preserveSelection)
-{
-    if (this->bluzyrinoMigrated.getValue() || !getSettings()->isSaveEnabled())
-    {
-        return;
-    }
-    const auto settings = pajlada::Settings::SettingManager::getInstance();
-
-    const auto readObject = [&settings](const char *path) {
-        const auto *value = settings->get(path);
-        return value != nullptr && value->IsObject()
-                   ? QJsonDocument::fromJson(rj::stringify(*value).toUtf8())
-                         .object()
-                   : QJsonObject{};
-    };
-    const auto *source = settings->get("/bluzyrino/theme");
-    const bool sharedProfile = source != nullptr && source->IsObject();
-    QJsonObject palette = readObject("/bluzyrino/theme");
-    QJsonObject appearance{
-        {u"backgroundImage"_s, readObject("/appearance/backgroundImage")},
-        {u"messages"_s, readObject("/appearance/messages")}};
-    auto background =
-        QDir(this->themesDirectory_).filePath(u"background.png"_s);
-    if (!sharedProfile)
-    {
-        bool found = false;
-        const QFileInfo activeSettings(
-            QDir(paths.settingsDirectory).filePath(u"settings.json"_s));
-        for (const auto &root : paths.bluzyrinoDataDirectories)
-        {
-            const auto fileName =
-                QDir(root).filePath(u"Settings/settings.json"_s);
-            if (QFileInfo(fileName) == activeSettings)
-            {
-                continue;
-            }
-            QFile file(fileName);
-            if (!file.open(QIODevice::ReadOnly) ||
-                file.size() > 32 * 1024 * 1024)
-            {
-                continue;
-            }
-            const auto bytes = file.read(32 * 1024 * 1024 + 1);
-            if (bytes.size() > 32 * 1024 * 1024)
-            {
-                continue;
-            }
-            const auto document = QJsonDocument::fromJson(bytes).object();
-            const auto theme = document[u"bluzyrino"_s][u"theme"_s];
-            if (!theme.isObject() ||
-                !customizationProfileFromBluzyrinoSettings(document))
-            {
-                continue;
-            }
-            palette = theme.toObject();
-            const auto otherAppearance = document[u"appearance"_s].toObject();
-            appearance = QJsonObject{
-                {u"backgroundImage"_s, otherAppearance[u"backgroundImage"_s]},
-                {u"messages"_s, otherAppearance[u"messages"_s]}};
-            background = QDir(root).filePath(u"Themes/background.png"_s);
-            found = true;
-            break;
-        }
-        if (!found)
-        {
-            return;
-        }
-    }
-    const QJsonObject input{
-        {u"bluzyrino"_s, QJsonObject{{u"theme"_s, palette}}},
-        {u"appearance"_s, appearance}};
-    auto profile = customizationProfileFromBluzyrinoSettings(input);
-    if (!profile)
-    {
-        qCWarning(chatterinoTheme) << "Cannot migrate invalid Bluzyrino colors";
-        return;
-    }
-
-    const QDir directory(this->themesDirectory_);
-    QString key;
-    bool alreadyWritten = false;
-
-    for (int suffix = 1; suffix <= 1000; ++suffix)
-    {
-        const auto candidate = suffix == 1 ? u"bluzyrino.json"_s
-                                           : u"bluzyrino-%1.json"_s.arg(suffix);
-        const auto path = directory.filePath(candidate);
-        const QFileInfo info(path);
-        if (info.isSymLink())
-        {
-            continue;
-        }
-        if (!info.exists())
-        {
-            key = candidate;
-            break;
-        }
-        const auto existing =
-            loadTheme({candidate, path, u"Bluzyrino"_s, true});
-        if (existing &&
-            (*existing)[u"metadata"_s][u"bluzyrinoMigration"_s].toInt() == 1 &&
-            customizationProfileFromTheme(*existing))
-        {
-            key = candidate;
-            alreadyWritten = true;
-            break;
-        }
-    }
-    if (key.isEmpty())
-    {
-        qCWarning(chatterinoTheme) << "No free filename for Bluzyrino theme";
-        return;
-    }
-    if (!alreadyWritten)
-    {
-        if (QFileInfo::exists(background))
-        {
-            auto data = prepareThemeWallpaper(background);
-            if (data.error.isEmpty())
-            {
-                profile->wallpaperSource = storeThemeWallpaper(
-                    data, this->themesDirectory_, &data.error);
-            }
-            if (!data.error.isEmpty() || profile->wallpaperSource.isEmpty())
-            {
-                qCWarning(chatterinoTheme)
-                    << "Cannot migrate Bluzyrino background:" << data.error;
-                return;
-            }
-        }
-        auto theme = buildCustomizedTheme(*profile);
-        auto metadata = theme[u"metadata"_s].toObject();
-        metadata.insert(u"bluzyrinoMigration"_s, 1);
-        theme.insert(u"metadata"_s, metadata);
-        const auto bytes = QJsonDocument(theme).toJson();
-        QSaveFile file(directory.filePath(key));
-        if (!directory.mkpath(u"."_s) || !file.open(QIODevice::WriteOnly) ||
-            file.write(bytes) != bytes.size() || !file.commit())
-        {
-            qCWarning(chatterinoTheme)
-                << "Cannot save Bluzyrino theme:" << file.errorString();
-            return;
-        }
-    }
-    if (sharedProfile && !preserveSelection &&
-        palette[u"customEnabled"_s].toBool(false))
-    {
-        this->selectTheme(key);
-    }
-    this->bluzyrinoMigrated = true;
-    qCInfo(chatterinoTheme) << "Migrated Bluzyrino appearance to" << key;
 }
 
 void Theme::update()
@@ -766,9 +606,13 @@ void Theme::reloadAvailableThemes()
 {
     auto availableThemes = Theme::builtInThemes;
 
-    auto dir = QDir(this->themesDirectory_);
-    for (const auto &info :
-         dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name))
+    const QFileInfo directory(this->themesDirectory_);
+    const QDir dir(this->themesDirectory_);
+    const auto entries = directory.isDir() && !directory.isSymLink()
+                             ? dir.entryInfoList(QDir::Files | QDir::NoSymLinks,
+                                                 QDir::Name)
+                             : QFileInfoList{};
+    for (const auto &info : entries)
     {
         if (!info.isFile() ||
             !info.fileName().endsWith(u".json"_s, Qt::CaseInsensitive))
@@ -856,6 +700,12 @@ void Theme::parseFrom(const QJsonObject &root, bool isCustomTheme)
                 fallbackTheme = loadTheme(theme);
                 break;
             }
+        }
+        if (!fallbackTheme)
+        {
+            fallbackTheme =
+                loadTheme(this->isLightTheme() ? Theme::builtInThemes.at(1)
+                                               : Theme::fallbackTheme);
         }
     }
 

@@ -11,7 +11,9 @@
 
 #include <memory>
 
+class QAction;
 class QLineEdit;
+class QPushButton;
 
 namespace chatterino {
 
@@ -52,6 +54,8 @@ private:
 
     std::vector<MessagePtr> snapshot_;
     QLineEdit *searchInput_{};
+    QPushButton *filtersButton_{};
+    QList<QAction *> quickFilters_;
     ChannelView *channelView_{};
     QString channelName_{};
     Split *split_ = nullptr;

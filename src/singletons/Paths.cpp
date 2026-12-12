@@ -11,108 +11,16 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
-#include <QDirIterator>
-#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 
 #include <cassert>
-#include <vector>
+#include <stdexcept>
+#include <string>
 
 using namespace std::literals;
 
 namespace chatterino {
-
-namespace {
-
-bool copyRecursively(const QString &sourcePath, const QString &destinationPath)
-{
-    const QDir sourceDir(sourcePath);
-    if (!sourceDir.exists())
-    {
-        return false;
-    }
-
-    if (!QDir().mkpath(destinationPath))
-    {
-        return false;
-    }
-
-    QDirIterator it(sourcePath, QDir::NoDotAndDotDot | QDir::AllEntries,
-                    QDirIterator::Subdirectories);
-    while (it.hasNext())
-    {
-        const auto sourceEntryPath = it.next();
-        const QFileInfo sourceInfo(sourceEntryPath);
-        const auto relativePath = sourceDir.relativeFilePath(sourceEntryPath);
-        const auto destinationEntryPath =
-            combinePath(destinationPath, relativePath);
-
-        if (sourceInfo.isDir())
-        {
-            if (!QDir().mkpath(destinationEntryPath))
-            {
-                return false;
-            }
-            continue;
-        }
-
-        const auto destinationDir = QFileInfo(destinationEntryPath).dir();
-        if (!destinationDir.exists() && !QDir().mkpath(destinationDir.path()))
-        {
-            return false;
-        }
-
-        if (QFile::exists(destinationEntryPath) &&
-            !QFile::remove(destinationEntryPath))
-        {
-            return false;
-        }
-
-        if (!QFile::copy(sourceEntryPath, destinationEntryPath))
-        {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-void tryMigrateLinuxSettingsInto(const QString &destinationPath)
-{
-    const auto destinationSettings =
-        combinePath(destinationPath, "Settings/settings.json");
-    if (QFileInfo::exists(destinationSettings))
-    {
-        return;
-    }
-
-    std::vector<QString> candidatePaths;
-
-    if (qEnvironmentVariableIsSet("FLATPAK_ID"))
-    {
-        candidatePaths.emplace_back(
-            QDir::homePath() +
-            "/.var/app/com.chatterino.chatterino/data/chatterino");
-    }
-
-    candidatePaths.emplace_back(QDir::homePath() + "/.local/share/chatterino");
-
-    for (const auto &candidatePath : candidatePaths)
-    {
-        const auto candidateSettings =
-            combinePath(candidatePath, "Settings/settings.json");
-        if (!QFileInfo::exists(candidateSettings))
-        {
-            continue;
-        }
-
-        copyRecursively(candidatePath, destinationPath);
-        return;
-    }
-}
-
-}
 
 Paths::Paths()
     : Paths(Modes::instance())
@@ -126,39 +34,6 @@ Paths::Paths(const Modes &modes)
     this->initCheckPortable();
     this->initRootDirectory(modes);
     this->initSubDirectories();
-
-    QStringList bases{
-        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation),
-        QStandardPaths::writableLocation(
-            QStandardPaths::GenericConfigLocation)};
-    const auto standardData =
-        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    if (!standardData.isEmpty())
-    {
-        bases.append(QFileInfo(standardData).dir().absolutePath());
-    }
-    bases.removeDuplicates();
-    for (const auto &base : bases)
-    {
-        if (base.isEmpty())
-        {
-            continue;
-        }
-        this->bluzyrinoDataDirectories.append(combinePath(base, "Bluzyrino"));
-#ifndef Q_OS_WIN
-        this->bluzyrinoDataDirectories.append(combinePath(base, "bluzyrino"));
-#endif
-    }
-    if (!standardData.isEmpty())
-    {
-#ifdef Q_OS_WIN
-        this->bluzyrinoDataDirectories.append(
-            QFileInfo(standardData).dir().filePath("Chatterino2"));
-#else
-        this->bluzyrinoDataDirectories.append(standardData);
-#endif
-    }
-    this->bluzyrinoDataDirectories.removeDuplicates();
 }
 
 bool Paths::createFolder(const QString &folderPath)
@@ -230,24 +105,14 @@ void Paths::initRootDirectory(const Modes &modes)
             return QCoreApplication::applicationDirPath();
         }
 
-        QString path =
-            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-        if (path.isEmpty())
+        const auto base =
+            QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+        if (base.isEmpty())
         {
-            throw std::runtime_error("Could not create directory \""s +
-                                     path.toStdString() + "\"");
+            throw std::runtime_error(
+                "Could not find the MuggyRino data directory");
         }
-
-#ifdef Q_OS_LINUX
-        tryMigrateLinuxSettingsInto(path);
-#endif
-
-#ifdef Q_OS_WIN
-        path.replace("chatterino", "Chatterino");
-
-        path += "2";
-#endif
-        return path;
+        return combinePath(base, "MuggyRino");
     }();
 }
 
@@ -279,12 +144,7 @@ void Paths::initSubDirectories()
     this->themesDirectory = makePath("Themes");
     this->crashdumpDirectory = makePath("Crashes");
     this->dictionariesDirectory = makePath("Dictionaries");
-#ifdef Q_OS_WIN
     this->ipcDirectory = makePath("IPC");
-#else
-
-    this->ipcDirectory = "/tmp";
-#endif
 }
 
 }

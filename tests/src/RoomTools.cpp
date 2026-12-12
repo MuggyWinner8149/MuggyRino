@@ -1,0 +1,396 @@
+// SPDX-FileCopyrightText: 2026 Contributors to MuggyRino
+// SPDX-License-Identifier: MIT
+
+#include "common/Channel.hpp"
+#include "controllers/accounts/AccountController.hpp"
+#include "controllers/commands/Command.hpp"
+#include "controllers/commands/CommandController.hpp"
+#include "controllers/hotkeys/HotkeyController.hpp"
+#include "mocks/BaseApplication.hpp"
+#include "mocks/EmoteController.hpp"
+#include "mocks/TwitchIrcServer.hpp"
+#include "singletons/WindowManager.hpp"
+#include "Test.hpp"
+#include "widgets/dialogs/ChatTriageTools.hpp"
+#include "widgets/dialogs/RoomToolsDialog.hpp"
+#include "widgets/dialogs/SavedMessagesDialog.hpp"
+#include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitHeader.hpp"
+#include "widgets/splits/SplitInput.hpp"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QCoreApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QEvent>
+#include <QFile>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPushButton>
+#include <QTemporaryDir>
+
+using namespace chatterino;
+
+namespace {
+
+class ProfileTestStreamerMode final : public DisabledStreamerMode
+{
+public:
+    bool isEnabled() const override
+    {
+        return this->enabled_;
+    }
+
+    void setEnabled(bool enabled)
+    {
+        this->enabled_ = enabled;
+        Q_EMIT this->changed(enabled);
+    }
+
+private:
+    bool enabled_ = false;
+};
+
+class RoomProfileApp final : public mock::BaseApplication
+{
+public:
+    explicit RoomProfileApp(const QString &directory)
+    {
+        this->paths_.miscDirectory = directory;
+    }
+
+    IStreamerMode *getStreamerMode() override
+    {
+        return &this->profileStreamerMode;
+    }
+
+    ProfileTestStreamerMode profileStreamerMode;
+};
+
+class RoomSplitApp final : public mock::BaseApplication
+{
+public:
+    explicit RoomSplitApp(const QString &directory)
+        : windows(this->args, this->paths_, this->settings, this->theme,
+                  this->fonts)
+        , commands(this->paths_)
+    {
+        this->paths_.miscDirectory = directory;
+    }
+
+    HotkeyController *getHotkeys() override
+    {
+        return &this->hotkeys;
+    }
+    WindowManager *getWindows() override
+    {
+        return &this->windows;
+    }
+    AccountController *getAccounts() override
+    {
+        return &this->accounts;
+    }
+    CommandController *getCommands() override
+    {
+        return &this->commands;
+    }
+    EmoteController *getEmotes() override
+    {
+        return &this->emotes;
+    }
+    ITwitchIrcServer *getTwitch() override
+    {
+        return &this->twitch;
+    }
+
+private:
+    HotkeyController hotkeys;
+    WindowManager windows;
+    AccountController accounts;
+    CommandController commands;
+    mock::EmoteController emotes;
+    mock::MockTwitchIrcServer twitch;
+};
+
+QPushButton *namedButton(QWidget &parent, const QString &text)
+{
+    for (auto *button : parent.findChildren<QPushButton *>())
+    {
+        if (button->text() == text)
+        {
+            return button;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(RoomToolsTest, LoadsSafeAppearanceAndShortcutByRoom)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    RoomProfileApp app(profile.path());
+    QFile file(profile.filePath(QStringLiteral("room-tools.json")));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    const auto json = R"({
+        "preset:Twitch:one": {
+            "role": 1, "textSize": 130, "lineSpacing": 4,
+            "quietHighlights": true, "shortcut": "Ctrl+Alt+J"
+        },
+        "preset:Twitch:two": {
+            "role": 2, "textSize": 9999, "stillEmotes": true, "shortcut": "A"
+        }
+    })";
+    ASSERT_GT(file.write(json), 0);
+    file.close();
+
+    const auto first = roomPresetFor(QStringLiteral("preset:Twitch:one"));
+    EXPECT_EQ(first.role, RoomRole::Viewer);
+    EXPECT_EQ(first.appearance.textSize, 130);
+    EXPECT_EQ(first.appearance.lineSpacing, 4);
+    EXPECT_TRUE(first.quietHighlights);
+    EXPECT_FALSE(first.shortcut.isEmpty());
+
+    const auto second = roomPresetFor(QStringLiteral("preset:Twitch:two"));
+    EXPECT_EQ(second.role, RoomRole::Vip);
+    EXPECT_EQ(second.appearance.textSize, 0);
+    EXPECT_EQ(second.appearance.stillEmotes, 1);
+    EXPECT_TRUE(second.shortcut.isEmpty());
+    EXPECT_EQ(roomPresetFor(QStringLiteral("preset:Twitch:unknown")).role,
+              RoomRole::Default);
+}
+
+TEST(RoomToolsTest, HandoffShowsSourceAndMessageAsPlainText)
+{
+    QWidget parent;
+    const SavedMessage message{
+        .messageId = QStringLiteral("room-message-id"),
+        .platform = QStringLiteral("Twitch"),
+        .channel = QStringLiteral("fixture"),
+        .author = QStringLiteral("viewer"),
+        .text = QStringLiteral("<b>actual chat text</b>"),
+    };
+    showRoomHandoff(&parent, message);
+
+    const auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    for (auto *editor : dialog->findChildren<QPlainTextEdit *>())
+    {
+        if (editor->isReadOnly())
+        {
+            EXPECT_TRUE(editor->toPlainText().contains(message.text));
+            EXPECT_TRUE(editor->toPlainText().contains(message.messageId));
+            EXPECT_TRUE(editor->toPlainText().contains(
+                QStringLiteral("https://www.twitch.tv/fixture")));
+            return;
+        }
+    }
+    FAIL() << "Missing the original message preview";
+}
+
+TEST(RoomToolsTest, RoomPresetAndQuickReplyApplyOnlyToTheirRoom)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    RoomSplitApp app(profile.path());
+    Split split(nullptr);
+    const auto first = std::make_shared<Channel>(QStringLiteral("fixture_one"),
+                                                 Channel::Type::Twitch);
+    const auto second = std::make_shared<Channel>(QStringLiteral("fixture_two"),
+                                                  Channel::Type::Twitch);
+    split.setChannel(IndirectChannel(first));
+    const auto firstKey = split.roomPresetKey();
+    ASSERT_FALSE(firstKey.isEmpty());
+
+    showRoomPreset(&split);
+    auto *dialog = split.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    auto *preset = dialog->findChild<QComboBox *>();
+    ASSERT_NE(preset, nullptr);
+    preset->setCurrentIndex(int(RoomRole::Viewer));
+    auto *buttons = dialog->findChild<QDialogButtonBox *>();
+    ASSERT_NE(buttons, nullptr);
+    buttons->button(QDialogButtonBox::Save)->click();
+    EXPECT_EQ(split.effectiveChatAppearance().textSize, 115);
+    EXPECT_EQ(roomPresetFor(firstKey).role, RoomRole::Viewer);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    showRoomReplies(&split);
+    dialog = split.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    auto *title = dialog->findChild<QLineEdit *>();
+    auto *text = dialog->findChild<QPlainTextEdit *>();
+    auto *save = namedButton(*dialog, QStringLiteral("Save reply"));
+    auto *insert = namedButton(*dialog, QStringLiteral("Insert into draft"));
+    ASSERT_NE(title, nullptr);
+    ASSERT_NE(text, nullptr);
+    ASSERT_NE(save, nullptr);
+    ASSERT_NE(insert, nullptr);
+    title->setText(QStringLiteral("Rules"));
+    text->setPlainText(QStringLiteral("Please check the rules."));
+    save->click();
+
+    auto &input = split.getInput();
+    input.setInputText(QStringLiteral("Hi."));
+    ASSERT_TRUE(insert->isEnabled());
+    insert->click();
+    EXPECT_EQ(input.getInputText(),
+              QStringLiteral("Hi. Please check the rules."));
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    split.setChannel(IndirectChannel(second));
+    EXPECT_NE(split.roomPresetKey(), firstKey);
+    EXPECT_EQ(split.effectiveChatAppearance().textSize, 0);
+    EXPECT_TRUE(input.getInputText().isEmpty());
+    showRoomReplies(&split);
+    dialog = split.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    ASSERT_EQ(dialog->findChild<QComboBox *>()->count(), 1);
+    dialog->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    split.setChannel(IndirectChannel(first));
+    EXPECT_EQ(split.effectiveChatAppearance().textSize, 115);
+    EXPECT_EQ(input.getInputText(),
+              QStringLiteral("Hi. Please check the rules."));
+}
+
+TEST(RoomToolsTest, ClosingCatchUpAlsoClosesItsCreatorGroupEditor)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    RoomSplitApp app(profile.path());
+    QWidget window;
+    showGroupCatchUp(&window);
+
+    QPointer catchUp(window.findChild<QDialog *>());
+    ASSERT_TRUE(catchUp);
+    auto *manage = namedButton(*catchUp, QStringLiteral("Manage groups…"));
+    ASSERT_NE(manage, nullptr);
+    manage->click();
+    QPointer editor(catchUp->findChild<QDialog *>());
+    ASSERT_TRUE(editor);
+    EXPECT_EQ(editor->windowTitle(), QStringLiteral("Creator Groups"));
+
+    catchUp->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_FALSE(catchUp);
+    EXPECT_FALSE(editor);
+}
+
+TEST(RoomToolsTest, ChatLookAppliesOnlySelectedValuesToTheChosenSplit)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    RoomSplitApp app(profile.path());
+    Split split(nullptr);
+    Split second(nullptr);
+    const auto channel = std::make_shared<Channel>(
+        QStringLiteral("appearance_room"), Channel::Type::Direct);
+    split.setChannel(IndirectChannel(channel));
+    second.setChannel(IndirectChannel(channel));
+    split.setChatAppearance({.lineSpacing = 2});
+    const auto code = QStringLiteral(R"({
+        "format":"muggyrino-chat-look", "version":1,
+        "appearance":{"textSize":130,"lineSpacing":6}
+    })");
+    showPasteChatLookDialog(split, code);
+    auto *dialog = split.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    const auto checkboxes = dialog->findChildren<QCheckBox *>();
+    ASSERT_EQ(checkboxes.size(), 2);
+    for (auto *checkbox : checkboxes)
+    {
+        if (checkbox->accessibleName().startsWith(
+                QStringLiteral("Line spacing")))
+        {
+            checkbox->setChecked(false);
+        }
+    }
+    auto *apply = namedButton(*dialog, QStringLiteral("Apply look"));
+    ASSERT_NE(apply, nullptr);
+    dialog->resize(370, dialog->height());
+    QCoreApplication::processEvents();
+    EXPECT_LE(dialog->width(), 370);
+    EXPECT_TRUE(dialog->rect().contains(
+        QRect(apply->mapTo(dialog, QPoint{}), apply->size())));
+    apply->click();
+
+    EXPECT_EQ(split.effectiveChatAppearance().textSize, 130);
+    EXPECT_EQ(split.effectiveChatAppearance().lineSpacing, 2);
+    EXPECT_EQ(second.effectiveChatAppearance().textSize, 0);
+    EXPECT_EQ(second.effectiveChatAppearance().lineSpacing, 2);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    showPasteChatLookDialog(split, code);
+    dialog = split.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    apply = namedButton(*dialog, QStringLiteral("Apply look"));
+    ASSERT_NE(apply, nullptr);
+    const auto other = std::make_shared<Channel>(
+        QStringLiteral("new_appearance_room"), Channel::Type::Direct);
+    split.setChannel(IndirectChannel(other));
+    apply->click();
+    EXPECT_TRUE(dialog->isVisible());
+    EXPECT_EQ(split.effectiveChatAppearance(), ChatAppearance{});
+}
+
+TEST(RoomToolsTest, FilteredSavedMessagesUsesTheExactTwitchAuthor)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    RoomProfileApp app(profile.path());
+    const auto save = [&](QString platform, QString author, QString text,
+                          QString messageId) {
+        return saveChatMessage(profile.path(),
+                               {.messageId = std::move(messageId),
+                                .platform = std::move(platform),
+                                .channel = QStringLiteral("fixture"),
+                                .author = std::move(author),
+                                .text = std::move(text)});
+    };
+    ASSERT_TRUE(save(QStringLiteral("Twitch"), QStringLiteral("SAMPLE_USER"),
+                     QStringLiteral("Exact account match"), QStringLiteral("1")));
+    ASSERT_TRUE(save(QStringLiteral("Twitch"), QStringLiteral("sample_user_2"),
+                     QStringLiteral("Mentions sample_user"), QStringLiteral("2")));
+    ASSERT_TRUE(save(QStringLiteral("Kick"), QStringLiteral("sample_user"),
+                     QStringLiteral("Same name on another platform"),
+                     QStringLiteral("3")));
+
+    QWidget owner;
+    const auto findDialog = [&] -> SavedMessagesDialog * {
+        for (auto *child : owner.children())
+        {
+            if (auto *dialog = dynamic_cast<SavedMessagesDialog *>(child))
+            {
+                return dialog;
+            }
+        }
+        return nullptr;
+    };
+    SavedMessagesDialog::showForTwitchAuthor(
+        &owner, QStringLiteral("sample_user\n"));
+    EXPECT_EQ(findDialog(), nullptr);
+
+    SavedMessagesDialog::showForTwitchAuthor(&owner, QStringLiteral("sample_user"));
+    auto *dialog = findDialog();
+    ASSERT_NE(dialog, nullptr);
+    auto *list = dialog->findChild<QListWidget *>();
+    ASSERT_NE(list, nullptr);
+    ASSERT_EQ(list->count(), 1);
+    EXPECT_TRUE(list->item(0)->text().contains(QStringLiteral("Exact account match")));
+
+    app.profileStreamerMode.setEnabled(true);
+    EXPECT_FALSE(dialog->isVisible());
+    SavedMessagesDialog::showForTwitchAuthor(&owner, QStringLiteral("sample_user"));
+    EXPECT_FALSE(dialog->isVisible());
+
+    app.profileStreamerMode.setEnabled(false);
+    SavedMessagesDialog::showForTwitchAuthor(&owner, QStringLiteral("sample_user"));
+    EXPECT_EQ(findDialog(), dialog);
+    EXPECT_TRUE(dialog->isVisible());
+}

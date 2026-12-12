@@ -38,7 +38,9 @@ if [ "$(uname -s)" = FreeBSD ]; then
     make_command=gmake
 fi
 if [ "$(uname -s)" = Darwin ]; then
-    architectures=(arm64 x86_64)
+    if [ "${MUGGYRINO_NATIVE_MEDIA_BUILD:-0}" != 1 ]; then
+        architectures=(arm64 x86_64)
+    fi
     export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 fi
 for architecture in "${architectures[@]}"; do
@@ -120,12 +122,12 @@ EOF
             --enable-encoder=libvpx_vp8 --enable-demuxer=mov,matroska,avi,gif,image2,webp_anim \
             --enable-muxer=webm --enable-parser=h264,hevc,vp8,vp9,av1,mpeg4video,mjpeg,png,gif,webp \
             --enable-protocol=file,pipe --enable-filter=scale,fps,setpts,setsar,format,transpose,hflip,vflip \
-            --pkg-config-flags=--static "${ffmpeg_options[@]}"
+            --pkg-config="$(command -v pkg-config)" --pkg-config-flags=--static "${ffmpeg_options[@]}"
         "$make_command" -j4 ffmpeg ffprobe
     )
 done
 for library in vpx webm yuv; do
-    if [ "$(uname -s)" = Darwin ]; then
+    if [ "$(uname -s)" = Darwin ] && [ "${#architectures[@]}" -eq 2 ]; then
         lipo "$workspace/install-arm64/lib/lib$library.a" "$workspace/install-x86_64/lib/lib$library.a" \
             -create -output "$prefix/lib/lib$library.a"
     else
@@ -134,7 +136,7 @@ for library in vpx webm yuv; do
 done
 cp -R "$output/include/." "$prefix/include/"
 for program in ffmpeg ffprobe; do
-    if [ "$(uname -s)" = Darwin ]; then
+    if [ "$(uname -s)" = Darwin ] && [ "${#architectures[@]}" -eq 2 ]; then
         lipo "$workspace/ffmpeg-arm64/$program" "$workspace/ffmpeg-x86_64/$program" \
             -create -output "$prefix/support/media/$program"
     else

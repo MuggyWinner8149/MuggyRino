@@ -1,0 +1,8 @@
+{
+  "name": "MuggyRino Local Tools",
+  "description": "Adds a local chat command and a native message action.",
+  "authors": ["MuggyRino contributors"],
+  "version": "1.0.0",
+  "license": "MIT",
+  "permissions": []
+}

@@ -8,6 +8,8 @@
 #include <QPointer>
 #include <QTextCursor>
 
+#include <functional>
+
 namespace chatterino
 {
 
@@ -22,12 +24,12 @@ class UrlShortener final
 public:
     void shorten(const QString &url, ChannelPtr channel,
                  QPointer<ResizingTextEdit> textEdit,
-                 QTextCursor cursor);
+                 QTextCursor cursor, std::function<bool()> canInsert = {});
 
 private:
     void sendShortenRequest(const QString &url, ChannelPtr channel,
                             QPointer<ResizingTextEdit> textEdit,
-                            QTextCursor cursor);
+                            QTextCursor cursor, std::function<bool()> canInsert);
 
     void handleSuccessfulShorten(const NetworkResult &result, ChannelPtr channel,
                                  QPointer<ResizingTextEdit> textEdit,

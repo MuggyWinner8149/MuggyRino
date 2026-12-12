@@ -10,10 +10,11 @@
 #include "singletons/WindowManager.hpp"
 #include "widgets/helper/ChannelView.hpp"
 
+#include <QApplication>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QTimer>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -43,6 +44,10 @@ Scrollbar::Scrollbar(size_t messagesLimit, ChannelView *parent)
         QEasingCurve(QEasingCurve::OutCubic));
     connect(&this->currentValueAnimation_, &QAbstractAnimation::finished, this,
             &Scrollbar::resetBounds);
+    this->thumbVisibilityTimer_.setSingleShot(true);
+    this->thumbVisibilityTimer_.setInterval(800);
+    connect(&this->thumbVisibilityTimer_, &QTimer::timeout, this,
+            [this] { this->update(); });
 
     this->setMouseTracking(true);
 
@@ -59,6 +64,35 @@ Scrollbar::Scrollbar(size_t messagesLimit, ChannelView *parent)
             this->update();
         },
         this->signalHolder);
+
+    getSettings()->showLastMessageIndicator.connect(
+        [this](bool enabled) {
+            this->showLastReadMarker_ = enabled;
+            this->update();
+        },
+        this->signalHolder);
+    getSettings()->lastMessageColor.connect(
+        [this](const QString &value) {
+            this->lastReadMarkerColor_ = QColor(value);
+            this->update();
+        },
+        this->signalHolder);
+    connect(qApp, &QApplication::focusChanged, this, [this] {
+        if (this->showLastReadMarker_ && this->lastReadMarker_.has_value() &&
+            !this->lastReadMarkerColor_.isValid())
+        {
+            this->update();
+        }
+    });
+}
+
+void Scrollbar::setLastReadMarker(std::optional<qreal> fraction)
+{
+    if (this->lastReadMarker_ != fraction)
+    {
+        this->lastReadMarker_ = fraction;
+        this->update();
+    }
 }
 
 boost::circular_buffer<ScrollbarHighlight> Scrollbar::getHighlights() const
@@ -336,32 +370,28 @@ void Scrollbar::printCurrentState(const QString &prefix) const
 
 void Scrollbar::paintEvent(QPaintEvent * /*event*/)
 {
-    bool mouseOver = this->mouseOverLocation_ != MouseLocation::Outside;
-    int xOffset =
-        mouseOver ? 0 : this->width() - static_cast<int>(4.0F * this->scale());
-
     QPainter painter(this);
-    painter.fillRect(this->rect(), this->theme->scrollbars.background);
+    const bool dragging = this->mouseDownLocation_ == MouseLocation::InsideThumb;
+    const bool hovered = this->underMouse();
 
     bool enableRedeemedHighlights = getSettings()->enableRedeemedHighlight;
     bool enableFirstMessageHighlights =
         getSettings()->enableFirstMessageHighlight;
 
-    if (this->shouldShowThumb())
+    if (this->shouldShowThumb() &&
+        (hovered || dragging || this->thumbVisibilityTimer_.isActive()))
     {
-        this->thumbRect_.setX(xOffset);
-
-        // mouse over thumb
-        if (this->mouseDownLocation_ == MouseLocation::InsideThumb)
-        {
-            painter.fillRect(this->thumbRect_,
-                             this->theme->scrollbars.thumbSelected);
-        }
-        // mouse not over thumb
-        else
-        {
-            painter.fillRect(this->thumbRect_, this->theme->scrollbars.thumb);
-        }
+        const int width = std::clamp(
+            qRound((hovered || dragging ? 7.0 : 4.0) * this->scale()), 1,
+            std::max(1, this->width()));
+        const QRect thumb(this->width() - width, this->thumbRect_.top(),
+                          width, this->thumbRect_.height());
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(dragging ? this->theme->scrollbars.thumbSelected
+                                  : this->theme->scrollbars.thumb);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.drawRoundedRect(thumb, width / 2.0, width / 2.0);
+        painter.setRenderHint(QPainter::Antialiasing, false);
     }
 
     if (this->shouldShowHighlights() && !this->highlights_.empty())
@@ -413,6 +443,26 @@ void Scrollbar::paintEvent(QPaintEvent * /*event*/)
                 case ScrollbarHighlight::None:;
             }
         }
+    }
+
+    if (this->showLastReadMarker_ && this->lastReadMarker_.has_value() &&
+        this->height() > 0)
+    {
+        auto color = this->lastReadMarkerColor_;
+        if (!color.isValid())
+        {
+            const auto &backgrounds = this->theme->tabs.selected.backgrounds;
+            color = this->window() == QApplication::activeWindow()
+                        ? backgrounds.regular
+                        : backgrounds.unfocused;
+        }
+        color.setAlpha(255);
+        const int thickness =
+            std::clamp(qRound(2 * this->scale()), 1, this->height());
+        const int y = std::clamp(
+            qRound(*this->lastReadMarker_ * this->height()) - thickness / 2,
+            0, this->height() - thickness);
+        painter.fillRect(0, y, this->width(), thickness, color);
     }
 }
 
@@ -474,6 +524,7 @@ void Scrollbar::mouseReleaseEvent(QMouseEvent *event)
     {
 
         this->mouseDownLocation_ = MouseLocation::Outside;
+        this->update();
         return;
     }
 
@@ -495,10 +546,32 @@ void Scrollbar::mouseReleaseEvent(QMouseEvent *event)
     this->update();
 }
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+void Scrollbar::enterEvent(QEnterEvent *event)
+#else
+void Scrollbar::enterEvent(QEvent *event)
+#endif
+{
+    BaseWidget::enterEvent(event);
+    this->update();
+}
+
 void Scrollbar::leaveEvent(QEvent * )
 {
     this->mouseOverLocation_ = MouseLocation::Outside;
     this->update();
+}
+
+void Scrollbar::revealThumb()
+{
+    if (this->shouldShowThumb())
+    {
+        if (!this->thumbVisibilityTimer_.isActive())
+        {
+            this->update();
+        }
+        this->thumbVisibilityTimer_.start();
+    }
 }
 
 void Scrollbar::updateScroll()

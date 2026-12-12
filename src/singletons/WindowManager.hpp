@@ -14,6 +14,8 @@
 #include <QPoint>
 #include <QTimer>
 
+#include <cstddef>
+#include <functional>
 #include <memory>
 #include <set>
 #include <span>
@@ -37,6 +39,7 @@ class MessageLayoutElement;
 struct Message;
 using MessagePtr = std::shared_ptr<const Message>;
 class WindowLayout;
+struct WindowDescriptor;
 class Theme;
 class Fonts;
 class TrayController;
@@ -95,6 +98,10 @@ public:
 
     Window &createWindow(WindowType type, bool show = true,
                          QWidget *parent = nullptr);
+
+    Window &openWorkspaceScene(
+        const WindowDescriptor &layout,
+        const std::function<void(SplitContainer &, size_t)> &prepareTab);
 
     Window &openInPopup(ChannelPtr channel);
 

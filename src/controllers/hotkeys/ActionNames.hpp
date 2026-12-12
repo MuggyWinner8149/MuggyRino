@@ -236,6 +236,7 @@ inline const std::map<HotkeyCategory, ActionDefinitionMap> actionNames{
           }},
          {"showSearch", ActionDefinition{"Search current channel"}},
          {"showGlobalSearch", ActionDefinition{"Search all open tabs"}},
+         {"toggleReadingView", ActionDefinition{"Toggle temporary reading view"}},
          {"debug", ActionDefinition{"Show debug popup"}},
          {"popupOverlay", ActionDefinition{"New overlay popup"}},
          {"toggleOverlayInertia",
@@ -424,6 +425,8 @@ inline const std::map<HotkeyCategory, ActionDefinitionMap> actionNames{
               1,
           }},
          {"openQuickSwitcher", ActionDefinition{"Open the quick switcher"}},
+         {"openPowerCommandPalette", ActionDefinition{"Open Command Palette"}},
+         {"runPowerCommand", ActionDefinition{"Run a user command", "<command ID>", 1, 1}},
          {"popup",
           ActionDefinition{
               .displayName = "New popup",

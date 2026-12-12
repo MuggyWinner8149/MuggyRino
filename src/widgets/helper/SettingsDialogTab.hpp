@@ -4,11 +4,7 @@
 
 #pragma once
 
-#include "widgets/BaseWidget.hpp"
-
-#include <QIcon>
-#include <QPaintEvent>
-#include <QWidget>
+#include <QPushButton>
 
 #include <functional>
 
@@ -29,15 +25,15 @@ enum class SettingsTabId {
     SettingsManager,
 };
 
-class SettingsDialogTab : public BaseWidget
+class SettingsDialogTab : public QPushButton
 {
     Q_OBJECT
 
 public:
     SettingsDialogTab(SettingsDialog *dialog_,
                       std::function<SettingsPage *()> page_,
-                      const QString &name, QString imageFileName,
-                      SettingsTabId id, float iconOpticalScale = 1.0F);
+                      const QString &name, const QString &imageFileName,
+                      SettingsTabId id);
 
     void setSelected(bool selected_);
     SettingsPage *page();
@@ -46,28 +42,11 @@ public:
 
     const QString &name() const;
 
-Q_SIGNALS:
-    void selectedChanged(bool);
-
 private:
-    void themeChangedEvent() override;
-    void paintEvent(QPaintEvent *) override;
-    void mousePressEvent(QMouseEvent *event) override;
-
-    struct {
-        QString labelText;
-        QIcon icon;
-    } ui_;
-
-    // Parent settings dialog
-    SettingsDialog *dialog_{};
     SettingsPage *page_{};
     std::function<SettingsPage *()> lazyPage_;
     SettingsTabId id_;
     QString name_;
-    float iconOpticalScale_ = 1.0F;
-
-    bool selected_ = false;
 };
 
 }  // namespace chatterino

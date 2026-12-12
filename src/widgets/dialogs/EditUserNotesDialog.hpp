@@ -9,12 +9,10 @@
 
 class QCheckBox;
 class QSplitter;
-class QTextCursor;
+class QTextBrowser;
 class QTextEdit;
 
 namespace chatterino {
-
-class MarkdownLabel;
 
 class EditUserNotesDialog : public BasePopup
 {
@@ -31,18 +29,16 @@ public:
 protected:
     void showEvent(QShowEvent *event) override;
     void themeChangedEvent() override;
+    void scaleChangedEvent(float scale) override;
 
 private:
+    void refreshControlSizes();
     void updatePreview();
-    static int currentWordPosition(const QTextCursor &cursor);
-    static bool isBold(const QString &line, const int pos);
-    static bool isItalic(const QString &line, const int pos);
-    static bool isHeading(const QString &line, const int pos);
 
     QTextEdit *textEdit_{};
     QCheckBox *previewCheckBox_{};
     QSplitter *splitter_{};
-    MarkdownLabel *previewLabel_{};
+    QTextBrowser *preview_{};
 };
 
 }

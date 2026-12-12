@@ -9,28 +9,51 @@
 #include "providers/kick/KickChatServer.hpp"
 #include "providers/tiktok/TikTokChatServer.hpp"
 #include "providers/tiktok/TikTokTypes.hpp"
+#include "providers/youtube/YouTubeChannel.hpp"
 #include "providers/youtube/YouTubeChatServer.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/Fonts.hpp"
+#include "singletons/Paths.hpp"
+#include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
+#include "singletons/WindowManager.hpp"
+#include "util/CreatorGroups.hpp"
 #include "util/MultiChannel.hpp"
 #include "widgets/BasePopup.hpp"
 #include "widgets/dialogs/ActivityPage.hpp"
 #include "widgets/helper/MicroNotebook.hpp"
+#include "widgets/Notebook.hpp"
+#include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitContainer.hpp"
+#include "widgets/Window.hpp"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QEvent>
+#include <QFile>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
+#include <QPointer>
+#include <QSaveFile>
+#include <QShortcut>
 #include <QTableView>
+#include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -38,6 +61,248 @@ namespace {
 using namespace chatterino;
 
 constexpr auto ActiveDestinationRole = Qt::UserRole + 1;
+
+constexpr int MAX_RECENT_CHANNELS = 8;
+constexpr int MAX_PINNED_CHANNELS = 5;
+constexpr qint64 MAX_QUICK_OPEN_BYTES = 32768;
+
+struct QuickOpenEntry {
+    OpenChannelTarget target;
+    bool anonymous = false;
+    bool pinned = false;
+
+    bool matches(const QuickOpenEntry &other) const
+    {
+        return this->target.platform == other.target.platform &&
+               this->target.source == other.target.source &&
+               this->anonymous == other.anonymous;
+    }
+
+    QString label() const
+    {
+        auto name = openChannelPlatformLabel(this->target.platform) +
+                    QStringLiteral(" · ") + this->target.source;
+        if (this->anonymous)
+        {
+            name += QStringLiteral(" (read only)");
+        }
+        return name;
+    }
+};
+
+QString quickOpenPath()
+{
+    return QDir(getApp()->getPaths().miscDirectory)
+        .filePath(QStringLiteral("open-channel-shortcuts.json"));
+}
+
+void trimQuickOpen(std::vector<QuickOpenEntry> &entries)
+{
+    int pinned = 0;
+    int recent = 0;
+    std::erase_if(entries, [&](const auto &entry) {
+        return entry.pinned ? ++pinned > MAX_PINNED_CHANNELS
+                            : ++recent > MAX_RECENT_CHANNELS;
+    });
+}
+
+std::vector<QuickOpenEntry> readQuickOpen()
+{
+    QFile file(quickOpenPath());
+    if (!file.open(QIODevice::ReadOnly) || file.size() > MAX_QUICK_OPEN_BYTES)
+    {
+        return {};
+    }
+
+    std::vector<QuickOpenEntry> entries;
+    const auto saved =
+        QJsonDocument::fromJson(file.read(MAX_QUICK_OPEN_BYTES)).array();
+    for (const auto &value : saved)
+    {
+        const auto object = value.toObject();
+        const auto platformName =
+            object.value(QStringLiteral("platform")).toString();
+        const auto platform =
+            std::ranges::find_if(OPEN_CHANNEL_PLATFORMS, [&](auto p) {
+                return openChannelPlatformLabel(p) == platformName;
+            });
+        if (platform == OPEN_CHANNEL_PLATFORMS.end())
+        {
+            continue;
+        }
+        auto target = normalizeNamedChannelTarget(
+            *platform, object.value(QStringLiteral("source")).toString());
+        if (!target)
+        {
+            continue;
+        }
+        QuickOpenEntry entry{
+            .target = std::move(*target),
+            .anonymous = *platform == OpenChannelPlatform::Twitch &&
+                         object.value(QStringLiteral("anonymous")).toBool(),
+            .pinned = object.value(QStringLiteral("pinned")).toBool(),
+        };
+        if (std::ranges::none_of(entries, [&](const auto &existing) {
+                return existing.matches(entry);
+            }))
+        {
+            entries.push_back(std::move(entry));
+        }
+    }
+    trimQuickOpen(entries);
+    return entries;
+}
+
+bool saveQuickOpen(std::vector<QuickOpenEntry> entries)
+{
+    if (!getSettings()->isSaveEnabled())
+    {
+        return false;
+    }
+
+    trimQuickOpen(entries);
+    QJsonArray saved;
+    for (const auto &entry : entries)
+    {
+        saved.append(QJsonObject{
+            {QStringLiteral("platform"), openChannelPlatformLabel(entry.target.platform)},
+            {QStringLiteral("source"), entry.target.source},
+            {QStringLiteral("anonymous"), entry.anonymous},
+            {QStringLiteral("pinned"), entry.pinned},
+        });
+    }
+    const auto bytes = QJsonDocument(saved).toJson(QJsonDocument::Compact);
+    QSaveFile file(quickOpenPath());
+    return file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFileDevice::ReadOwner |
+                               QFileDevice::WriteOwner) &&
+           file.write(bytes) == bytes.size() && file.commit();
+}
+
+void rememberOpenedChannel(const CreatorGroupLink &link)
+{
+    QuickOpenEntry recent{.target = link.target, .anonymous = link.anonymous};
+    auto entries = readQuickOpen();
+    const auto existing = std::ranges::find_if(entries, [&](const auto &saved) {
+        return saved.matches(recent);
+    });
+    if (existing != entries.end())
+    {
+        recent.pinned = existing->pinned;
+        entries.erase(existing);
+    }
+    entries.insert(entries.begin(), std::move(recent));
+    // A missing or read-only profile should not prevent opening a channel.
+    saveQuickOpen(std::move(entries));
+}
+
+bool matchesOpenChannel(const ChannelPtr &channel, const CreatorGroupLink &link)
+{
+    if (!channel || channel->isEmpty())
+    {
+        return false;
+    }
+    const auto platform = link.target.platform;
+    switch (platform)
+    {
+        case OpenChannelPlatform::Twitch: {
+            const auto *twitch = dynamic_cast<const TwitchChannel *>(channel.get());
+            if (channel->getType() != Channel::Type::Twitch || !twitch ||
+                twitch->isAnonymous() != link.anonymous)
+            {
+                return false;
+            }
+            break;
+        }
+        case OpenChannelPlatform::Kick:
+            if (channel->getType() != Channel::Type::Kick)
+            {
+                return false;
+            }
+            break;
+        case OpenChannelPlatform::YouTube:
+            if (channel->getType() != Channel::Type::YouTube)
+            {
+                return false;
+            }
+            break;
+        case OpenChannelPlatform::TikTok:
+            if (channel->getType() != Channel::Type::TikTok)
+            {
+                return false;
+            }
+            break;
+    }
+    const auto current = normalizeNamedChannelTarget(platform, channel->getName());
+    if (!current)
+    {
+        return false;
+    }
+    if (current->source == link.target.source)
+    {
+        return true;
+    }
+    if (const auto *youtube = dynamic_cast<const YouTubeChannel *>(channel.get()))
+    {
+        if (!youtube->videoID().isEmpty() &&
+            link.target.source == QStringLiteral("video:") + youtube->videoID())
+        {
+            return true;
+        }
+        // A saved video and a creator's live source stay separate unless
+        // the live source has already resolved to that exact video.
+        return !current->source.startsWith(u"video:") &&
+               !youtube->channelID().isEmpty() &&
+               link.target.source == QStringLiteral("channel:") + youtube->channelID();
+    }
+    return false;
+}
+
+Split *findOpenChannel(const CreatorGroupLink &link, Window *preferredWindow)
+{
+    Split *best = nullptr;
+    int bestScore = -1;
+    for (auto *window : getApp()->getWindows()->windows())
+    {
+        if (!window || window->getType() == WindowType::Attached)
+        {
+            continue;
+        }
+        auto &notebook = window->getNotebook();
+        auto *selectedPage = notebook.getSelectedPage();
+        for (int tab = 0; tab < notebook.getPageCount(); ++tab)
+        {
+            auto *page = dynamic_cast<SplitContainer *>(notebook.getPageAt(tab));
+            if (!page)
+            {
+                continue;
+            }
+            for (auto *split : page->getSplits())
+            {
+                if (!split)
+                {
+                    continue;
+                }
+                const bool direct = matchesOpenChannel(split->getChannel(), link);
+                // A matching active Multi source is already the selected
+                // destination. Do not retarget an inactive Multi source.
+                if (!direct && !matchesOpenChannel(split->getSelectedChannel(), link))
+                {
+                    continue;
+                }
+                const int score = 8 * direct + 4 * (window == preferredWindow) +
+                                  2 * (page == selectedPage) +
+                                  (split == page->getSelectedSplit());
+                if (score > bestScore)
+                {
+                    best = split;
+                    bestScore = score;
+                }
+            }
+        }
+    }
+    return best;
+}
 
 class AddToMultiChannel : public BasePopup
 {
@@ -213,6 +478,7 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
     auto *rootLayout = new QVBoxLayout(this->getLayoutContainer());
     rootLayout->setContentsMargins({});
     ui.notebook = new MicroNotebook(this->getLayoutContainer());
+    ui.notebook->setSelectionAnimationEnabled(true);
     rootLayout->addWidget(ui.notebook, 1);
 
     ui.twitchPage = new QWidget;
@@ -227,6 +493,7 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
     layout->addWidget(ui.channelLabel);
 
     ui.channelName = new QLineEdit();
+    ui.channelName->setAccessibleName("Twitch channel name");
     ui.channelName->setVisible(false);
     layout->addWidget(ui.channelName);
 
@@ -365,6 +632,7 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
         layout->addWidget(kickLabel);
 
         ui.kickName = new QLineEdit();
+        ui.kickName->setAccessibleName("Kick channel name");
         ui.kickName->setPlaceholderText("Username");
         layout->addWidget(ui.kickName);
 
@@ -384,6 +652,7 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
         youtubeLayout->addWidget(youtubeLabel);
 
         ui.youtubeSource = new QLineEdit();
+        ui.youtubeSource->setAccessibleName("YouTube chat source");
         ui.youtubeSource->setPlaceholderText(
             "@handle, channel ID/URL, video URL, or video:<ID>");
         youtubeLayout->addWidget(ui.youtubeSource);
@@ -403,6 +672,7 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
         tiktokLayout->addWidget(description);
         auto *label = new QLabel("Channel:");
         ui.tiktokSource = new QLineEdit;
+        ui.tiktokSource->setAccessibleName("TikTok handle");
         ui.tiktokSource->setObjectName("tiktokSource");
         ui.tiktokSource->setPlaceholderText("@handle or TikTok LIVE URL");
         label->setBuddy(ui.tiktokSource);
@@ -529,10 +799,53 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
     ui.activityPage = new ActivityPage(ui.notebook);
     ui.notebook->addPage(ui.activityPage, "Activity");
 
+    ui.openChannelStatus = new QLabel;
+    ui.openChannelStatus->setTextFormat(Qt::PlainText);
+    ui.openChannelStatus->setWordWrap(true);
+    ui.openChannelStatus->setContentsMargins(10, 0, 10, 0);
+    ui.openChannelStatus->hide();
+    rootLayout->addWidget(ui.openChannelStatus);
+    for (auto *field :
+         {ui.channelName, ui.kickName, ui.youtubeSource, ui.tiktokSource})
+    {
+        QObject::connect(field, &QLineEdit::textEdited, ui.openChannelStatus,
+                         &QLabel::hide);
+    }
+
     auto *buttonBox =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttonBox->setContentsMargins({10, 10, 10, 10});
     rootLayout->addWidget(buttonBox);
+
+    auto *quickOpen =
+        buttonBox->addButton("Quick Open", QDialogButtonBox::ActionRole);
+    quickOpen->setAutoDefault(false);
+    auto *quickMenu = new QMenu(quickOpen);
+    quickMenu->addAction("Opened channels will appear here")->setEnabled(false);
+    quickOpen->setMenu(quickMenu);
+    QObject::connect(quickMenu, &QMenu::aboutToShow, this, [this, quickMenu] {
+        this->populateQuickOpen(*quickMenu);
+    });
+    const auto quickKey = QKeySequence(Qt::CTRL | Qt::Key_L);
+    quickOpen->setToolTip("Find creator groups, pinned channels, or recent channels (" +
+                          quickKey.toString(QKeySequence::NativeText) + ')');
+    auto *quickShortcut = new QShortcut(quickKey, this);
+    QObject::connect(quickShortcut, &QShortcut::activated, quickOpen,
+                     &QPushButton::showMenu);
+
+    auto *pasteLink =
+        buttonBox->addButton("Paste link", QDialogButtonBox::ActionRole);
+    pasteLink->setAutoDefault(false);
+    pasteLink->setToolTip(
+        "Fill in a Twitch, Kick, YouTube, or TikTok link from the clipboard");
+    QObject::connect(pasteLink, &QPushButton::clicked, this,
+                     &SelectChannelDialog::pasteChannelLink);
+
+    auto *openOrFocus = buttonBox->addButton("Open or Focus", QDialogButtonBox::ActionRole);
+    openOrFocus->setAutoDefault(false);
+    openOrFocus->setToolTip("Focus a matching channel already open in any tab or window. Open it here otherwise.");
+    QObject::connect(openOrFocus, &QPushButton::clicked, this,
+                     &SelectChannelDialog::openOrFocus);
 
     QObject::connect(buttonBox, &QDialogButtonBox::accepted, this, [this] {
         this->ok();
@@ -553,6 +866,244 @@ void SelectChannelDialog::suggestActivitySource(const ChannelPtr &channel)
     this->ui_.activityPage->selectChannel(channel);
 }
 
+std::optional<OpenChannelTarget> SelectChannelDialog::namedTarget() const
+{
+    const auto &ui = this->ui_;
+    if (ui.notebook->isSelected(ui.kickPage))
+    {
+        return normalizeNamedChannelTarget(OpenChannelPlatform::Kick, ui.kickName->text());
+    }
+    if (ui.notebook->isSelected(ui.youtubePage))
+    {
+        return normalizeNamedChannelTarget(OpenChannelPlatform::YouTube,
+                                ui.youtubeSource->text());
+    }
+    if (ui.notebook->isSelected(ui.tiktokPage))
+    {
+        return normalizeNamedChannelTarget(OpenChannelPlatform::TikTok,
+                                ui.tiktokSource->text());
+    }
+    if (ui.notebook->isSelected(ui.twitchPage) && ui.channel->isChecked())
+    {
+        return normalizeNamedChannelTarget(OpenChannelPlatform::Twitch,
+                                ui.channelName->text());
+    }
+    return std::nullopt;
+}
+
+void SelectChannelDialog::fillTarget(const OpenChannelTarget &target,
+                                     std::optional<bool> anonymous)
+{
+    auto &ui = this->ui_;
+    QLineEdit *field = nullptr;
+    switch (target.platform)
+    {
+        case OpenChannelPlatform::Twitch:
+            ui.notebook->select(ui.twitchPage);
+            ui.channel->setChecked(true);
+            if (anonymous)
+            {
+                ui.channelAnonymous->setChecked(*anonymous);
+            }
+            field = ui.channelName;
+            break;
+        case OpenChannelPlatform::Kick:
+            ui.notebook->select(ui.kickPage);
+            field = ui.kickName;
+            break;
+        case OpenChannelPlatform::YouTube:
+            ui.notebook->select(ui.youtubePage);
+            field = ui.youtubeSource;
+            break;
+        case OpenChannelPlatform::TikTok:
+            ui.notebook->select(ui.tiktokPage);
+            field = ui.tiktokSource;
+            break;
+    }
+    if (field != nullptr)
+    {
+        field->setText(target.source);
+        field->setFocus();
+        this->showOpenChannelStatus(
+            "Channel filled in. Press Enter to open it.");
+    }
+}
+
+void SelectChannelDialog::pasteChannelLink()
+{
+    const auto clipboardText = QApplication::clipboard()->text();
+    if (auto target = parseOpenChannelLink(clipboardText))
+    {
+        this->fillTarget(*target);
+        return;
+    }
+    this->showOpenChannelStatus(
+        "Copy a Twitch, Kick, YouTube, or TikTok channel link and try again.");
+}
+
+void SelectChannelDialog::showOpenChannelStatus(const QString &message)
+{
+    this->ui_.openChannelStatus->setText(message);
+    this->ui_.openChannelStatus->show();
+}
+
+void SelectChannelDialog::populateQuickOpen(QMenu &menu)
+{
+    menu.clear();
+    const auto entries = readQuickOpen();
+    const auto addEntries = [&](bool pinned, const QString &section) {
+        bool hasSection = false;
+        for (const auto &entry : entries)
+        {
+            if (entry.pinned != pinned)
+            {
+                continue;
+            }
+            if (!hasSection)
+            {
+                menu.addSection(section);
+                hasSection = true;
+            }
+            menu.addAction(entry.label(), this, [this, entry] {
+                this->fillTarget(entry.target, entry.anonymous);
+            });
+        }
+    };
+    addEntries(true, "Pinned");
+    addEntries(false, "Recent");
+    if (entries.empty())
+    {
+        menu.addAction("Opened channels will appear here")->setEnabled(false);
+    }
+    menu.addSeparator();
+    menu.addAction("Creator Groups…", this,
+                   &SelectChannelDialog::showCreatorGroups);
+    if (entries.empty())
+    {
+        return;
+    }
+
+    auto *manage = menu.addMenu("Manage shortcuts");
+    for (const auto &entry : entries)
+    {
+        auto *actions = manage->addMenu(entry.label());
+        actions->addAction(entry.pinned ? "Unpin" : "Pin", this, [this, entry] {
+            auto entries = readQuickOpen();
+            const auto item =
+                std::ranges::find_if(entries, [&](const auto &saved) {
+                    return saved.matches(entry);
+                });
+            if (item == entries.end())
+            {
+                return;
+            }
+            if (!item->pinned &&
+                std::ranges::count_if(entries, [](const auto &saved) {
+                    return saved.pinned;
+                }) >= MAX_PINNED_CHANNELS)
+            {
+                this->showOpenChannelStatus(
+                    "Five channels are pinned. Unpin one to make room.");
+                return;
+            }
+            auto changed = std::move(*item);
+            changed.pinned = !changed.pinned;
+            entries.erase(item);
+            entries.insert(entries.begin(), std::move(changed));
+            const bool saved = saveQuickOpen(std::move(entries));
+            this->showOpenChannelStatus(
+                saved ? (entry.pinned ? "Channel unpinned." : "Channel pinned.")
+                      : "Couldn’t save the change to Quick Open.");
+        });
+        actions->addAction("Forget", this, [this, entry] {
+            auto entries = readQuickOpen();
+            const bool removed = std::erase_if(entries, [&](const auto &saved) {
+                                     return saved.matches(entry);
+                                 }) > 0;
+            if (removed)
+            {
+                const bool saved = saveQuickOpen(std::move(entries));
+                this->showOpenChannelStatus(
+                    saved ? "Channel removed from Quick Open."
+                          : "Couldn’t save the change to Quick Open.");
+            }
+        });
+    }
+}
+
+void SelectChannelDialog::showCreatorGroups()
+{
+    std::optional<CreatorGroupLink> current;
+    if (auto target = this->namedTarget())
+    {
+        const bool anonymous = target->platform == OpenChannelPlatform::Twitch &&
+                               this->ui_.channelAnonymous->isChecked();
+        current = CreatorGroupLink{std::move(*target), anonymous};
+    }
+    if (const auto selected = chooseCreatorGroupChannel(
+            this, getApp()->getPaths().miscDirectory, current,
+            getSettings()->isSaveEnabled()))
+    {
+        this->fillTarget(selected->target, selected->anonymous);
+        this->showOpenChannelStatus(
+            "Channel filled in. Use Open or Focus to reuse a matching split.");
+    }
+}
+
+void SelectChannelDialog::openOrFocus()
+{
+    auto target = this->namedTarget();
+    if (!target)
+    {
+        this->showOpenChannelStatus("Enter a channel name on Twitch, Kick, YouTube, or TikTok first.");
+        return;
+    }
+    const bool anonymous = target->platform == OpenChannelPlatform::Twitch &&
+                           this->ui_.channelAnonymous->isChecked();
+    const CreatorGroupLink link{std::move(*target), anonymous};
+    auto *owner = this->parentWidget();
+    auto *preferred = owner ? qobject_cast<Window *>(owner->window()) : nullptr;
+    auto *existing = findOpenChannel(link, preferred);
+    if (!existing)
+    {
+        this->ok();
+        return;
+    }
+    rememberOpenedChannel(link);
+
+    // Let the picker finish closing, including removal of any unused empty
+    // split, before focusing the existing destination.
+    QTimer::singleShot(0, existing, [split = QPointer(existing)] {
+        if (!split)
+        {
+            return;
+        }
+        auto *window = qobject_cast<Window *>(split->window());
+        if (!window)
+        {
+            return;
+        }
+        if (window->isMinimized())
+        {
+            window->showNormal();
+        }
+        else
+        {
+            window->show();
+        }
+        window->raise();
+        window->activateWindow();
+        getApp()->getWindows()->select(split);
+        if (auto *container = qobject_cast<SplitContainer *>(split->parentWidget()))
+        {
+            container->setSelected(split);
+        }
+        split->setFocus(Qt::OtherFocusReason);
+    });
+    this->hasSelectedChannel_ = false;
+    this->close();
+}
+
 void SelectChannelDialog::ok()
 {
     if (this->ui_.notebook->isSelected(this->ui_.tiktokPage) &&
@@ -568,6 +1119,13 @@ void SelectChannelDialog::ok()
         !this->ui_.activityPage->validate())
     {
         return;
+    }
+    if (auto target = this->namedTarget())
+    {
+        const bool anonymous =
+            target->platform == OpenChannelPlatform::Twitch &&
+            this->ui_.channelAnonymous->isChecked();
+        rememberOpenedChannel(CreatorGroupLink{std::move(*target), anonymous});
     }
     // accept and close
     this->hasSelectedChannel_ = true;

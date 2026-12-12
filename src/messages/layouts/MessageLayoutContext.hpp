@@ -117,6 +117,7 @@ struct MessagePaintContext {
 
     const MessageLayoutElement *hoveredElement = nullptr;
     bool hoverAnimateOnly = false;
+    bool stillEmotes = false;
 };
 
 struct MessageLayoutContext {
@@ -140,6 +141,9 @@ struct MessageLayoutContext {
     bool autoModReviewExpanded = false;
     bool autoModReviewChannel = false;
     const MessagePreferences *preferences = nullptr;
+    float textScaleMultiplier = 1.F;
+    int extraLineSpacing = 0;
+    float timestampScaleMultiplier = 0.F;
 
     bool showHighlights() const
     {

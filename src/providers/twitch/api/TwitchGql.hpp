@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <optional>
+#include <variant>
 #include <QDateTime>
 #include <QHash>
 #include <QJsonValue>
@@ -177,6 +178,17 @@ struct GqlUsercardMessagePage {
     QString nextCursor;
     bool hasNextPage = false;
 };
+
+enum class GqlUsercardHistoryError {
+    AuthenticationRequired,
+    PermissionDenied,
+    RateLimited,
+    Unavailable,
+    RequestFailed,
+};
+
+using GqlUsercardHistoryResult =
+    std::variant<GqlUsercardMessagePage, GqlUsercardHistoryError>;
 
 enum class GqlModerationActionKind {
     Ban,
@@ -527,9 +539,10 @@ public:
         std::function<void(const QString &)> failureCallback);
     static void getUsercardMessagesBySender(
         const QString &channelId, const QString &senderId,
-        const QString &cursor, const QString &oauthToken,
-        std::function<void(GqlUsercardMessagePage)> successCallback,
-        std::function<void(const QString &)> failureCallback);
+        const QString &cursor, const TwitchGqlAuth &auth,
+        std::function<void(GqlUsercardHistoryResult)> callback);
+    static GqlUsercardHistoryResult parseUsercardMessageHistory(
+        const QJsonValue &payload, std::optional<int> httpStatus = {});
     static void getModerationActionLogs(
         const QString &channelId, const QString &cursor,
         const QString &oauthToken,

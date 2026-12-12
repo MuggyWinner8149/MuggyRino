@@ -1,6 +1,6 @@
 #include "widgets/buttons/InitMoltorinoUpdateButton.hpp"
 
-#include "providers/moltorino/MoltorinoUpdater.hpp"
+#include "singletons/MuggyRinoUpdater.hpp"
 #include "widgets/buttons/PixmapButton.hpp"
 
 namespace chatterino {
@@ -11,21 +11,25 @@ void initMoltorinoUpdateButton(PixmapButton &button,
 {
     button.hide();
 
-    QObject::connect(&button, &Button::leftClicked, [] {
-        getMoltorinoUpdater()->requestUpdatePrompt();
+    auto &updater = MuggyRinoUpdater::instance();
+    button.setPixmap(QPixmap(":/buttons/update.png"));
+    button.setToolTip(QStringLiteral("MuggyRino update available"));
+    button.setAccessibleName(QStringLiteral("MuggyRino update available"));
+    QObject::connect(&button, &Button::leftClicked, &button, [&button] {
+        MuggyRinoUpdater::instance().showDialog(button.window(), false);
     });
 
-    auto updateButton = [&button, relayout] {
-        auto *updater = getMoltorinoUpdater();
-        const bool shouldShow = updater->shouldShowUpdateButton();
+    auto updateButton = [&button, relayout, &updater] {
+        const bool shouldShow = updater.hasCompatibleDownload();
+        if (shouldShow)
+        {
+            const auto label = QStringLiteral("MuggyRino %1 is available")
+                                   .arg(updater.availableVersion());
+            button.setToolTip(label);
+            button.setAccessibleName(label);
+        }
         const bool visibilityChanged = button.isHidden() == shouldShow;
         button.setVisible(shouldShow);
-        button.setPixmap(QPixmap(updater->isError()
-                                     ? ":/buttons/updateError.png"
-                                     : ":/buttons/update.png"));
-        button.setDim(updater->isBusy() ? DimButton::Dim::Lots
-                                        : DimButton::Dim::Some);
-        button.setToolTip(updater->statusText());
         if (visibilityChanged)
         {
             relayout();
@@ -33,10 +37,7 @@ void initMoltorinoUpdateButton(PixmapButton &button,
     };
 
     updateButton();
-    signalHolder.managedConnect(getMoltorinoUpdater()->stateChanged,
-                                [updateButton] {
-                                    updateButton();
-                                });
+    signalHolder.managedConnect(updater.changed, updateButton);
 }
 
 }

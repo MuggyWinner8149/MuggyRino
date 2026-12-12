@@ -45,7 +45,9 @@ struct MessageLayoutContainer {
 
     void beginLayout(qreal width, float scale, float imageScale,
                      float emoteScale, float badgeScale, bool centerBadges,
-                     MessageFlags flags);
+                     MessageFlags flags, float textScaleMultiplier = 1.F,
+                     int extraLineSpacing = 0,
+                     float timestampScaleMultiplier = 0.F);
 
     void endLayout();
     void releasePickerImages() const;
@@ -66,7 +68,7 @@ struct MessageLayoutContainer {
         QPainter &painter, qreal yOffset, bool isCollapsed = false,
         const AnimatedMessageShadow *shadow = nullptr,
         const MessageLayoutElement *hoveredElement = nullptr,
-        bool hoverAnimateOnly = false) const;
+        bool hoverAnimateOnly = false, bool stillEmotes = false) const;
 
     void paintSelection(QPainter &painter, size_t messageIndex,
                         const Selection &selection, qreal yOffset) const;
@@ -92,6 +94,9 @@ struct MessageLayoutContainer {
     int getFirstLineHeight() const;
 
     float getScale() const;
+
+    float getTextScale() const;
+    float getTimestampScale() const;
 
     float getImageScale() const;
 
@@ -156,6 +161,9 @@ private:
     [[nodiscard]] bool isNeutral() const noexcept;
 
     float scale_ = 1.F;
+    float textScale_ = 1.F;
+    float timestampScale_ = 1.F;
+    int extraLineSpacing_ = 0;
 
     float imageScale_ = 1.F;
 

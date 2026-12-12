@@ -4,12 +4,14 @@
 
 #include "widgets/helper/NotebookTab.hpp"
 
+#include "common/Channel.hpp"
 #include "common/Literals.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "gmock/gmock.h"
 #include "mocks/BaseApplication.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Theme.hpp"
+#include "singletons/WindowManager.hpp"
 #include "Test.hpp"
 #include "widgets/Notebook.hpp"
 
@@ -27,6 +29,8 @@ public:
     MockApplication()
         : theme(this->paths_)
         , fonts(this->settings)
+        , windowManager(this->args, this->paths_, this->settings, this->theme,
+                        this->fonts)
     {
     }
     Theme *getThemes() override
@@ -44,9 +48,17 @@ public:
         return &this->fonts;
     }
 
+    WindowManager *getWindows() override
+    {
+        ++this->windowLookups;
+        return &this->windowManager;
+    }
+
     Theme theme;
     HotkeyController hotkeys;
     Fonts fonts;
+    WindowManager windowManager;
+    int windowLookups = 0;
 };
 
 class MockNotebookTab : public NotebookTab
@@ -127,4 +139,37 @@ TEST_F(NotebookTabFixture, DontDowngradeHighlightState)
     EXPECT_EQ(this->tab.highlightState(), HighlightState::Highlighted);
     this->tab.setHighlightState(HighlightState::NewMessage);
     EXPECT_EQ(this->tab.highlightState(), HighlightState::Highlighted);
+}
+
+TEST_F(NotebookTabFixture, RepeatedUnreadSkipsWindowScanForTheSameSplit)
+{
+    ChannelView first(nullptr);
+    ChannelView second(nullptr);
+    first.setChannel(std::make_shared<Channel>(QStringLiteral("first"),
+                                               Channel::Type::None));
+    second.setChannel(std::make_shared<Channel>(QStringLiteral("second"),
+                                                Channel::Type::None));
+    ASSERT_NE(first.getID(), second.getID());
+    const TabHighlight unread{.state = HighlightState::NewMessage};
+
+    EXPECT_CALL(this->tab, update).Times(Exactly(3));
+    const auto initialLookups = this->mockApplication.windowLookups;
+    this->tab.updateHighlightState(unread, first);
+    EXPECT_EQ(this->tab.highlightState(), HighlightState::NewMessage);
+    EXPECT_EQ(this->mockApplication.windowLookups, initialLookups + 1);
+
+    for (int i = 0; i < 100; ++i)
+    {
+        this->tab.updateHighlightState(unread, first);
+    }
+    EXPECT_EQ(this->mockApplication.windowLookups, initialLookups + 1);
+
+    this->tab.updateHighlightState(unread, second);
+    EXPECT_EQ(this->mockApplication.windowLookups, initialLookups + 2);
+    this->tab.updateHighlightState({.state = HighlightState::Highlighted}, first);
+    EXPECT_EQ(this->mockApplication.windowLookups, initialLookups + 3);
+    EXPECT_EQ(this->tab.highlightState(), HighlightState::Highlighted);
+
+    this->tab.newHighlightSourceAdded(first);
+    EXPECT_EQ(this->tab.highlightState(), HighlightState::NewMessage);
 }

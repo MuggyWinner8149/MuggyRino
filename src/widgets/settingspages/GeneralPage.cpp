@@ -40,11 +40,6 @@ namespace {
 using namespace chatterino;
 using namespace chatterino::literals;
 
-const QString CHROME_EXTENSION_LINK =
-    u"https://chrome.google.com/webstore/detail/chatterino-native-host/glknmaideaikkmemifbfkhnomoknepka"_s;
-const QString FIREFOX_EXTENSION_LINK =
-    u"https://addons.mozilla.org/en-US/firefox/addon/chatterino-native-host/"_s;
-
 #ifdef Q_OS_WIN
 const QString META_KEY = u"Windows"_s;
 #else
@@ -196,6 +191,22 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         [](auto args) {
             return fuzzyToFloat(args.value, 1.f);
         });
+    layout.addDropdown<int>(
+        "Chat control icon size", {"Small", "Medium", "Large"},
+        s.chatControlIconSize,
+        [](int size) {
+            return size == 80    ? QString("Small")
+                   : size == 120 ? QString("Large")
+                                 : QString("Medium");
+        },
+        [](const auto &args) {
+            return args.index == 0   ? 80
+                   : args.index == 2 ? 120
+                                     : DEFAULT_CHAT_ICON_SIZE;
+        },
+        false,
+        {"Sizes icons in the chat header and message box. Customize this "
+         "chat in the split menu to override the default."});
     ComboBox *tabDirectionDropdown =
         layout.addDropdown<std::underlying_type_t<NotebookTabLocation>>(
             "Tab layout", {"Top", "Left", "Right", "Bottom"}, s.tabDirection,
@@ -650,8 +661,10 @@ void GeneralPage::initLayout(GeneralPageView &layout)
 
     SettingWidget::checkbox("Animate", s.animateEmotes)->addTo(layout);
 
-    SettingWidget::checkbox("Animate only when Moltorino is focused",
+    SettingWidget::checkbox("Animate only while MuggyRino is focused",
                             s.animationsWhenFocused)
+        ->setTooltip("Pauses animated emotes and video backgrounds while you "
+                     "use another app. Chat and alerts keep running.")
         ->addTo(layout);
 
     SettingWidget::checkbox("Enable zero-width emotes", s.enableZeroWidthEmotes)
@@ -972,15 +985,12 @@ void GeneralPage::initLayout(GeneralPageView &layout)
     }
 
     layout.addTitle("Browser Integration");
-#ifdef Q_OS_WIN
     layout.addDescription(
-        "The browser extension replaces the default "
-        "Twitch.tv chat with Chatterino, and updates the /watching split on "
-        "Chatterino when Twitch.tv is open.");
-#else
-    layout.addDescription("The browser extension updates the /watching "
-                          "split on Chatterino when Twitch.tv is open.");
-#endif
+        "A compatible browser extension can update the /watching split. "
+        "MuggyRino uses its own browser host (app.muggyrino.chat).");
+    SettingWidget::checkbox("Enable MuggyRino browser host (requires restart)",
+                            s.enableMuggyRinoBrowserHost)
+        ->addTo(layout);
 
     {
         if (auto err = nmIpcError().get())
@@ -991,12 +1001,6 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                 *err);
         }
     }
-
-    layout.addDescription(formatRichNamedLink(
-        CHROME_EXTENSION_LINK,
-        "Download for Google Chrome and similar browsers."));
-    layout.addDescription(
-        formatRichNamedLink(FIREFOX_EXTENSION_LINK, "Download for Firefox"));
 
 #ifdef Q_OS_WIN
     layout.addDescription("Chatterino only attaches to known browsers to avoid "
@@ -1012,7 +1016,7 @@ void GeneralPage::initLayout(GeneralPageView &layout)
     {
         auto *note = layout.addDescription(
             "A semicolon-separated list of Chrome or Firefox extension IDs "
-            "allowed to interact with Chatterino's browser integration "
+            "allowed to interact with MuggyRino's browser integration "
             "(requires restart).\n"
             "Using multiple extension IDs from different browsers may cause "
             "issues.");
@@ -1032,9 +1036,9 @@ void GeneralPage::initLayout(GeneralPageView &layout)
 #ifndef Q_OS_WIN
     {
         auto *note = layout.addDescription(
-            "A path to write the native messaging manifest to. The manifest is "
-            "already automatically created for Firefox and Google Chrome if "
-            "they are installed."
+            "With the browser host enabled, Firefox and Google Chrome can "
+            "use the app.muggyrino.chat.json manifest. The optional custom "
+            "path must use the same filename."
 #    ifdef Q_OS_LINUX
             "\nYou may use $XDG_CONFIG_HOME or $XDG_DATA_HOME in the path."
 #    endif
@@ -1047,7 +1051,7 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         layout.addLayout(form);
         SettingWidget::lineEdit("Custom manifest path",
                                 s.customNativeMessagingManifestPath,
-                                "/full/path/to/native/messaging/manifest.json")
+                                "/full/path/to/app.muggyrino.chat.json")
             ->addTo(layout, form);
 
         SettingWidget::dropdown("Custom manifest format",

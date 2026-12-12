@@ -11,6 +11,7 @@
 #include "common/QLogging.hpp"
 #include "common/Version.hpp"
 #include "singletons/CrashHandler.hpp"
+#include "singletons/MuggyRinoUpdater.hpp"
 #include "singletons/Paths.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
@@ -21,6 +22,7 @@
 #include "util/UnixSignalHandler.hpp"
 #include "widgets/dialogs/LastRunCrashDialog.hpp"
 
+#include <pajlada/signals/signalholder.hpp>
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QDir>
@@ -33,10 +35,12 @@
 #include <QSessionManager>
 #include <QStyle>
 #include <QStyleFactory>
+#include <QTimer>
 #include <Qt>
 #include <QtConcurrent>
 
 #include <csignal>
+#include <chrono>
 #include <cstdlib>
 #include <tuple>
 
@@ -71,7 +75,7 @@ QString guiActivationServerName(const Paths &paths)
 #endif
     const auto hash =
         QCryptographicHash::hash(identity, QCryptographicHash::Sha256);
-    return QStringLiteral("moltorino-gui-activate-%1")
+    return QStringLiteral("muggyrino-gui-activate-%1")
         .arg(QString::fromLatin1(hash.toHex().left(24)));
 }
 
@@ -132,7 +136,7 @@ std::unique_ptr<QLocalServer> createGuiActivationServer(const Paths &paths)
             if (!server->listen(serverName))
             {
                 qCWarning(chatterinoApp)
-                    << "Failed to listen for Moltorino activation requests:"
+                    << "Failed to listen for MuggyRino activation requests:"
                     << server->errorString();
                 return nullptr;
             }
@@ -140,7 +144,7 @@ std::unique_ptr<QLocalServer> createGuiActivationServer(const Paths &paths)
         else
         {
             qCDebug(chatterinoApp)
-                << "Moltorino activation server already exists.";
+                << "MuggyRino activation server already exists.";
             return nullptr;
         }
     }
@@ -438,6 +442,27 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
 
     Application app(settings, paths, args, updates);
     app.initialize(settings, modes, paths);
+
+    pajlada::Signals::SignalHolder updateConnections;
+    if (!args.safeMode && !args.isFramelessEmbed && !args.dontLoadMainWindow &&
+        MuggyRinoUpdater::instance().isConfigured())
+    {
+        const auto checkForUpdates = [&settings] {
+            if (settings.muggyAutomaticUpdateChecks.getValue())
+            {
+                MuggyRinoUpdater::instance().check();
+            }
+        };
+        auto *updateTimer = new QTimer(&a);
+        updateTimer->setTimerType(Qt::VeryCoarseTimer);
+        QObject::connect(updateTimer, &QTimer::timeout, &a, checkForUpdates);
+        updateTimer->start(std::chrono::hours(4));
+        QTimer::singleShot(std::chrono::seconds(5), &a, checkForUpdates);
+        settings.muggyAutomaticUpdateChecks.connect(checkForUpdates,
+                                                   updateConnections, false);
+        QObject::connect(&a, &QCoreApplication::aboutToQuit, updateTimer,
+                         &QTimer::stop);
+    }
 
 #ifdef Q_OS_MACOS
     QObject macReopenContext;

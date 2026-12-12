@@ -47,6 +47,17 @@ option(CHATTERINO_UPDATER "Enable legacy Chatterino update checks" OFF)
 mark_as_advanced(CHATTERINO_UPDATER)
 
 option(MOLTORINO_VELOPACK "Enable Velopack updates" OFF)
+if(CHATTERINO_UPDATER OR MOLTORINO_VELOPACK)
+    message(FATAL_ERROR "MuggyRino does not use the upstream app update feeds.")
+endif()
+set(MUGGYRINO_UPDATE_REPOSITORY "" CACHE STRING
+    "GitHub owner/MuggyRino repository for release checks")
+string(LENGTH "${MUGGYRINO_UPDATE_REPOSITORY}" _muggy_update_repo_length)
+if(MUGGYRINO_UPDATE_REPOSITORY AND
+   (_muggy_update_repo_length GREATER 49 OR
+    NOT MUGGYRINO_UPDATE_REPOSITORY MATCHES "^[A-Za-z0-9][A-Za-z0-9-]*/[Mm][Uu][Gg][Gg][Yy][Rr][Ii][Nn][Oo]$"))
+    message(FATAL_ERROR "MUGGYRINO_UPDATE_REPOSITORY must name owner/MuggyRino.")
+endif()
 set(MOLTORINO_WINDOWS_APP_ID "" CACHE STRING "Windows app ID")
 if(MOLTORINO_WINDOWS_APP_ID)
     string(LENGTH "${MOLTORINO_WINDOWS_APP_ID}" _moltorino_app_id_length)
@@ -102,8 +113,8 @@ if(BUILD_BENCHMARKS)
 endif()
 
 project(chatterino
-    VERSION 15.5.1
-    DESCRIPTION "Moltorino chat client"
+    VERSION 1.0.12
+    DESCRIPTION "MuggyRino chat client"
     HOMEPAGE_URL "https://moltorino.com/"
 )
 

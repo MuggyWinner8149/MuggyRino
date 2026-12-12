@@ -27,6 +27,44 @@ const QStringList INPUT_OPTIONS{
     QStringLiteral("-analyzeduration"), QStringLiteral("5000000"),
 };
 
+struct VideoContainer {
+    QStringView extension;
+    QStringView demuxer;
+};
+
+constexpr VideoContainer VIDEO_CONTAINERS[] = {
+    {u"mp4", u"mov"},      {u"m4v", u"mov"}, {u"mov", u"mov"},
+    {u"mkv", u"matroska"}, {u"avi", u"avi"}, {u"webm", u"matroska"},
+    {u"gif", u"gif"},      {u"3gp", u"mov"}, {u"3g2", u"mov"},
+    {u"qt", u"mov"},       {u"mk3d", u"matroska"},
+};
+
+QStringView videoDemuxer(const QString &source)
+{
+    const auto extension = QFileInfo(source).suffix().toLower();
+    for (const auto &container : VIDEO_CONTAINERS)
+    {
+        if (container.extension == extension)
+        {
+            return container.demuxer;
+        }
+    }
+    return {};
+}
+
+QStringList inputOptions(QStringView demuxer)
+{
+    // File-only protocols do not prevent playlist or external-track reads on
+    // disk. Force the declared media container, with MOV data references off.
+    auto options = INPUT_OPTIONS;
+    options << QStringLiteral("-f") << demuxer.toString();
+    if (demuxer == u"mov")
+    {
+        options << QStringLiteral("-enable_drefs") << QStringLiteral("0");
+    }
+    return options;
+}
+
 QString mediaTool(const QString &name)
 {
     auto filename = name;
@@ -111,17 +149,17 @@ double ratio(const QString &text, QChar separator)
 
 bool isThemeVideoInput(const QString &source)
 {
-    return themeVideoInputExtensions().contains(
-        QFileInfo(source).suffix().toLower());
+    return !videoDemuxer(source).isEmpty();
 }
 
 QStringList themeVideoInputExtensions()
 {
-    return {
-        QStringLiteral("mp4"), QStringLiteral("m4v"), QStringLiteral("mov"),
-        QStringLiteral("mkv"), QStringLiteral("avi"), QStringLiteral("webm"),
-        QStringLiteral("gif"), QStringLiteral("3gp"), QStringLiteral("3g2"),
-        QStringLiteral("qt"),  QStringLiteral("mk3d")};
+    QStringList extensions;
+    for (const auto &container : VIDEO_CONTAINERS)
+    {
+        extensions.append(container.extension.toString());
+    }
+    return extensions;
 }
 
 ThemeVideoInfo inspectThemeVideo(const QString &source,
@@ -135,8 +173,12 @@ ThemeVideoInfo inspectThemeVideo(const QString &source,
     {
         return cancelled();
     }
-    const bool gif = QFileInfo(source).suffix().compare(
-                         QStringLiteral("gif"), Qt::CaseInsensitive) == 0;
+    const auto demuxer = videoDemuxer(source);
+    if (demuxer.isEmpty())
+    {
+        return {QStringLiteral("Choose a supported video or GIF file.")};
+    }
+    const bool gif = demuxer == u"gif";
     if (!QFileInfo(source).isFile() ||
         QFileInfo(source).size() >
             (gif ? THEME_BACKGROUND_BYTES : 1024LL * 1024 * 1024))
@@ -155,7 +197,7 @@ ThemeVideoInfo inspectThemeVideo(const QString &source,
     }
 
     QByteArray metadata;
-    auto probe = INPUT_OPTIONS;
+    auto probe = inputOptions(demuxer);
     probe << QStringLiteral("-select_streams") << QStringLiteral("v:0")
           << QStringLiteral("-show_entries")
           << QStringLiteral(
@@ -266,7 +308,7 @@ ThemeWallpaperData prepareThemeVideo(const QString &source,
     }
     const auto destination =
         temporary.filePath(QStringLiteral("background.webm"));
-    auto arguments = INPUT_OPTIONS;
+    auto arguments = inputOptions(videoDemuxer(source));
 
     arguments
         << QStringLiteral("-nostdin") << QStringLiteral("-y")

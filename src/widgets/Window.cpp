@@ -11,18 +11,23 @@
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
+#include "singletons/MuggyRinoUpdater.hpp"
 #include "singletons/Resources.hpp"
+#include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/StreamerMode.hpp"
 #include "singletons/Theme.hpp"
 #include "singletons/Updates.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/RapidJsonSerializeQSize.hpp"
+#include "util/CustomMessageActions.hpp"
 #include "widgets/AccountSwitchPopup.hpp"
 #include "widgets/buttons/InitMoltorinoUpdateButton.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/PixmapButton.hpp"
 #include "widgets/buttons/TitlebarButton.hpp"
+#include "widgets/dialogs/SavedMessagesDialog.hpp"
+#include "widgets/dialogs/PowerCommandPalette.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
 #include "widgets/dialogs/UpdateDialog.hpp"
@@ -44,11 +49,15 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QFrame>
 #include <QHeaderView>
+#include <QLabel>
 #include <QMenuBar>
 #include <QObject>
 #include <QPalette>
+#include <QPushButton>
 #include <QStandardItemModel>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace chatterino {
@@ -176,14 +185,6 @@ void Window::closeEvent(QCloseEvent *event)
 
     auto *app = getApp();
 
-#ifdef Q_OS_MACOS
-    const bool keepRunningAfterClose =
-        this->type_ == WindowType::Main &&
-        getSettings()->macosKeepRunningAfterClose.getValue();
-#else
-    constexpr bool keepRunningAfterClose = false;
-#endif
-
     if (this->type_ == WindowType::Main &&
         app->getWindows()->hideMainWindowToTray())
     {
@@ -193,21 +194,15 @@ void Window::closeEvent(QCloseEvent *event)
 
     if (this->type_ == WindowType::Main)
     {
-        if (!keepRunningAfterClose)
+        if (auto *recordings = app->getChatRecordings();
+            recordings && recordings->hasRecordings())
         {
-            if (auto *recordings = app->getChatRecordings();
-                recordings && recordings->hasRecordings())
-            {
-                event->ignore();
-                requestApplicationQuit();
-                return;
-            }
+            event->ignore();
+            requestApplicationQuit();
+            return;
         }
         app->getWindows()->save();
-        if (!keepRunningAfterClose)
-        {
-            app->getWindows()->closeAll();
-        }
+        app->getWindows()->closeAll();
     }
     else
     {
@@ -228,7 +223,7 @@ void Window::closeEvent(QCloseEvent *event)
 
     this->closed.invoke();
 
-    if (this->type_ == WindowType::Main && !keepRunningAfterClose)
+    if (this->type_ == WindowType::Main)
     {
         QApplication::exit();
     }
@@ -237,11 +232,62 @@ void Window::closeEvent(QCloseEvent *event)
 void Window::addLayout()
 {
     auto *layout = new QVBoxLayout();
+    if (this->type_ == WindowType::Main)
+    {
+        auto &updater = MuggyRinoUpdater::instance();
+        auto &notifications = getSettings()->muggyAutomaticUpdateChecks;
+        static QStringSetting dismissedVersion{
+            "/muggyrino/updates/dismissedVersion", {}};
 
-    layout->addWidget(this->notebook_);
+        auto *banner = new QFrame(this);
+        banner->setObjectName(QStringLiteral("muggyUpdateBanner"));
+        banner->setFrameShape(QFrame::StyledPanel);
+        banner->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        auto *bannerLayout = new QHBoxLayout(banner);
+        bannerLayout->setContentsMargins(10, 6, 8, 6);
+        bannerLayout->setSpacing(8);
+        auto *text = new QLabel(banner);
+        text->setTextFormat(Qt::PlainText);
+        text->setWordWrap(true);
+        auto font = text->font();
+        font.setBold(true);
+        text->setFont(font);
+        bannerLayout->addWidget(text, 1);
+        auto *view = new QPushButton(QStringLiteral("View update…"), banner);
+        bannerLayout->addWidget(view);
+        auto *dismiss = new QToolButton(banner);
+        dismiss->setText(QStringLiteral("×"));
+        dismiss->setToolTip(QStringLiteral("Dismiss this update"));
+        dismiss->setAccessibleName(dismiss->toolTip());
+        dismiss->setFocusPolicy(Qt::StrongFocus);
+        bannerLayout->addWidget(dismiss);
+        layout->addWidget(banner);
+
+        const auto refresh = [banner, text, &updater, &notifications] {
+            const auto version = updater.availableVersion();
+            text->setText(QStringLiteral("MuggyRino %1 is available").arg(version));
+            banner->setVisible(notifications.getValue() &&
+                               updater.hasCompatibleDownload() &&
+                               dismissedVersion.getValue() != version);
+        };
+        QObject::connect(view, &QPushButton::clicked, this, [this, &updater] {
+            updater.showDialog(this, false);
+        });
+        QObject::connect(dismiss, &QToolButton::clicked, this, [&updater] {
+            dismissedVersion = updater.availableVersion();
+            getSettings()->requestSave();
+        });
+        this->signalHolder_.managedConnect(updater.changed, refresh);
+        notifications.connect(refresh, this->signalHolder_, false);
+        dismissedVersion.connect(refresh, this->signalHolder_, false);
+        refresh();
+    }
+
+    layout->addWidget(this->notebook_, 1);
     this->getLayoutContainer()->setLayout(layout);
 
     layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
 
     this->notebook_->setAllowUserTabManagement(true);
     this->notebook_->setShowAddButton(true);
@@ -264,16 +310,15 @@ void Window::addCustomTitlebarButtons()
         },
         TitleBarButtonStyle::Settings);
 
-    auto *update = this->addTitleBarButton<PixmapButton>([] {});
-
-    initMoltorinoUpdateButton(*update, [] {}, this->signalHolder_);
-
     this->userLabel_ = this->addTitleBarLabel([this] {
         getApp()->getWindows()->showAccountSelectPopup(
             this->userLabel_->mapToGlobal(
                 this->userLabel_->rect().bottomLeft()));
     });
     this->userLabel_->setMinimumWidth(20 * this->scale());
+
+    auto *update = this->addTitleBarButton<PixmapButton>([] {});
+    initMoltorinoUpdateButton(*update, [] {}, this->signalHolder_);
 
     this->streamerModeTitlebarIcon_ =
         this->addTitleBarButton<PixmapButton>([this] {
@@ -588,6 +633,17 @@ void Window::addShortcuts()
              quickSwitcher->show();
              return "";
          }},
+        {"openPowerCommandPalette",
+         [this](std::vector<QString>) -> QString {
+             showPowerCommandPalette(this);
+             return {};
+         }},
+        {"runPowerCommand",
+         [this](const std::vector<QString> &arguments) -> QString {
+             return arguments.size() == 1
+                        ? runPowerCommandHotkey(this, arguments.front())
+                        : QStringLiteral("Choose a user command in the Command Palette.");
+         }},
         {"quit",
          [](std::vector<QString>) -> QString {
              requestApplicationQuit();
@@ -800,6 +856,16 @@ void Window::addMenuBar()
     prevTab->setShortcuts({QKeySequence("Meta+Shift+Tab")});
     connect(prevTab, &QAction::triggered, this, [this] {
         this->notebook_->selectPreviousTab();
+    });
+    windowMenu->addSeparator();
+    windowMenu->addAction(QStringLiteral("Command Palette…"), this, [this] {
+        showPowerCommandPalette(this);
+    });
+    windowMenu->addAction(QStringLiteral("Saved Messages…"), this, [this] {
+        SavedMessagesDialog::showFor(this);
+    });
+    windowMenu->addAction(QStringLiteral("My Message Actions…"), this, [this] {
+        showCustomMessageActionsEditor(this, getApp()->getPaths().miscDirectory);
     });
 
     QMenu *helpMenu = mainMenu->addMenu(QString("Help"));

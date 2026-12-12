@@ -11,6 +11,7 @@
 class QCheckBox;
 class QComboBox;
 class QFormLayout;
+class QHideEvent;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -33,6 +34,10 @@ public:
 
     void onShow() override;
     bool filterElements(const QString &query) override;
+    void flushThemeEdits();
+
+protected:
+    void hideEvent(QHideEvent *event) override;
 
 private:
     void buildUi();
@@ -43,6 +48,7 @@ private:
     QWidget *buildShareTab();
 
     void reloadProfiles(const QString &preferredKey = {});
+    void updateProfilePicker(const QString &preferredKey);
     bool confirmProfileChange();
     void loadSelectedProfile();
     void loadProfileIntoControls();
@@ -55,7 +61,7 @@ private:
     void duplicateProfile();
     void renameProfile();
     void deleteProfile();
-    bool saveCustomProfile(bool apply);
+    bool saveCustomProfile(bool rememberUndo = true);
     void resetDraft();
 
     void chooseWallpaper();
@@ -65,9 +71,11 @@ private:
     void suggestWallpaperPalette();
     void markColorEdited(const QString &role);
     void buildPalette();
+    void borrowThemeParts();
 
     void exportThemeFile();
     void importThemeFile();
+    void importLegacyAppearance();
     void createThemeCode();
     void importThemeCode();
     void prepareSharedTheme(std::function<void(QJsonObject, bool)> ready);
@@ -84,10 +92,12 @@ private:
 
     ThemeCustomizationProfile profile_;
     ThemeCustomizationProfile savedProfile_;
+    std::optional<ThemeCustomizationProfile> undoProfile_;
     QString selectedKey_;
     QString selectedPath_;
     bool selectedCustom_ = false;
     bool loadingControls_ = false;
+    bool switchingTheme_ = false;
     bool wallpaperPreparing_ = false;
     bool transferBusy_ = false;
     std::uint64_t profileGeneration_ = 0;
@@ -99,11 +109,9 @@ private:
 
     QComboBox *profileBox_{};
     QLabel *profileKind_{};
-    QPushButton *useButton_{};
     QPushButton *duplicateButton_{};
     QPushButton *renameButton_{};
     QPushButton *deleteButton_{};
-    QPushButton *saveButton_{};
     QPushButton *resetButton_{};
     QPushButton *cancelWallpaperButton_{};
     ThemePreviewWidget *preview_{};
@@ -112,8 +120,10 @@ private:
     QWidget *interfaceEditor_{};
     QWidget *typographyEditor_{};
     QLabel *readability_{};
+    QPushButton *fixChatContrastButton_{};
     QLabel *status_{};
     QTimer *statusAnimation_{};
+    QTimer *themeSaveTimer_{};
     QString statusText_;
     int statusDots_ = 0;
     QCheckBox *chatTextFollowsText_{};
@@ -181,6 +191,7 @@ private:
     QPushButton *importCodeButton_{};
     QPushButton *exportFileButton_{};
     QPushButton *importFileButton_{};
+    QPushButton *importLegacyButton_{};
     QCheckBox *shareWallpaper_{};
 };
 

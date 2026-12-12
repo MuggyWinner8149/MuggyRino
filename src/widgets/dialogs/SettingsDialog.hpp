@@ -9,13 +9,15 @@
 #include <pajlada/settings/setting.hpp>
 #include <QFrame>
 #include <QPushButton>
-#include <QStackedLayout>
 #include <QVBoxLayout>
 #include <QWidget>
 
 #include <functional>
 
+class QComboBox;
 class QLineEdit;
+class QScrollArea;
+class QStackedWidget;
 
 namespace chatterino {
 
@@ -41,27 +43,30 @@ enum class SettingsDialogPreference {
     BotBadge,
 };
 
+struct HighlightMatch;
+
 class SettingsDialog : public BaseWindow
 {
     SettingsDialog(QWidget *parent);
 
 public:
     static void showDialog(SettingsDialogPreference preferredTab =
-                               SettingsDialogPreference::NoPreference);
+                               SettingsDialogPreference::NoPreference,
+                           const HighlightMatch *recordedRule = nullptr);
+    void showCustomizationPage();
 
 protected:
-    void scaleChangedEvent(float newDpi) override;
     void showEvent(QShowEvent *) override;
 
 private:
     void refresh();
 
     void initUi();
+    void updateSettingsGeometry();
     SettingsDialogTab *tab(SettingsTabId id);
     void addTabs();
     void addTab(std::function<SettingsPage *()> page, const QString &name,
                 const QString &iconPath, SettingsTabId id = {},
-                float iconOpticalScale = 1.0F,
                 Qt::Alignment alignment = Qt::AlignTop);
     void selectTab(SettingsDialogTab *tab, const bool byUser = true);
     void selectTab(SettingsTabId id);
@@ -71,22 +76,23 @@ private:
 
     void onOkClicked();
     void onCancelClicked();
+    void flushThemeEdits();
     void addShortcuts() override;
     void setSearchPlaceholderText();
 
     struct {
-        QWidget *tabContainerContainer{};
+        QScrollArea *tabScroll{};
         QVBoxLayout *tabContainer{};
-        QStackedLayout *pageStack{};
+        QScrollArea *pageScroll{};
+        QStackedWidget *pageStack{};
         QPushButton *okButton{};
         QPushButton *cancelButton{};
         QLineEdit *search{};
+        QComboBox *textSize{};
     } ui_;
     std::vector<SettingsDialogTab *> tabs_;
     SettingsDialogTab *selectedTab_{};
     SettingsDialogTab *lastSelectedByUser_{};
-    float dpi_ = 1.0F;
-
     friend class SettingsDialogTab;
 };
 

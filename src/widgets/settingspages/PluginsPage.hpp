@@ -20,6 +20,7 @@ class PluginsPage : public SettingsPage
 {
 public:
     PluginsPage();
+    bool filterElements(const QString &query) override;
 
 private:
     void rebuildContent();

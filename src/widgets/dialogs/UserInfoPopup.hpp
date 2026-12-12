@@ -4,29 +4,35 @@
 
 #pragma once
 
+#include "controllers/commands/builtin/twitch/ModVipActions.hpp"
 #include "singletons/Paths.hpp"
 #include "providers/twitch/TwitchNameHistory.hpp"
 #include "widgets/BaseWindow.hpp"
 #include "widgets/DraggablePopup.hpp"
+#include "widgets/dialogs/UsercardAppearance.hpp"
 
 #include <pajlada/signals/scoped-connection.hpp>
 #include <pajlada/signals/signal.hpp>
 #include <QColor>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QPixmap>
 #include <QPointer>
 #include <QSize>
 #include <QString>
 #include <QStringList>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <utility>
 #include <vector>
 
 class QCheckBox;
+class QDialog;
 class QHBoxLayout;
 class QKeyEvent;
 class QLabel;
@@ -34,6 +40,7 @@ class QMenu;
 class QMovie;
 class QPushButton;
 class QStackedWidget;
+class QToolButton;
 class QWidget;
 
 namespace chatterino {
@@ -62,6 +69,8 @@ class UserBadgesView;
 class UserLogsView;
 class UserRolesView;
 class UsercardBanner;
+enum class GqlUsercardHistoryError;
+struct MoltorinoAuthToken;
 
 class UserInfoPopup final : public DraggablePopup
 {
@@ -76,7 +85,8 @@ public:
 
     void setData(const QString &name, const ChannelPtr &channel);
     void setData(const QString &name, const ChannelPtr &contextChannel,
-                 const ChannelPtr &openingChannel);
+                 const ChannelPtr &openingChannel,
+                 const MessagePtr &badgeSource = {});
     void setYouTubeData(const MessagePtr &message,
                         const YouTubeAuthor &author,
                         const ChannelPtr &contextChannel,
@@ -87,6 +97,7 @@ public:
 
 protected:
     bool event(QEvent *event) override;
+    bool eventFilter(QObject *object, QEvent *event) override;
     void themeChangedEvent() override;
     void scaleChangedEvent(float scale) override;
     void windowDeactivationEvent() override;
@@ -120,6 +131,11 @@ private:
     int heightBeforeBadges_ = 0;
     int heightWithBadges_ = 0;
     void refreshBadgeCountStyle();
+    UsercardAppearance currentAppearance() const;
+    void applyCardAppearance();
+    void showCardAppearance();
+    std::optional<UsercardAppearance> appearancePreview_;
+    QPointer<QDialog> appearanceDialog_;
     void refitToContent();
     bool refitPending_ = false;
     QSize lastRefitMinimum_;
@@ -148,20 +164,22 @@ private:
     void showActivityPage(ActivityPage page);
     void updateUsercardMessagesVisibility();
     void resetUsercardMessageLoader();
-    void updateLoadMoreMessagesButton();
+    void reloadUsercardMessagesForContextChange();
     bool canLoadMoreUsercardMessages() const;
     void maybeStartUsercardMessageAutoLoad();
-    void requestMoreUsercardMessages(bool enableLazyLoadOnSuccess);
+    void requestMoreUsercardMessages();
     void maybeLoadMoreUsercardMessagesFromScroll();
+    void setUsercardMessagesError(GqlUsercardHistoryError error);
     void fetchMoreUsercardMessages(int emptyPageSkipsLeft,
-                                   bool enableLazyLoadOnSuccess);
+                                   const MoltorinoAuthToken &auth);
     void updateNotes();
     void refreshSevenTVUserButtonVisibility();
     void resetNameHistory();
-    bool applyCachedNameHistory();
+    bool canRequestNameHistory() const;
     void updateNameHistoryButton();
-    void showNameHistoryMenu();
-    void openNameHistoryMenu(const QString &statusText = {});
+    void showNameHistoryMenu(bool refresh = false);
+    void openNameHistoryMenu();
+    void updateNameHistoryMenu();
     void requestNameHistory();
     void updateUsercardStatusIcons();
     void resetUsercardInfoRows();
@@ -182,6 +200,8 @@ private:
     void setTargetLocallyHidden(bool hidden);
     void setTargetIgnoringHighlights(bool ignored);
     void refreshLocalUserActions();
+    bool canUseProfileTools() const;
+    void refreshProfileTools();
     QString highlightIdentity() const;
     QString notesUserKey() const;
     MessagePlatform targetMessagePlatform() const;
@@ -203,10 +223,46 @@ private:
     void updateKickUserData();
     void onKickProfilePictureClick(Qt::MouseButton button);
     QString showProfilePictureContextMenu();
+    struct RoleActionContext {
+        ChannelPtr channel;
+        QString roomId;
+        QString roomLogin;
+        QString actorId;
+        QString actorLogin;
+        QString targetId;
+        QString targetLogin;
+        uint64_t generation = 0;
+        bool owner = false;
+        bool leadModerator = false;
+        bool hasSavedAccount = false;
+
+        bool canManage(commands::ModVipAction action) const;
+        bool operator==(const RoleActionContext &) const = default;
+    };
+
+    std::optional<RoleActionContext> currentRoleActionContext() const;
     bool canShowRoleManagementMenu() const;
+    void populateRoleManagementMenu(QMenu &menu);
     void showRoleManagementMenu(QWidget *anchor = nullptr);
-    void runRoleManagementCommand(const QString &command,
-                                  const QString &actionText);
+    void refreshInlineRoleStatus(
+        bool force = false,
+        std::optional<commands::ModVipAction> confirmedChange = std::nullopt);
+    void updateInlineRoleButtons();
+    void openInlineRoleToggle(std::size_t index);
+    void confirmRoleManagementAction(
+        commands::ModVipAction action,
+        std::optional<bool> expectedStatus = std::nullopt);
+    void openArtistRolesManager(const RoleActionContext &expected);
+    void showRoleManagementStatus(const QString &message, bool error = true);
+    std::optional<uint64_t> verifiedRoleTargetGeneration_;
+    QString verifiedRoleTargetLogin_;
+    std::array<PixmapButton *, 3> inlineRoleButtons_{};
+    std::optional<RoleActionContext> inlineRoleContext_;
+    commands::UsercardRoleStatus inlineRoleStatus_;
+    uint64_t inlineRoleRequest_ = 0;
+    bool inlineRoleLoading_ = false;
+    QPointer<QDialog> roleConfirmation_;
+    bool roleActionInFlight_ = false;
 
     QStringView platformName() const;
 
@@ -269,20 +325,23 @@ private:
     int seventvUserRequestGeneration_ = 0;
     bool seventvUserLookupInFlight_ = false;
     bool seventvUserLookupFinished_ = false;
-    QString nameHistoryLogin_;
-    std::vector<TwitchNameHistoryEntry> nameHistoryEntries_;
+    QString nameHistoryVerifiedLogin_;
+    std::optional<TwitchNameHistory> nameHistory_;
     QPointer<QMenu> nameHistoryMenu_;
     uint64_t nameHistoryRequestGeneration_ = 0;
     bool nameHistoryLoading_ = false;
-    bool nameHistoryLoaded_ = false;
+    bool nameHistoryCached_ = false;
+    bool nameHistoryFailed_ = false;
     ChannelPtr usercardMessagesChannel_;
     QString usercardMessagesCursor_;
-    QString usercardMessagesError_;
+    QStringList usercardMessagesVisitedCursors_;
+    std::optional<GqlUsercardHistoryError> usercardMessagesError_;
+    QDeadlineTimer usercardMessagesRetryAfter_;
     uint64_t usercardMessagesRequestGeneration_ = 0;
+    qreal usercardPreviousScrollValue_ = 0;
+    int usercardMessagesFailedAttempts_ = 0;
     bool usercardMessagesLoading_ = false;
     bool usercardMessagesHasNextPage_ = true;
-    bool usercardMessagesLazyLoadEnabled_ = false;
-    bool usercardMessagesAuthRequired_ = false;
 
     QString kickUserSlug_;
     QPointer<QWidget> moderationReasonPopup_;
@@ -325,11 +384,8 @@ private:
     class TimeoutWidget;
     struct {
         PixmapButton *avatarButton = nullptr;
+        QToolButton *profileTools = nullptr;
         PixmapButton *localizedNameCopyButton = nullptr;
-        QHBoxLayout *identityHeader = nullptr;
-        QHBoxLayout *handleLayout = nullptr;
-        QWidget *handleRow = nullptr;
-        int localizedNameIndex = 0;
 
         Label *nameLabel = nullptr;
         LabelButton *nameHistoryButton = nullptr;
@@ -368,9 +424,9 @@ private:
 
         MarkdownLabel *notesPreview = nullptr;
 
-        Label *noMessagesLabel = nullptr;
+        QLabel *messageHistoryStatus = nullptr;
         ChannelView *latestMessages = nullptr;
-        LabelButton *loadMoreMessages = nullptr;
+        QPushButton *loadMoreMessages = nullptr;
         QStackedWidget *activityStack = nullptr;
         QWidget *messagesPage = nullptr;
         ModeratorCommentsView *commentsView = nullptr;

@@ -3,7 +3,15 @@
 #include "singletons/Theme.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 
+#ifdef Q_OS_MACOS
+#    include "util/MacOsHelpers.h"
+#endif
+
 #include <QFrame>
+#include <QStyle>
+#include <QVariantAnimation>
+
+#include <algorithm>
 
 namespace {
 
@@ -35,13 +43,22 @@ public:
     {
     }
 
-    void setSelected(bool selected)
+    void setSelected(bool selected, bool animate = false)
     {
         if (this->selected == selected)
         {
             return;
         }
         this->selected = selected;
+        if (this->selectionAnimation_)
+        {
+            this->selectionAnimation_->stop();
+        }
+        this->selectionProgress_ = 1.0;
+        if (selected && animate && this->isVisible())
+        {
+            this->playSelectionAnimation();
+        }
         this->invalidateContent();
     }
 
@@ -62,13 +79,60 @@ protected:
         if (this->selected)
         {
             painter.setPen({getTheme()->tabs.selected.line.regular, 1});
-            painter.drawLine(this->rect().topLeft() + QPoint{0, 1},
-                             this->rect().topRight() + QPoint{0, 1});
+            const qreal center = this->rect().center().x();
+            const qreal inset = (1.0 - this->selectionProgress_) * center;
+            painter.drawLine(QPointF(inset, 1),
+                             QPointF(this->rect().right() - inset, 1));
         }
     }
 
+    void hideEvent(QHideEvent *event) override
+    {
+        if (this->selectionAnimation_)
+        {
+            this->selectionAnimation_->stop();
+            this->selectionProgress_ = 1.0;
+            this->invalidateContent();
+        }
+        LabelButton::hideEvent(event);
+    }
+
 private:
+    void playSelectionAnimation()
+    {
+        const auto duration = this->style()->styleHint(
+            QStyle::SH_Widget_Animation_Duration, nullptr, this);
+        if (duration <= 0)
+        {
+            return;
+        }
+#ifdef Q_OS_MACOS
+        if (macOSPrefersReducedMotion())
+        {
+            return;
+        }
+#endif
+        if (!this->selectionAnimation_)
+        {
+            this->selectionAnimation_ = new QVariantAnimation(this);
+            this->selectionAnimation_->setStartValue(0.28);
+            this->selectionAnimation_->setEndValue(1.0);
+            this->selectionAnimation_->setEasingCurve(QEasingCurve::OutCubic);
+            QObject::connect(this->selectionAnimation_,
+                             &QVariantAnimation::valueChanged, this,
+                             [this](const QVariant &value) {
+                                 this->selectionProgress_ = value.toReal();
+                                 this->invalidateContent();
+                             });
+        }
+        this->selectionProgress_ = this->selectionAnimation_->startValue().toReal();
+        this->selectionAnimation_->setDuration(std::min(duration, 120));
+        this->selectionAnimation_->start();
+    }
+
     bool selected = false;
+    qreal selectionProgress_ = 1.0;
+    QVariantAnimation *selectionAnimation_ = nullptr;
 };
 }
 
@@ -111,8 +175,9 @@ int MicroNotebook::addPage(QWidget *page, QString name)
                          this->layout.setCurrentIndex(index);
                      });
     QObject::connect(&this->layout, &QStackedLayout::currentChanged, pageButton,
-                     [pageButton, index](int currentIndex) {
-                         pageButton->setSelected(index == currentIndex);
+                     [this, pageButton, index](int currentIndex) {
+                         pageButton->setSelected(index == currentIndex,
+                                                 this->selectionAnimationEnabled_);
                      });
     pageButton->setSelected(this->layout.currentIndex() == index);
 
@@ -134,6 +199,11 @@ void MicroNotebook::setShowHeader(bool showHeader)
 {
     this->topWidget->setVisible(showHeader);
     this->horizontalSeparator->setVisible(showHeader);
+}
+
+void MicroNotebook::setSelectionAnimationEnabled(bool enabled)
+{
+    this->selectionAnimationEnabled_ = enabled;
 }
 
 }

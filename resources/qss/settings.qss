@@ -1,87 +1,208 @@
-* {
-    font-size: 14px;
-    font-family: "Segoe UI";
-}
-
-QCheckBox::indicator {
-    width: 14px;
-    height: 14px;
-}
-
-chatterino--ComboBox {
-    width: 120px;
-}
-
 #SettingsDialog {
-    background: #222222;
+    background: @background@;
+}
+
+#settingsSidebar, #settingsNavigation {
+    background: @surface@;
 }
 
 QScrollArea {
     border: none;
 }
 
-QScrollArea QFrame {
+QScrollBar {
+    background: transparent;
     border: none;
+    margin: 0;
 }
 
-QComboBox QFrame {
-    background: #545454;
-    border: 1px solid #4FC3F7;
+QScrollBar:vertical {
+    width: 9px;
 }
 
-chatterino--SettingsDialog chatterino--SettingsDialogTab {
-    font-family: "Segoe UI";
-    font-size: 14;
+QScrollBar:horizontal {
+    height: 9px;
 }
 
-chatterino--SettingsPage #generalSettingsScrollContent {
-    background: #222222;
+QScrollBar::handle {
+    background: transparent;
+    border-radius: 4px;
 }
 
-#generalSettingsScrollContent > QWidget {
-    background: #222222;
+QScrollBar::handle:vertical {
+    min-height: 24px;
 }
 
-#generalSettingsScrollContent > QWidget#qt_scrollarea_viewport,
+QScrollBar::handle:horizontal {
+    min-width: 24px;
+}
+
+QScrollBar[recentlyScrolled="true"]::handle,
+QScrollBar::handle:hover, QScrollBar::handle:pressed, QScrollBar::handle:focus {
+    background: @border@;
+}
+
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: transparent;
+}
+
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0;
+    height: 0;
+    border: none;
+    background: transparent;
+}
+
+#generalSettingsScrollContent,
+#generalSettingsScrollContent > QWidget,
 #generalSettingsScrollContent > QWidget#qt_scrollarea_viewport > QWidget {
-    background: #222222;
-}
-
-chatterino--SettingsPage QToolTip {
-    padding: 2px;
-    background-color: #333333;
-    border: 1px solid #545454;
-    color: #ffffff;
+    background: @background@;
 }
 
 chatterino--PageHeader {
     margin-bottom: 12px;
 }
 
+QCheckBox {
+    spacing: 8px;
+}
+
+QCheckBox::indicator, QRadioButton::indicator {
+    width: 16px;
+    height: 16px;
+}
+
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox,
+QPlainTextEdit, QTextEdit, QAbstractItemView {
+    background: @surface@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 4px;
+    selection-background-color: @selectionSurface@;
+    selection-color: @text@;
+}
+
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {
+    padding: 4px 7px;
+    min-height: 18px;
+}
+
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QPlainTextEdit:focus, QTextEdit:focus, QAbstractItemView:focus {
+    border-color: @accent@;
+}
+
+QComboBox QFrame {
+    background: @raisedSurface@;
+    border: 1px solid @border@;
+}
+
+QPushButton {
+    background: @raisedSurface@;
+    color: @text@;
+    border: 1px solid @border@;
+    border-radius: 4px;
+    padding: 4px 9px;
+}
+
+QPushButton:hover, QPushButton:pressed {
+    background: @selectionSurface@;
+}
+
+QPushButton:focus {
+    border-color: @accent@;
+}
+
+QLabel:disabled, QCheckBox:disabled, QRadioButton:disabled,
+QLineEdit:disabled, QComboBox:disabled, QPushButton:disabled,
+QSlider:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {
+    color: @disabledText@;
+}
+
+QPushButton#settingsDone {
+    background: @selectionSurface@;
+    border-color: @accent@;
+    font-weight: 600;
+}
+
+QPushButton#settingsNavigationTab {
+    background: transparent;
+    border-color: transparent;
+    border-radius: 4px;
+    text-align: left;
+    padding: 5px 9px;
+}
+
+QPushButton#settingsNavigationTab:checked, QPushButton#settingsNavigationTab:checked:hover {
+    background: @selectionSurface@;
+    color: @accent@;
+}
+
+QPushButton#settingsNavigationTab:hover {
+    background: @raisedSurface@;
+}
+
+QPushButton#settingsNavigationTab:focus {
+    border-color: @accent@;
+}
+
+QTabWidget::pane {
+    background: @surface@;
+    border: 1px solid @border@;
+    top: -1px;
+}
+
+QTabBar::tab {
+    background: @raisedSurface@;
+    color: @mutedText@;
+    border: 1px solid @border@;
+    padding: 5px 9px;
+}
+
+QTabBar::tab:selected, QTabBar::tab:hover {
+    background: @selectionSurface@;
+    color: @text@;
+}
+
+QTabBar::tab:disabled {
+    color: @disabledText@;
+}
+
+QHeaderView::section {
+    background: @raisedSurface@;
+    color: @text@;
+    border: 1px solid @border@;
+    padding: 4px 7px;
+}
+
+QToolTip {
+    padding: 4px 7px;
+    background: @raisedSurface@;
+    border: 1px solid @border@;
+    color: @text@;
+}
+
 chatterino--TitleLabel {
-    font-family: "Segoe UI light";
-    font-size: 24px;
-    color: #4FC3F7; /* Should this be same as accent color? */
+    font-size: @titleSize@pt;
+    font-weight: 600;
+    color: @text@;
 }
 
 chatterino--SubtitleLabel {
-    font-family: "Segoe UI light";
-    font-size: 16px;
-    color: #4FC3F7; /* Should this be same as accent color? */
+    font-size: @subtitleSize@pt;
+    font-weight: 600;
+    color: @text@;
 }
 
-chatterino--DescriptionLabel {
-    color: #999999;
+chatterino--DescriptionLabel, QLabel#description {
+    color: @mutedText@;
 }
 
 QLabel#description {
-    color: #999999;
     padding-left: 10px;
 }
 
 chatterino--NavigationLabel {
-    font-family: "Segoe UI light";
-    font-size: 15px;
-    color: #999999;
-    padding: 2px 7px;
+    color: @mutedText@;
+    padding: 3px 7px;
 }

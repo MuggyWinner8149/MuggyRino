@@ -7,6 +7,8 @@
 #include <optional>
 #include <vector>
 
+class QJsonValue;
+
 namespace chatterino {
 
 constexpr int TWITCH_NAME_HISTORY_LIMIT = 50;
@@ -25,6 +27,15 @@ struct TwitchNameHistory {
 };
 
 QString normalizeTwitchNameHistoryLogin(const QString &login);
+bool isTwitchNameHistoryUserId(QStringView userId);
+
+namespace detail {
+
+std::optional<TwitchNameHistory> parseTwitchNameHistoryResponse(
+    const QJsonValue &response, const QString &userId,
+    const QString &confirmedCurrentLogin);
+
+}  // namespace detail
 
 std::optional<TwitchNameHistory> getCachedTwitchNameHistory(
     const QString &userId, const QString &expectedCurrentLogin);

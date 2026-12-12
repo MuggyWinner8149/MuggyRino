@@ -197,7 +197,7 @@ public:
         getApp()->getPlugins()->openLibrariesFor(plugin);
     }
 
-    static std::map<QString, std::unique_ptr<Plugin>> &plugins()
+    static std::map<QString, AnyPlugin> &plugins()
     {
         return getApp()->getPlugins()->plugins_;
     }
@@ -233,7 +233,7 @@ protected:
             auto temp = std::make_unique<Plugin>("test", luaL_newstate(), meta,
                                                  plugindir);
             this->rawpl = temp.get();
-            plugins.insert({"test", std::move(temp)});
+            plugins.emplace(QStringLiteral("test"), std::move(temp));
         }
 
         // XXX: this skips PluginController::load()

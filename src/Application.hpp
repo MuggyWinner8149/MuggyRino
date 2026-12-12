@@ -19,7 +19,6 @@ class TikTokChatServer;
 namespace automod {
 class AutoModReviewController;
 }
-class MoltorinoDailyMessage;
 class Args;
 class TwitchIrcServer;
 class ITwitchIrcServer;
@@ -250,7 +249,6 @@ private:
     std::unique_ptr<KickChatServer> kickChatServer;
     std::unique_ptr<YouTubeChatServer> youtubeChatServer;
     std::unique_ptr<TikTokChatServer> tiktokChatServer;
-    std::unique_ptr<MoltorinoDailyMessage> dailyMessage;
 #ifdef CHATTERINO_HAVE_PLUGINS
     std::unique_ptr<PluginController> plugins;
 #endif

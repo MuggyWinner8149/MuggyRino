@@ -2,10 +2,12 @@
 
 #include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
+#include <QFont>
 #include <QString>
 #include <QWidget>
 
 #include <cstdint>
+#include <optional>
 
 class QPushButton;
 class QScrollArea;
@@ -32,7 +34,8 @@ public:
     /// Loads the profile without showing the view, so the global badge count
     /// can be shown on the usercard.
     void prefetch();
-    void refreshStyle(float scale);
+    void refreshStyle(float scale,
+                      const std::optional<QFont> &detailFont = std::nullopt);
     void openProfile() const;
 
     /// How many global Twitch badges the user owns, or -1 when unknown.

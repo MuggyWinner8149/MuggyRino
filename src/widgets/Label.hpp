@@ -8,6 +8,10 @@
 #include "widgets/BaseWidget.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
+#include <QColor>
+#include <QFont>
+
+#include <optional>
 
 class QFontMetricsF;
 
@@ -26,6 +30,7 @@ public:
 
     FontStyle getFontStyle() const;
     void setFontStyle(FontStyle style);
+    void setTextAppearance(QFont font, const QColor &color);
 
     bool getCentered() const;
     void setCentered(bool centered);
@@ -66,6 +71,8 @@ protected:
     bool shouldElide_ = false;
 
     QString elidedText_;
+    std::optional<QFont> fontOverride_;
+    QColor textColorOverride_;
 
     pajlada::Signals::SignalHolder connections_;
 };

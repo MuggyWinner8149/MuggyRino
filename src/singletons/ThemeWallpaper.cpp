@@ -59,6 +59,67 @@ bool isThemeWallpaperId(const QString &id)
     return pattern.match(id).hasMatch();
 }
 
+QString managedThemeWallpaperDirectory(const QString &themesDirectory)
+{
+    if (themesDirectory.isEmpty())
+    {
+        return {};
+    }
+    const QFileInfo themes(themesDirectory);
+    if (!themes.isDir() || themes.isSymLink())
+    {
+        return {};
+    }
+    const auto path =
+        QDir(themes.canonicalFilePath()).filePath(QStringLiteral("Wallpapers"));
+    const QFileInfo directory(path);
+    if (!directory.isDir() || directory.isSymLink())
+    {
+        return {};
+    }
+    return directory.canonicalFilePath() == path ? path : QString();
+}
+
+QString resolveThemeWallpaperSource(const QString &source,
+                                    const QString &themesDirectory)
+{
+    if (source.isEmpty() || source.contains(QChar::Null))
+    {
+        return {};
+    }
+    if (source.startsWith(QStringLiteral(":/themes/wallpapers/")) &&
+        QDir::cleanPath(source) == source && QFileInfo(source).isFile())
+    {
+        return source;
+    }
+
+    const auto directory = managedThemeWallpaperDirectory(themesDirectory);
+    if (directory.isEmpty() || source.startsWith(u':'))
+    {
+        return {};
+    }
+    const QFileInfo file(QDir(themesDirectory).filePath(source));
+    if (!file.isFile() || file.isSymLink() || file.size() <= 0 ||
+        file.size() > THEME_BACKGROUND_BYTES)
+    {
+        return {};
+    }
+    const auto canonical = file.canonicalFilePath();
+    if (canonical.isEmpty() || QFileInfo(canonical).path() != directory)
+    {
+        return {};
+    }
+    const auto suffix = file.suffix().toLower();
+    if (suffix != QStringLiteral("png") && suffix != QStringLiteral("jpeg") &&
+        suffix != QStringLiteral("jpg") && suffix != QStringLiteral("webp") &&
+        suffix != QStringLiteral("gif") && suffix != QStringLiteral("bmp") &&
+        suffix != QStringLiteral("webm"))
+    {
+        return {};
+    }
+    return canonical;
+}
+
 ThemeWallpaperData prepareThemeWallpaper(const QByteArray &bytes,
                                          std::stop_token cancellation)
 {
@@ -259,8 +320,23 @@ QString storeThemeWallpaper(const ThemeWallpaperData &data,
                 : data.error;
         return {};
     }
-    QDir directory(
-        QDir(themesDirectory).filePath(QStringLiteral("Wallpapers")));
+    const QFileInfo themes(themesDirectory);
+    const QDir themeDirectory(themes.canonicalFilePath());
+    const auto wallpaperFolderName = QStringLiteral("Wallpapers");
+    if (!themes.isDir() || themes.isSymLink() ||
+        (!QFileInfo::exists(themeDirectory.filePath(wallpaperFolderName)) &&
+         !themeDirectory.mkdir(wallpaperFolderName)))
+    {
+        *error = QStringLiteral("Couldn't create a managed background folder.");
+        return {};
+    }
+    const auto managedPath = managedThemeWallpaperDirectory(themesDirectory);
+    if (managedPath.isEmpty())
+    {
+        *error = QStringLiteral("The managed background folder is unavailable.");
+        return {};
+    }
+    const QDir directory(managedPath);
     const auto digest =
         QCryptographicHash::hash(data.bytes, QCryptographicHash::Sha256)
             .toHex()
@@ -268,10 +344,11 @@ QString storeThemeWallpaper(const ThemeWallpaperData &data,
     const auto path = directory.filePath(
         QStringLiteral("wallpaper-%1.%2")
             .arg(QString::fromLatin1(digest), data.extension));
-    if (!directory.mkpath(QStringLiteral(".")))
+    const QFileInfo destination(path);
+    if (destination.isSymLink() ||
+        (destination.exists() && !destination.isFile()))
     {
-        *error =
-            QStringLiteral("Moltorino couldn't create its background folder.");
+        *error = QStringLiteral("The managed background path is unavailable.");
         return {};
     }
     QFile existing(path);
@@ -294,8 +371,13 @@ QString storeThemeWallpaper(const ThemeWallpaperData &data,
 
 QString themeWallpaperUploadId(const QString &managedSource)
 {
-    QFile file(managedSource + QStringLiteral(".kappa"));
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 64)
+    const QFileInfo sidecar(managedSource + QStringLiteral(".kappa"));
+    if (!sidecar.isFile() || sidecar.isSymLink() || sidecar.size() > 64)
+    {
+        return {};
+    }
+    QFile file(sidecar.filePath());
+    if (!file.open(QIODevice::ReadOnly))
     {
         return {};
     }
@@ -309,7 +391,12 @@ bool saveThemeWallpaperUploadId(const QString &managedSource, const QString &id)
     {
         return false;
     }
-    QSaveFile file(managedSource + QStringLiteral(".kappa"));
+    const QFileInfo sidecar(managedSource + QStringLiteral(".kappa"));
+    if (sidecar.isSymLink() || (sidecar.exists() && !sidecar.isFile()))
+    {
+        return false;
+    }
+    QSaveFile file(sidecar.filePath());
     const auto bytes = id.toLatin1();
     return file.open(QIODevice::WriteOnly) &&
            file.write(bytes) == bytes.size() && file.commit();
@@ -321,15 +408,20 @@ QString findThemeWallpaper(const QString &id, const QString &themesDirectory)
     {
         return {};
     }
-    const QDir directory(
-        QDir(themesDirectory).filePath(QStringLiteral("Wallpapers")));
+    const auto managedPath = managedThemeWallpaperDirectory(themesDirectory);
+    if (managedPath.isEmpty())
+    {
+        return {};
+    }
+    const QDir directory(managedPath);
     for (const auto &entry :
          directory.entryInfoList({QStringLiteral("wallpaper-*.webp.kappa"),
                                   QStringLiteral("wallpaper-*.webm.kappa")},
                                  QDir::Files | QDir::NoSymLinks))
     {
-        const auto path = entry.absoluteFilePath().chopped(6);
-        if (themeWallpaperUploadId(path) == id && QFile::exists(path))
+        const auto path = resolveThemeWallpaperSource(
+            entry.absoluteFilePath().chopped(6), themesDirectory);
+        if (!path.isEmpty() && themeWallpaperUploadId(path) == id)
         {
             if (isThemeVideo(path))
             {

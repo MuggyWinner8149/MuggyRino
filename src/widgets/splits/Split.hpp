@@ -6,6 +6,7 @@
 
 #include "common/Aliases.hpp"
 #include "common/Channel.hpp"
+#include "common/ChatAppearance.hpp"
 #include "widgets/BaseWidget.hpp"
 #include "widgets/splits/SplitCommon.hpp"
 
@@ -22,6 +23,7 @@
 #include <QWidget>
 
 #include <memory>
+#include <string>
 
 namespace chatterino {
 
@@ -72,6 +74,18 @@ public:
     ChannelPtr getChannel() const;
     ChannelPtr getSelectedChannel() const;
     void setChannel(IndirectChannel newChannel);
+
+    bool canCustomizeChat() const;
+    QString roomPresetKey() const;
+    const ChatAppearance &chatAppearance() const;
+    void setChatAppearance(ChatAppearance appearance);
+    ChatAppearance appearanceAtScope(ChatAppearanceScope scope) const;
+    const ChatAppearance &effectiveChatAppearance() const;
+    void setAppearanceAtScope(ChatAppearanceScope scope,
+                             ChatAppearance appearance);
+    QString appearanceSource(int ChatAppearance::*field) const;
+    void toggleReadingView();
+    bool readingViewEnabled() const;
 
     void setFilters(const QList<QUuid> ids);
     QList<QUuid> getFilters() const;
@@ -150,6 +164,9 @@ private:
     SplitOverlay *ensureOverlay();
     SplitInput *ensureInput();
     void applyScaleToLazyChild(BaseWidget *widget) const;
+    void updateChatAppearance();
+    qreal chatControlIconScale() const;
+    void updateChatControlIcons();
     void initializeInputConnections();
     void setSendWaitStatus(QString text);
     void channelNameUpdated(const QString &newChannelName);
@@ -201,6 +218,11 @@ private:
     void clearTwitchFeatureState();
 
     IndirectChannel channel_;
+    std::string appearanceChannelKey_;
+    ChatAppearance chatAppearance_;
+    ChatAppearance splitAppearance_;
+    ChatAppearance effectiveAppearance_;
+    bool readingView_ = false;
 
     bool moderationMode_{};
     bool isTopRightSplit_{};

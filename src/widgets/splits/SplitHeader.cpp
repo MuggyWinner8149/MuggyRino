@@ -31,10 +31,12 @@
 #include "providers/twitch/TwitchUsers.hpp"
 #include "providers/youtube/YouTubeChannel.hpp"
 #include "singletons/Fonts.hpp"
+#include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/StreamerMode.hpp"
 #include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
+#include "util/Clipboard.hpp"
 #include "util/FormatTime.hpp"
 #include "util/Helpers.hpp"
 #include "util/LayoutHelper.hpp"
@@ -44,31 +46,55 @@
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/ChannelManagementDialog.hpp"
 #include "widgets/dialogs/ChatAutomationDialog.hpp"
+#include "widgets/dialogs/ChatTriageTools.hpp"
+#include "widgets/dialogs/CrossChatTools.hpp"
+#include "widgets/dialogs/RoomReviewDialog.hpp"
+#include "widgets/dialogs/RoomToolsDialog.hpp"
+#include "widgets/dialogs/LocalChatHistoryDialog.hpp"
+#include "widgets/dialogs/PowerCommandPalette.hpp"
+#include "widgets/dialogs/SavedMessagesDialog.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/helper/AutoModReviewBar.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/helper/CommonTexts.hpp"
 #include "widgets/Label.hpp"
+#include "widgets/settingspages/BackendBindings.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 #include "widgets/TooltipWidget.hpp"
 #include "widgets/Window.hpp"
 
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDrag>
 #include <QFontMetrics>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPainter>
 #include <QPointer>
+#include <QPushButton>
 #include <QResizeEvent>
 #include <QScopeGuard>
+#include <QSignalBlocker>
+#include <QToolButton>
+#include <QToolTip>
 #include <QUrl>
+#include <QVBoxLayout>
+#include <QWidgetAction>
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
+#include <span>
 #include <utility>
 
 namespace {
@@ -85,6 +111,389 @@ constexpr const int ADD_SPLIT_BUTTON_WIDTH = 16;
 
 // 5 minutes
 constexpr const qint64 THUMBNAIL_MAX_AGE_MS = 5LL * 60 * 1000;
+
+struct AppearanceChoice {
+    int value;
+    const char *label;
+};
+
+struct AppearanceControl {
+    const char *id;
+    const char *label;
+    int ChatAppearance::*field;
+    std::span<const AppearanceChoice> choices;
+};
+
+constexpr AppearanceChoice TEXT_SIZES[] = {
+    {85, "85%"}, {100, "100%"}, {115, "115%"}, {130, "130%"}, {150, "150%"},
+};
+constexpr AppearanceChoice LINE_SPACING[] = {
+    {2, "Comfortable"},
+    {4, "Roomy"},
+    {6, "Extra roomy"},
+};
+constexpr AppearanceChoice BADGE_SIZES[] = {
+    {75, "75%"},
+    {100, "100%"},
+    {125, "125%"},
+    {150, "150%"},
+};
+constexpr AppearanceChoice EMOTE_MOTION[] = {{1, "Still"}};
+constexpr AppearanceChoice BACKGROUND_DIMMING[] = {
+    {25, "25%"},
+    {50, "50%"},
+    {75, "75%"},
+    {100, "Hide image"},
+};
+constexpr AppearanceChoice CONTROL_ICON_SIZES[] = {
+    {80, "Small"},
+    {100, "Medium"},
+    {120, "Large"},
+};
+constexpr AppearanceControl APPEARANCE_CONTROLS[] = {
+    {"textSize", "Chat text size", &ChatAppearance::textSize, TEXT_SIZES},
+    {"timestampSize", "Timestamp size", &ChatAppearance::timestampSize,
+     TEXT_SIZES},
+    {"lineSpacing", "Line spacing", &ChatAppearance::lineSpacing, LINE_SPACING},
+    {"badgeSize", "Chat badge size", &ChatAppearance::badgeSize, BADGE_SIZES},
+    {"stillEmotes", "Emote motion", &ChatAppearance::stillEmotes, EMOTE_MOTION},
+    {"backgroundDimming", "Background dimming",
+     &ChatAppearance::backgroundDimming, BACKGROUND_DIMMING},
+    {"iconSize", "Control icon size", &ChatAppearance::iconSize,
+     CONTROL_ICON_SIZES},
+};
+
+constexpr QLatin1String CHAT_LOOK_FORMAT("muggyrino-chat-look");
+constexpr qsizetype MAX_CHAT_LOOK_LENGTH = 4096;
+
+QString encodeChatLook(const ChatAppearance &appearance)
+{
+    QJsonObject values;
+    const auto normalized = appearance.normalized();
+    for (const auto &control : APPEARANCE_CONTROLS)
+    {
+        if (const int value = normalized.*control.field; value != 0)
+        {
+            values.insert(QLatin1String(control.id), value);
+        }
+    }
+    if (values.isEmpty())
+    {
+        return {};
+    }
+    return QString::fromUtf8(
+        QJsonDocument(QJsonObject{{QStringLiteral("format"), QString(CHAT_LOOK_FORMAT)},
+                                  {QStringLiteral("version"), 1},
+                                  {QStringLiteral("appearance"), values}})
+            .toJson(QJsonDocument::Compact));
+}
+
+std::optional<ChatAppearance> decodeChatLook(const QString &encoded)
+{
+    if (encoded.size() > MAX_CHAT_LOOK_LENGTH)
+    {
+        return std::nullopt;
+    }
+    const auto document = QJsonDocument::fromJson(encoded.toUtf8());
+    const auto root = document.object();
+    if (!document.isObject() ||
+        root.value(QStringLiteral("format")).toString() != CHAT_LOOK_FORMAT ||
+        root.value(QStringLiteral("version")).toInt() != 1)
+    {
+        return std::nullopt;
+    }
+    const auto values = root.value(QStringLiteral("appearance")).toObject();
+    ChatAppearance appearance;
+    for (const auto &control : APPEARANCE_CONTROLS)
+    {
+        const auto value = values.value(QLatin1String(control.id));
+        if (value.isUndefined())
+        {
+            continue;
+        }
+        const auto choice = std::ranges::find(
+            control.choices, value.toInt(), &AppearanceChoice::value);
+        if (choice == control.choices.end())
+        {
+            return std::nullopt;
+        }
+        appearance.*control.field = choice->value;
+    }
+    return appearance == ChatAppearance{} ? std::nullopt
+                                         : std::optional(appearance);
+}
+
+void showChatLookNotice(QWidget *parent, const QString &message)
+{
+    auto *dialog = new QMessageBox(QMessageBox::Information,
+                                   QStringLiteral("Chat look"), message,
+                                   QMessageBox::Ok, parent);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setTextFormat(Qt::PlainText);
+    dialog->open();
+}
+
+void copyChatLook(Split &split)
+{
+    const auto encoded = encodeChatLook(split.effectiveChatAppearance());
+    if (encoded.isEmpty())
+    {
+        showChatLookNotice(
+            split.window(),
+            QStringLiteral("Choose a setting in Customize this chat to create a look you can copy."));
+        return;
+    }
+    crossPlatformCopy(encoded);
+    QToolTip::showText(QCursor::pos(), QStringLiteral("Chat look copied"),
+                       &split);
+}
+
+ChatterinoSetting<QStringList> &pinnedAppearanceControls()
+{
+    static ChatterinoSetting<QStringList> setting{
+        "/muggyrino/appearance/pinnedControls", {}};
+    return setting;
+}
+
+bool hasPinnedAppearanceControls()
+{
+    const auto pins = pinnedAppearanceControls().getValue();
+    return std::ranges::any_of(APPEARANCE_CONTROLS, [&](const auto &control) {
+        return pins.contains(QLatin1String(control.id));
+    });
+}
+
+class ChatAppearanceEditor : public QWidget
+{
+public:
+    ChatAppearanceEditor(Split *split, QWidget *parent,
+                         const QString &controlLabel = {},
+                         bool pinnedOnly = false)
+        : QWidget(parent)
+        , split_(split)
+        , scope_(new QComboBox(this))
+        , reset_(new QPushButton(this))
+        , limited_(!controlLabel.isEmpty() || pinnedOnly)
+    {
+        auto *layout = new QFormLayout(this);
+        layout->setContentsMargins(12, 8, 12, 8);
+        layout->setRowWrapPolicy(QFormLayout::DontWrapRows);
+        this->scope_->setAccessibleName("Apply changes to");
+        this->scope_->setToolTip("Settings for this split take priority over "
+                                 "channel and global settings.");
+        auto *scopeLabel = new QLabel("Apply changes to", this);
+        scopeLabel->setBuddy(this->scope_);
+        layout->addRow(scopeLabel, this->scope_);
+        this->refreshScopes(ChatAppearanceScope::Channel);
+
+        const auto pins = pinnedAppearanceControls().getValue();
+        for (const auto &control : APPEARANCE_CONTROLS)
+        {
+            if ((!controlLabel.isEmpty() &&
+                 controlLabel != QLatin1String(control.label)) ||
+                (pinnedOnly && !pins.contains(QLatin1String(control.id))))
+            {
+                continue;
+            }
+            this->addControl(*layout, control);
+        }
+        layout->addRow(this->reset_);
+        connect(this->scope_, &QComboBox::currentIndexChanged, this,
+                &ChatAppearanceEditor::sync);
+        this->connections_.managedConnect(split->channelChanged, [this] {
+            this->refreshScopes(this->selectedScope());
+            this->sync();
+        });
+        connect(this->reset_, &QPushButton::clicked, this, [this] {
+            if (!this->split_)
+            {
+                return;
+            }
+            const auto scope = this->selectedScope();
+            auto appearance = this->split_->appearanceAtScope(scope);
+            for (const auto &row : this->rows_)
+            {
+                appearance.*row.control->field = 0;
+            }
+            this->split_->setAppearanceAtScope(scope, appearance);
+            this->sync();
+        });
+        this->sync();
+    }
+
+    void focusControl()
+    {
+        if (this->rows_.size() == 1)
+        {
+            this->rows_.front().combo->setFocus();
+        }
+        else
+        {
+            this->scope_->setFocus();
+        }
+    }
+
+    void sync()
+    {
+        if (!this->split_)
+        {
+            this->setEnabled(false);
+            return;
+        }
+        const auto scope = this->selectedScope();
+        const auto appearance = this->split_->appearanceAtScope(scope);
+        const auto effective = this->split_->effectiveChatAppearance();
+        const auto pins = pinnedAppearanceControls().getValue();
+        bool canReset = false;
+        for (const auto &row : this->rows_)
+        {
+            const auto field = row.control->field;
+            canReset |= appearance.*field != 0;
+            const QSignalBlocker comboBlocker(row.combo);
+            row.combo->setCurrentIndex(
+                std::max(0, row.combo->findData(appearance.*field)));
+            const auto effectiveIndex = row.combo->findData(effective.*field);
+            row.combo->setToolTip(
+                QStringLiteral("Current in this split: %1 (%2)")
+                    .arg(row.combo->itemText(std::max(0, effectiveIndex)),
+                         this->split_->appearanceSource(field)));
+
+            const QSignalBlocker pinBlocker(row.pin);
+            const bool pinned = pins.contains(QLatin1String(row.control->id));
+            row.pin->setChecked(pinned);
+            row.pin->setText(pinned ? QStringLiteral("Unpin")
+                                    : QStringLiteral("Pin"));
+            row.pin->setAccessibleName(QStringLiteral("%1 %2").arg(
+                row.pin->text(), QLatin1String(row.control->label)));
+        }
+        this->reset_->setEnabled(canReset);
+        this->reset_->setText(
+            this->limited_ ? QStringLiteral("Reset shown controls")
+            : scope == ChatAppearanceScope::Channel
+                ? QStringLiteral("Reset this chat")
+            : scope == ChatAppearanceScope::Split
+                ? QStringLiteral("Reset this split")
+                : QStringLiteral("Reset everywhere overrides"));
+    }
+
+private:
+    struct Row {
+        const AppearanceControl *control;
+        QComboBox *combo;
+        QToolButton *pin;
+    };
+
+    ChatAppearanceScope selectedScope() const
+    {
+        return static_cast<ChatAppearanceScope>(
+            this->scope_->currentData().toInt());
+    }
+
+    void refreshScopes(ChatAppearanceScope preferred)
+    {
+        using Scope = ChatAppearanceScope;
+        const QSignalBlocker block(this->scope_);
+        this->scope_->clear();
+        this->scope_->addItem("Everywhere",
+                              static_cast<int>(Scope::Everywhere));
+        if (this->split_ && this->split_->canCustomizeChat())
+        {
+            this->scope_->addItem("This channel",
+                                  static_cast<int>(Scope::Channel));
+        }
+        this->scope_->addItem("This split only",
+                              static_cast<int>(Scope::Split));
+        const auto index = this->scope_->findData(static_cast<int>(preferred));
+        this->scope_->setCurrentIndex(index == -1 ? this->scope_->count() - 1
+                                                  : index);
+    }
+
+    void addControl(QFormLayout &layout, const AppearanceControl &control)
+    {
+        auto *field = new QWidget(this);
+        auto *fieldLayout = new QHBoxLayout(field);
+        fieldLayout->setContentsMargins(0, 0, 0, 0);
+        auto *combo = new QComboBox(field);
+        combo->setAccessibleName(QLatin1String(control.label));
+        combo->addItem("Inherit", 0);
+        for (const auto &choice : control.choices)
+        {
+            combo->addItem(QLatin1String(choice.label), choice.value);
+        }
+        fieldLayout->addWidget(combo, 1);
+
+        auto *pin = new QToolButton(field);
+        pin->setCheckable(true);
+        pin->setToolTip("Show this control in the pinned appearance menu");
+        pin->setEnabled(getSettings()->isSaveEnabled());
+        pin->setMinimumWidth(
+            pin->fontMetrics().horizontalAdvance(QStringLiteral("Unpin")) + 12);
+        fieldLayout->addWidget(pin);
+        auto *caption = new QLabel(QLatin1String(control.label), this);
+        caption->setBuddy(combo);
+        layout.addRow(caption, field);
+        this->rows_.push_back({&control, combo, pin});
+
+        connect(combo, &QComboBox::activated, this,
+                [this, combo, field = control.field](int index) {
+                    if (!this->split_)
+                    {
+                        return;
+                    }
+                    const auto scope = this->selectedScope();
+                    auto appearance = this->split_->appearanceAtScope(scope);
+                    appearance.*field = combo->itemData(index).toInt();
+                    this->split_->setAppearanceAtScope(scope, appearance);
+                    this->sync();
+                });
+        connect(pin, &QToolButton::toggled, this,
+                [this, id = QString::fromLatin1(control.id)](bool checked) {
+                    auto &setting = pinnedAppearanceControls();
+                    auto pins = setting.getValue();
+                    pins.removeAll(id);
+                    if (checked)
+                    {
+                        pins.append(id);
+                    }
+                    setting.setValue(pins);
+                    getSettings()->requestSave();
+                    this->sync();
+                });
+    }
+
+    QPointer<Split> split_;
+    QComboBox *scope_;
+    QPushButton *reset_;
+    bool limited_;
+    std::vector<Row> rows_;
+    pajlada::Signals::SignalHolder connections_;
+};
+
+void showAppearanceDialog(Split *split, const QString &controlLabel)
+{
+    auto *dialog = new QDialog(split->window());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(controlLabel.isEmpty()
+                               ? QStringLiteral("Customize this chat")
+                               : controlLabel);
+    dialog->setPalette(getTheme()->palette);
+    auto *layout = new QVBoxLayout(dialog);
+    auto *editor = new ChatAppearanceEditor(split, dialog, controlLabel);
+    layout->addWidget(editor);
+    auto *hint = new QLabel("Changes apply as you choose a value. Hover over a "
+                            "control to see the current setting in this split.",
+                            dialog);
+    hint->setWordWrap(true);
+    layout->addWidget(hint);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog,
+                     &QDialog::close);
+    QObject::connect(split, &QObject::destroyed, dialog, &QDialog::close);
+    layout->addWidget(buttons);
+    dialog->resize(410, dialog->sizeHint().height());
+    dialog->show();
+    editor->focusControl();
+}
 
 int streamThumbnailHeight()
 {
@@ -703,6 +1112,7 @@ void SplitHeader::initializeLayout()
 
     this->dropdownButton_ =
         new DrawnButton(DrawnButton::Symbol::Kebab, {}, this);
+    this->dropdownButton_->setAccessibleName("Split menu");
 
     /// XXX: this never gets disconnected
     QObject::connect(this->dropdownButton_, &Button::leftMousePress, this,
@@ -923,12 +1333,78 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
                     this->split_, [this] {
                         this->split_->showSearch(false);
                     });
+    menu->addAction("Saved messages…", this->split_, [split = this->split_] {
+        SavedMessagesDialog::showFor(split->window());
+    });
+    menu->addAction("Command Palette…",
+                    h->getDisplaySequence(HotkeyCategory::Window, "openPowerCommandPalette"),
+                    this->split_, [split = this->split_] {
+        if (auto *window = qobject_cast<Window *>(split->window()))
+        {
+            showPowerCommandPalette(window, {}, split);
+        }
+    });
+    menu->addAction("Catch up in this split…", this->split_,
+                    [split = this->split_] { showChatCatchUp(split); });
+    menu->addAction("Personal inbox…", this->split_,
+                    [split = this->split_] { showPersonalInbox(split->window()); });
+    menu->addAction("Action availability…", this->split_,
+                    [split = this->split_] { showActionAvailability(split); });
+    auto *roomTools = menu->addMenu(QStringLiteral("Room tools"));
+    roomTools->addAction(QStringLiteral("Role preset…"), this->split_,
+                         [split = this->split_] { showRoomPreset(split); })
+        ->setEnabled(!this->split_->roomPresetKey().isEmpty());
+    roomTools->addAction(QStringLiteral("Quick replies…"), this->split_,
+                         [split = this->split_] { showRoomReplies(split); });
+    roomTools->addAction(QStringLiteral("Catch up across rooms…"), this->split_,
+                         [split = this->split_] { showGroupCatchUp(split->window()); });
+    roomTools->addAction(QStringLiteral("Cross-room review queue…"), this->split_,
+                         [split = this->split_] { showRoomReviewQueue(split->window()); });
+    auto selected = this->split_->getSelectedChannel();
+    if (selected->getType() == Channel::Type::Twitch && !selected->isEmpty())
+    {
+        menu->addAction("Local chat history…", this->split_,
+                        [split = this->split_, name = selected->getName()] {
+                            auto *dialog = new LocalChatHistoryDialog(
+                                name, getApp()->getPaths().messageLogDirectory,
+                                split);
+                            const auto *theme = getTheme();
+                            auto palette = theme->palette;
+                            palette.setColor(QPalette::Window,
+                                             theme->window.background);
+                            palette.setColor(QPalette::WindowText,
+                                             theme->window.text);
+                            palette.setColor(QPalette::Base,
+                                             theme->messages.backgrounds.regular);
+                            palette.setColor(QPalette::Text,
+                                             theme->messages.textColors.regular);
+                            dialog->setPalette(palette);
+                            dialog->show();
+                        });
+        const auto &profileDirectory = getApp()->getPaths().miscDirectory;
+        if (BackendBindings::hasSavedBindingForChannel(profileDirectory,
+                                                       selected->getName()))
+        {
+            menu->addAction(
+                "Backend binding…", this->split_,
+                [split = this->split_, profileDirectory,
+                 name = selected->getName()] {
+                    const auto current = split->getSelectedChannel();
+                    if (current->getType() == Channel::Type::Twitch &&
+                        current->getName() == name)
+                    {
+                        BackendBindings::showSavedBindingForChannel(
+                            profileDirectory, name, split);
+                    }
+                });
+        }
+    }
     menu->addAction("Set filters",
                     h->getDisplaySequence(HotkeyCategory::Split, "pickFilters"),
                     this->split_, &Split::setFiltersDialog);
+    this->addChatAppearanceMenu(*menu);
     menu->addSeparator();
 
-    auto selected = this->split_->getSelectedChannel();
     auto *twitchChannel = dynamic_cast<TwitchChannel *>(selected.get());
     auto *kickChannel = dynamic_cast<KickChannel *>(selected.get());
     auto *youtubeChannel = dynamic_cast<YouTubeChannel *>(selected.get());
@@ -1274,6 +1750,173 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     menu->addMenu(moreMenu);
 
     return menu;
+}
+
+void showChatAppearanceEditor(Split *split, const QString &controlLabel)
+{
+    if (split != nullptr)
+    {
+        showAppearanceDialog(split, controlLabel);
+    }
+}
+
+void showPasteChatLookDialog(Split &split, const QString &encoded)
+{
+    const auto appearance = decodeChatLook(encoded);
+    if (!appearance)
+    {
+        showChatLookNotice(
+            split.window(),
+            QStringLiteral("Copy a chat look in MuggyRino, then paste it here."));
+        return;
+    }
+
+    auto *dialog = new QDialog(split.window());
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowTitle(QStringLiteral("Paste chat look"));
+    dialog->setPalette(getTheme()->palette);
+    auto *layout = new QVBoxLayout(dialog);
+    const auto channel = split.getChannel();
+    auto *info = new QLabel(channel && !channel->isEmpty()
+                               ? QStringLiteral("Choose the copied settings to apply to %1.")
+                                     .arg(channel->getDisplayName())
+                               : QStringLiteral("Choose the copied settings to apply to this split."),
+                           dialog);
+    info->setTextFormat(Qt::PlainText);
+    info->setWordWrap(true);
+    layout->addWidget(info);
+
+    using Scope = ChatAppearanceScope;
+    auto *scope = new QComboBox(dialog);
+    scope->setAccessibleName(QStringLiteral("Apply chat look to"));
+    scope->addItem(QStringLiteral("This split only"), static_cast<int>(Scope::Split));
+    if (split.canCustomizeChat() && getSettings()->isSaveEnabled())
+    {
+        scope->addItem(QStringLiteral("This channel"), static_cast<int>(Scope::Channel));
+    }
+    layout->addWidget(scope);
+
+    struct Choice {
+        int ChatAppearance::*field;
+        int value;
+        QCheckBox *checkbox;
+    };
+    std::vector<Choice> choices;
+    auto *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Ok | QDialogButtonBox::Cancel, dialog);
+    auto *apply = buttons->button(QDialogButtonBox::Ok);
+    apply->setText(QStringLiteral("Apply look"));
+    for (const auto &control : APPEARANCE_CONTROLS)
+    {
+        const int value = (*appearance).*control.field;
+        const auto choice = std::ranges::find(control.choices, value,
+                                               &AppearanceChoice::value);
+        if (choice == control.choices.end())
+        {
+            continue;
+        }
+        const auto caption = QStringLiteral("%1 · %2").arg(
+            QLatin1String(control.label), QLatin1String(choice->label));
+        auto *row = new QHBoxLayout;
+        auto *checkbox = new QCheckBox(dialog);
+        checkbox->setAccessibleName(caption);
+        checkbox->setToolTip(caption);
+        checkbox->setChecked(true);
+        auto *label = new QLabel(caption, dialog);
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        label->setBuddy(checkbox);
+        row->addWidget(checkbox, 0, Qt::AlignTop);
+        row->addWidget(label, 1);
+        choices.push_back({control.field, value, checkbox});
+        layout->addLayout(row);
+    }
+    for (const auto &choice : choices)
+    {
+        QObject::connect(choice.checkbox, &QCheckBox::toggled, dialog,
+                         [choices, apply] {
+                             apply->setEnabled(std::ranges::any_of(
+                                 choices, [](const auto &item) {
+                                     return item.checkbox->isChecked();
+                                 }));
+                         });
+    }
+
+    auto *status = new QLabel(dialog);
+    status->setWordWrap(true);
+    layout->addWidget(status);
+    layout->addWidget(buttons);
+    const QPointer<Split> target(&split);
+    const auto originalChat = split.getChannel();
+    QObject::connect(&split, &QObject::destroyed, dialog, &QDialog::close);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog,
+                     &QDialog::reject);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, dialog,
+                     [target, originalChat, choices, scope, status, dialog] {
+                         if (!target || target->getChannel() != originalChat)
+                         {
+                             status->setText(QStringLiteral(
+                                 "The chat changed. Open Paste chat look again in the room you want."));
+                             return;
+                         }
+                         const auto destination =
+                             static_cast<Scope>(scope->currentData().toInt());
+                         if (destination == Scope::Channel &&
+                             (!target->canCustomizeChat() ||
+                              !getSettings()->isSaveEnabled()))
+                         {
+                             status->setText(QStringLiteral(
+                                 "Choose This split only to apply the look here."));
+                             return;
+                         }
+                         auto existing = target->appearanceAtScope(destination);
+                         for (const auto &item : choices)
+                         {
+                             if (item.checkbox->isChecked())
+                             {
+                                 existing.*item.field = item.value;
+                             }
+                         }
+                         target->setAppearanceAtScope(destination, existing);
+                         dialog->accept();
+                     });
+    dialog->resize(370, dialog->sizeHint().height());
+    dialog->open();
+}
+
+void SplitHeader::addChatAppearanceMenu(QMenu &menu)
+{
+    const auto addForm = [&](const QString &title, bool pinnedOnly) {
+        auto *submenu = menu.addMenu(title);
+        auto *editorAction = new QWidgetAction(submenu);
+        auto *editor =
+            new ChatAppearanceEditor(this->split_, submenu, {}, pinnedOnly);
+        QObject::connect(submenu, &QMenu::aboutToShow, editor,
+                         &ChatAppearanceEditor::sync);
+        editorAction->setDefaultWidget(editor);
+        submenu->addAction(editorAction);
+    };
+    addForm("Customize this chat", false);
+    auto *transfer = menu.addMenu(QStringLiteral("Copy or paste chat look"));
+    transfer->addAction(QStringLiteral("Copy appearance choices"), this->split_,
+                        [split = this->split_] { copyChatLook(*split); });
+    transfer->addAction(
+        QStringLiteral("Paste chat look…"), this->split_,
+        [split = this->split_] { showPasteChatLookDialog(*split, getClipboardText()); });
+    if (hasPinnedAppearanceControls())
+    {
+        addForm("Pinned appearance controls", true);
+    }
+    auto *readingView =
+        menu.addAction("Temporary reading view",
+                       getApp()->getHotkeys()->getDisplaySequence(
+                           HotkeyCategory::Split, "toggleReadingView"),
+                       this->split_, &Split::toggleReadingView);
+    readingView->setCheckable(true);
+    readingView->setChecked(this->split_->readingViewEnabled());
+    readingView->setToolTip(
+        "Larger text, extra spacing, still emotes and a "
+        "dimmer background in this split until you switch it off or close it.");
 }
 
 std::unique_ptr<QMenu> SplitHeader::createChatModeMenu()
@@ -1642,6 +2285,17 @@ void SplitHeader::scaleChangedEvent(float scale)
 
     this->addButton_->setFixedWidth(addSplitWidth);
     this->updateAutoModLayout();
+}
+
+void SplitHeader::setControlIconScale(qreal scale)
+{
+    for (auto *button : std::initializer_list<Button *>{
+             this->dropdownButton_, this->addButton_, this->followButton_,
+             this->manageChannelButton_, this->moderationButton_,
+             this->recordingButton_, this->chattersButton_})
+    {
+        button->setIconScale(scale);
+    }
 }
 
 void SplitHeader::resetSharedChatFilter()

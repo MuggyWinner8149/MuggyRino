@@ -141,6 +141,13 @@ void SvgButton::paintContent(QPainter &painter)
     QPoint topLeft{actualPadding.width(), actualPadding.height()};
     QSize contentSize = this->size() - 2 * actualPadding;
     auto bounds = QRectF{topLeft, contentSize};
+    if (this->iconScale() != 1.0)
+    {
+        const auto center = bounds.center();
+        bounds.setSize(bounds.size() * this->iconScale());
+        bounds.moveCenter(center);
+        bounds = bounds.intersected(QRectF(this->rect()));
+    }
     this->svg_->render(&painter, bounds);
 
     if (this->color_.has_value())

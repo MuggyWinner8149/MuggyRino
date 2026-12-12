@@ -94,6 +94,18 @@ void Label::setFontStyle(FontStyle style)
     this->updateSize();
 }
 
+void Label::setTextAppearance(QFont font, const QColor &color)
+{
+    if (this->fontOverride_ == font && this->textColorOverride_ == color)
+    {
+        return;
+    }
+    this->fontOverride_ = std::move(font);
+    this->textColorOverride_ = color;
+    this->updateSize();
+    this->update();
+}
+
 void Label::scaleChangedEvent(float )
 {
     this->updateSize();
@@ -115,8 +127,14 @@ void Label::paintEvent(QPaintEvent * )
 
     auto metrics = this->getFontMetrics();
 
-    painter.setFont(
-        getApp()->getFonts()->getFont(this->getFontStyle(), this->scale()));
+    painter.setFont(this->fontOverride_
+                        ? *this->fontOverride_
+                        : getApp()->getFonts()->getFont(this->getFontStyle(),
+                                                       this->scale()));
+    if (this->textColorOverride_.isValid())
+    {
+        painter.setPen(this->textColorOverride_);
+    }
 
     QRectF textRect = this->textRect();
 
@@ -169,6 +187,10 @@ void Label::resizeEvent(QResizeEvent *event)
 
 QFontMetricsF Label::getFontMetrics() const
 {
+    if (this->fontOverride_)
+    {
+        return QFontMetricsF(*this->fontOverride_, this);
+    }
     return getApp()->getFonts()->getFontMetrics(this->fontStyle_,
                                                 this->scale());
 }

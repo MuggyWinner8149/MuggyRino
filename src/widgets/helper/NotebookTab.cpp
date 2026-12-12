@@ -50,6 +50,14 @@
 
 namespace chatterino {
 namespace {
+constexpr float TAB_LABEL_SCALE = 1.12F;
+
+IntSetting &defaultTabLabelSize()
+{
+    static IntSetting setting("/muggyrino/appearance/tabLabelSize", 100);
+    return setting;
+}
+
 // Translates the given rectangle by an amount in the direction to appear like the tab is selected.
 // For example, if location is Top, the rectangle will be translated in the negative Y direction,
 // or "up" on the screen, by amount.
@@ -348,6 +356,12 @@ NotebookTab::NotebookTab(Notebook *notebook, Role role)
         this->managedConnections_);
 
     this->setMouseTracking(true);
+    defaultTabLabelSize().connect([this] {
+        if (this->tabLabelSizeOverride_ == 0)
+        {
+            this->tabSizeChanged();
+        }
+    }, this->managedConnections_, false);
 
     if (this->role_ == Role::GroupHeader)
     {
@@ -360,6 +374,41 @@ NotebookTab::NotebookTab(Notebook *notebook, Role role)
     this->menu_.addAction("Rename Tab", [this]() {
         this->showRenameDialog();
     });
+
+    auto *labelSizeMenu = this->menu_.addMenu("Customize tab label");
+    for (const bool local : {false, true})
+    {
+        auto *scopeMenu = labelSizeMenu->addMenu(local ? "This tab only"
+                                                      : "All tabs");
+        const auto addSize = [this, scopeMenu, local](int value, const QString &label) {
+            auto *action = scopeMenu->addAction(label, this, [this, local, value] {
+                if (local)
+                {
+                    this->tabLabelSizeOverride_ = value;
+                    this->tabSizeChanged();
+                }
+                else
+                {
+                    defaultTabLabelSize().setValue(value);
+                    getSettings()->requestSave();
+                }
+            });
+            action->setCheckable(true);
+            QObject::connect(scopeMenu, &QMenu::aboutToShow, action,
+                             [this, action, local, value] {
+                action->setChecked(value == (local ? this->tabLabelSizeOverride_
+                                                  : defaultTabLabelSize().getValue()));
+            });
+        };
+        if (local)
+        {
+            addSize(0, QStringLiteral("Use all-tabs size"));
+        }
+        for (const int size : {85, 100, 115, 130})
+        {
+            addSize(size, QStringLiteral("%1%").arg(size));
+        }
+    }
 
     if (auto *recordings = getApp()->getChatRecordings())
     {
@@ -737,13 +786,21 @@ void NotebookTab::growWidth(int width)
     this->growWidth_ = width;
 }
 
+float NotebookTab::tabLabelScale() const
+{
+    const int percent = this->tabLabelSizeOverride_ != 0
+                            ? this->tabLabelSizeOverride_
+                            : defaultTabLabelSize().getValue();
+    return this->scale() * TAB_LABEL_SCALE * std::clamp(percent, 85, 130) / 100.F;
+}
+
 int NotebookTab::normalTabWidthForHeight(int height) const
 {
     float scale = this->scale();
     int width = 0;
 
-    auto metrics =
-        getApp()->getFonts()->getFontMetrics(FontStyle::UiTabs, scale);
+    auto metrics = getApp()->getFonts()->getFontMetrics(
+        FontStyle::UiTabs, this->tabLabelScale());
 
     float compactDivider = getCompactDivider(getSettings()->tabStyle);
     if (this->role_ == Role::GroupHeader)
@@ -1480,20 +1537,30 @@ void NotebookTab::updateHighlightState(const TabHighlight &highlight,
         return;
     }
 
+    const auto channelViewId = channelViewSource.getID();
+    if (newHighlightStyle == HighlightState::NewMessage)
+    {
+        if (!this->highlightEnabled_)
+        {
+            return;
+        }
+        if (this->highlightState_ == HighlightState::NewMessage)
+        {
+            const auto source = this->highlightSources_.find(channelViewId);
+            if (source != this->highlightSources_.end() &&
+                source->second.state == HighlightState::NewMessage)
+            {
+                // This split already contributes the unread state. Repeating it
+                // cannot change the tab or its group.
+                return;
+            }
+        }
+    }
+
     if (!this->shouldMessageHighlight(channelViewSource))
     {
         return;
     }
-
-    if (!this->highlightEnabled_ &&
-        newHighlightStyle == HighlightState::NewMessage)
-    {
-        return;
-    }
-
-    // message is highlighting unvisible tab
-
-    auto channelViewId = channelViewSource.getID();
 
     switch (newHighlightStyle)
     {
@@ -1614,8 +1681,9 @@ void NotebookTab::paintEvent(QPaintEvent *)
     QPainter painter(this);
     float scale = this->scale();
 
-    painter.setFont(app->getFonts()->getFont(FontStyle::UiTabs, scale));
-    auto metrics = app->getFonts()->getFontMetrics(FontStyle::UiTabs, scale);
+    const float labelScale = this->tabLabelScale();
+    painter.setFont(app->getFonts()->getFont(FontStyle::UiTabs, labelScale));
+    auto metrics = app->getFonts()->getFontMetrics(FontStyle::UiTabs, labelScale);
 
     int height = int(scale * NOTEBOOK_TAB_HEIGHT);
 

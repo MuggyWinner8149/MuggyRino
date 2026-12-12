@@ -1529,9 +1529,10 @@ void UnbanRequestsDialog::loadChatHistoryFor(const GqlUnbanRequest &request,
     }
     QPointer<UnbanRequestsDialog> self(this);
     TwitchGql::getUsercardMessagesBySender(
-        this->channelId_, request.requester.id, cursor, token,
+        this->channelId_, request.requester.id, cursor,
+        {.oauthToken = token, .clientId = twitchgql::detail::tvClientId()},
         [self, generation, requestId,
-         cursor](GqlUsercardMessagePage page) mutable {
+         cursor](GqlUsercardHistoryResult result) {
             if (!self || generation != self->queueGeneration_)
             {
                 return;
@@ -1543,6 +1544,36 @@ void UnbanRequestsDialog::loadChatHistoryFor(const GqlUnbanRequest &request,
             }
             auto &cache = it.value();
             cache.chatLoading = false;
+            if (const auto *error =
+                    std::get_if<GqlUsercardHistoryError>(&result))
+            {
+                switch (*error)
+                {
+                    case GqlUsercardHistoryError::AuthenticationRequired:
+                        cache.chatError = MoltorinoAuth::authExpiredMessage(
+                            "loading chat history");
+                        break;
+                    case GqlUsercardHistoryError::PermissionDenied:
+                        cache.chatError =
+                            "Twitch denied access to this channel’s chat history.";
+                        break;
+                    case GqlUsercardHistoryError::RateLimited:
+                        cache.chatError =
+                            "Twitch is receiving too many requests. Try again shortly.";
+                        break;
+                    case GqlUsercardHistoryError::Unavailable:
+                    case GqlUsercardHistoryError::RequestFailed:
+                        cache.chatError = "Twitch chat history is unavailable.";
+                        break;
+                }
+                if (requestId == self->selectedRequestId_)
+                {
+                    self->refreshDetailStatus();
+                }
+                return;
+            }
+
+            auto &page = std::get<GqlUsercardMessagePage>(result);
             cache.chatLoaded = true;
             cache.chatError.clear();
             for (auto &message : page.messages)
@@ -1563,24 +1594,6 @@ void UnbanRequestsDialog::loadChatHistoryFor(const GqlUnbanRequest &request,
             {
                 self->refreshDetailStatus();
                 self->rebuildChatHistory(!cursor.isEmpty());
-            }
-        },
-        [self, generation, requestId](const QString &error) {
-            if (!self || generation != self->queueGeneration_)
-            {
-                return;
-            }
-            auto it = self->detailCache_.find(requestId);
-            if (it == self->detailCache_.end())
-            {
-                return;
-            }
-            it->chatLoading = false;
-            it->chatError = MoltorinoAuth::normalizeAuthError(
-                "loading chat history", error);
-            if (requestId == self->selectedRequestId_)
-            {
-                self->refreshDetailStatus();
             }
         });
 }

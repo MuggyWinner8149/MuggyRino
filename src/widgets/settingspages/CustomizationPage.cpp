@@ -21,10 +21,10 @@
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -32,11 +32,14 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHideEvent>
+#include <QHeaderView>
 #include <QImageReader>
 #include <QInputDialog>
 #include <QJsonDocument>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLinearGradient>
 #include <QLineEdit>
@@ -48,6 +51,8 @@
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QSaveFile>
+#include <QScopedValueRollback>
+#include <QScrollArea>
 #include <QSet>
 #include <QShowEvent>
 #include <QSignalBlocker>
@@ -55,11 +60,13 @@
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QStyle>
+#include <QStyleHints>
 #include <QStyleOptionSlider>
 #include <QTabWidget>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QTextLayout>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -414,6 +421,179 @@ ThemeCustomizationProfile profileFromTheme(const ThemeDescriptor &descriptor,
                                                 descriptor.key);
 }
 
+struct BorrowedParts {
+    bool tabs = false;
+    bool chatText = false;
+    bool background = false;
+};
+
+QJsonObject withThemeColors(QJsonObject defaults, const QJsonObject &colors)
+{
+    for (auto it = defaults.begin(); it != defaults.end(); ++it)
+    {
+        const auto color = colors.value(it.key());
+        if (it->isObject())
+        {
+            it.value() = withThemeColors(it->toObject(), color.toObject());
+        }
+        else if (color.isString() && QColor(color.toString()).isValid())
+        {
+            it.value() = color;
+        }
+    }
+    return defaults;
+}
+
+QJsonObject resolvedThemeColors(const ThemeCustomizationProfile &profile,
+                                const QJsonObject &json)
+{
+    auto effective =
+        buildCustomizedTheme(profile).value(u"colors"_s).toObject();
+    if (customizationProfileFromTheme(json))
+    {
+        return effective;
+    }
+
+    const auto metadata = json.value(u"metadata"_s).toObject();
+    const auto fallbackName =
+        metadata.value(u"fallbackTheme"_s)
+            .toString(metadata.value(u"iconTheme"_s).toString() == u"dark"
+                          ? u"Light"_s
+                          : u"Dark"_s);
+    for (const auto &theme : getTheme()->availableThemeDescriptors())
+    {
+        if (!theme.custom &&
+            theme.key.compare(fallbackName, Qt::CaseInsensitive) == 0)
+        {
+            if (const auto fallback = getTheme()->themeJson(theme.key))
+            {
+                effective =
+                    withThemeColors(std::move(effective),
+                                    fallback->value(u"colors"_s).toObject());
+            }
+            break;
+        }
+    }
+    return withThemeColors(std::move(effective),
+                           json.value(u"colors"_s).toObject());
+}
+
+void replaceThemeColorGroup(QJsonObject &target, const QJsonObject &source,
+                            const QString &group, const QString &part)
+{
+    auto targetGroup = target.value(group).toObject();
+    targetGroup.insert(part, source.value(group).toObject().value(part));
+    target.insert(group, targetGroup);
+}
+
+ThemeCustomizationProfile mixThemeParts(ThemeCustomizationProfile current,
+                                        const QJsonObject &currentColors,
+                                        const ThemeCustomizationProfile &donor,
+                                        const QJsonObject &donorColors,
+                                        BorrowedParts parts)
+{
+    auto colors = currentColors;
+    if (parts.tabs)
+    {
+        colors.insert(u"tabs"_s, donorColors.value(u"tabs"_s));
+    }
+    if (parts.chatText)
+    {
+        current.chatText = nestedColor(
+            donorColors, {u"messages"_s, u"textColors"_s, u"regular"_s},
+            donor.effectiveChatText());
+        current.separateChatText =
+            current.separateChatText || current.chatText != current.text;
+        current.systemText = nestedColor(
+            donorColors, {u"messages"_s, u"textColors"_s, u"system"_s},
+            donor.systemText);
+        current.timestampText = nestedColor(
+            donorColors, {u"messages"_s, u"textColors"_s, u"timestamp"_s},
+            donor.timestampText);
+        replaceThemeColorGroup(colors, donorColors, u"messages"_s,
+                               u"textColors"_s);
+        replaceThemeColorGroup(colors, donorColors, u"overlayMessages"_s,
+                               u"textColors"_s);
+    }
+    if (parts.background)
+    {
+        current.chatBackground = donor.chatBackground;
+        current.wallpaperSource = donor.wallpaperSource;
+        current.wallpaperId = donor.wallpaperId;
+        current.wallpaperMode = donor.wallpaperMode;
+        current.wallpaperOpacity = donor.wallpaperOpacity;
+        current.wallpaperOverlayColor = donor.wallpaperOverlayColor;
+        current.wallpaperOverlayOpacity = donor.wallpaperOverlayOpacity;
+        current.wallpaperBlur = donor.wallpaperBlur;
+        current.wallpaperZoom = donor.wallpaperZoom;
+        current.wallpaperFocalX = donor.wallpaperFocalX;
+        current.wallpaperFocalY = donor.wallpaperFocalY;
+    }
+
+    current.originalColors = {};
+    current.originalGeneratedColors = {};
+    const auto generated =
+        buildCustomizedTheme(current).value(u"colors"_s).toObject();
+    if (parts.background)
+    {
+        replaceThemeColorGroup(colors, generated, u"messages"_s,
+                               u"backgrounds"_s);
+        replaceThemeColorGroup(colors, generated, u"overlayMessages"_s,
+                               u"backgrounds"_s);
+        replaceThemeColorGroup(colors, generated, u"overlayMessages"_s,
+                               u"background"_s);
+        replaceThemeColorGroup(colors, generated, u"splits"_s, u"background"_s);
+    }
+
+    // Retain the exact palette until the corresponding theme controls change.
+    current.originalColors = std::move(colors);
+    current.originalGeneratedColors = generated;
+    return current;
+}
+
+void appendThemeChanges(const QJsonObject &before, const QJsonObject &after,
+                        const QString &path, QTreeWidget &values)
+{
+    for (auto it = after.constBegin(); it != after.constEnd(); ++it)
+    {
+        const auto oldValue = before.value(it.key());
+        const auto label =
+            path.isEmpty() ? it.key() : path + u" / "_s + it.key();
+        if (it->isObject())
+        {
+            appendThemeChanges(oldValue.toObject(), it->toObject(), label,
+                               values);
+        }
+        else if (oldValue != it.value() &&
+                 (!it->isString() || !QColor(it->toString()).isValid() ||
+                  QColor(oldValue.toString()) != QColor(it->toString())))
+        {
+            const auto oldText = oldValue.toVariant().toString();
+            const auto newText = it->toVariant().toString();
+            auto *row = new QTreeWidgetItem(
+                &values, {label, oldText.isEmpty() ? u"None"_s : oldText,
+                          newText.isEmpty() ? u"None"_s : newText});
+            row->setToolTip(0, label);
+            row->setToolTip(1, oldText);
+            row->setToolTip(2, newText);
+        }
+    }
+}
+
+QJsonObject wallpaperDetails(const ThemeCustomizationProfile &profile)
+{
+    const auto metadata =
+        buildCustomizedTheme(profile).value(u"metadata"_s).toObject();
+    auto wallpaper = metadata.value(u"moltorino"_s)
+                         .toObject()
+                         .value(u"wallpaper"_s)
+                         .toObject();
+    wallpaper.insert(u"source"_s,
+                     wallpaperDisplayName(profile.wallpaperSource));
+    wallpaper.remove(u"id"_s);
+    return wallpaper;
+}
+
 QJsonObject appearanceEnvelope(const QJsonObject &theme)
 {
     return {
@@ -441,10 +621,43 @@ std::optional<ThemeImport> themeFromImport(const QByteArray &bytes,
     }
     auto root = document.object();
 
-    if (!root.contains(u"format"_s) && root.value(u"colors"_s).isObject() &&
-        customizationProfileFromTheme(root))
+    if (!root.contains(u"format"_s) && root.value(u"colors"_s).isObject())
     {
-        root = appearanceEnvelope(root);
+        if (customizationProfileFromTheme(root))
+        {
+            root = appearanceEnvelope(root);
+        }
+        else
+        {
+            const auto colors = root.value(u"colors"_s).toObject();
+            const auto window = colors.value(u"window"_s).toObject();
+            const auto messages = colors.value(u"messages"_s).toObject();
+            const QColor windowBackground(
+                window.value(u"background"_s).toString());
+            const QColor windowText(window.value(u"text"_s).toString());
+            const QColor chatBackground(messages.value(u"backgrounds"_s)
+                                            .toObject()
+                                            .value(u"regular"_s)
+                                            .toString());
+            if (windowBackground.isValid() && windowText.isValid() &&
+                chatBackground.isValid())
+            {
+                auto name = root.value(u"metadata"_s)
+                                .toObject()
+                                .value(u"name"_s)
+                                .toString()
+                                .trimmed();
+                if (name.isEmpty())
+                {
+                    name = fallbackName;
+                }
+                const auto base =
+                    windowBackground.lightnessF() > 0.5 ? u"Light"_s : u"Dark"_s;
+                return ThemeImport{customizationProfileFromClassicTheme(
+                                       root, name.left(100), base),
+                                   true, false};
+            }
+        }
     }
     const auto format = root.value(u"format"_s).toString();
     if (format == QString::fromLatin1(APPEARANCE_FORMAT))
@@ -492,6 +705,161 @@ std::optional<ThemeImport> themeFromImport(const QByteArray &bytes,
 
     *error = u"This is not a supported theme file."_s;
     return std::nullopt;
+}
+
+// Read only the specific, bounded files selected by the profile importer.
+constexpr qint64 LEGACY_FILE_LIMIT = 2 * 1024 * 1024;
+constexpr int LEGACY_THEME_LIMIT = 24;
+
+QByteArray readLegacyAppearanceFile(const QFileInfo &info, const QDir &parent)
+{
+    if (!info.isFile() || info.isSymLink() ||
+        info.canonicalPath() != parent.canonicalPath() ||
+        info.size() > LEGACY_FILE_LIMIT)
+    {
+        return {};
+    }
+    QFile file(info.absoluteFilePath());
+    if (!file.open(QIODevice::ReadOnly))
+    {
+        return {};
+    }
+    auto bytes = file.read(LEGACY_FILE_LIMIT + 1);
+    if (bytes.size() > LEGACY_FILE_LIMIT || !file.atEnd() ||
+        file.error() != QFileDevice::NoError ||
+        QFileInfo(info.absoluteFilePath()).isSymLink())
+    {
+        return {};
+    }
+    return bytes;
+}
+
+std::optional<QDir> legacySubdirectory(const QDir &root, const QString &name)
+{
+    const QFileInfo child(root.filePath(name));
+    if (!child.isDir() || child.isSymLink() ||
+        child.canonicalPath() != root.canonicalPath())
+    {
+        return std::nullopt;
+    }
+    return QDir(child.canonicalFilePath());
+}
+
+QJsonObject sanitizeLegacyColors(const QJsonObject &colors,
+                                const QJsonObject &expected)
+{
+    QJsonObject result;
+    for (auto it = expected.constBegin(); it != expected.constEnd(); ++it)
+    {
+        const auto value = colors.value(it.key());
+        if (it.value().isObject() && value.isObject())
+        {
+            result.insert(it.key(), sanitizeLegacyColors(
+                                        value.toObject(), it.value().toObject()));
+        }
+        else if (it.value().isString() && value.isString())
+        {
+            const QColor color(value.toString());
+            if (color.isValid())
+            {
+                result.insert(it.key(), color.name(QColor::HexArgb));
+            }
+        }
+    }
+    return result;
+}
+
+void sanitizeLegacyTheme(ThemeCustomizationProfile &profile)
+{
+    // Foreign paths and shared wallpaper IDs cannot cause a file read or
+    // network request through the local profile importer.
+    profile.wallpaperSource.clear();
+    profile.wallpaperId.clear();
+    static const auto expected =
+        buildCustomizedTheme({}).value(u"colors"_s).toObject();
+    profile.originalColors =
+        sanitizeLegacyColors(profile.originalColors, expected);
+    profile.originalGeneratedColors =
+        sanitizeLegacyColors(profile.originalGeneratedColors, expected);
+    if (std::ranges::none_of(Theme::builtInThemes, [&](const auto &theme) {
+            return theme.key == profile.baseTheme;
+        }))
+    {
+        profile.baseTheme = u"Dark"_s;
+    }
+}
+
+std::optional<ThemeCustomizationProfile> themeFromLegacySettings(
+    const QJsonObject &settings)
+{
+    const auto appearance = settings.value(u"appearance"_s).toObject();
+    const auto fontFamily = appearance.value(u"currentFontFamily"_s)
+                                .toString()
+                                .simplified()
+                                .left(100);
+    const int fontSize = appearance.value(u"currentFontSize"_s).toInt(-1);
+    const int fontWeight = appearance.value(u"currentFontWeight"_s).toInt(-1);
+    const auto alternate = appearance.value(u"messages"_s)
+                               .toObject()
+                               .value(u"alternateMessageBackground"_s);
+    const auto selection =
+        appearance.value(u"theme"_s).toObject().value(u"name"_s).toString();
+    const auto builtIn =
+        std::ranges::find(Theme::builtInThemes, selection, &ThemeDescriptor::key);
+    const bool hasSize = fontSize >= 8 && fontSize <= 32;
+    const bool hasWeight = fontWeight >= 100 && fontWeight <= 900;
+    auto profile = customizationProfileFromBluzyrinoSettings(settings);
+    if (!profile && fontFamily.isEmpty() && !hasSize && !hasWeight &&
+        !alternate.isBool() && builtIn == Theme::builtInThemes.end())
+    {
+        return std::nullopt;
+    }
+    if (!profile)
+    {
+        const auto &theme = builtIn != Theme::builtInThemes.end()
+                                ? *builtIn
+                                : Theme::fallbackTheme;
+        if (theme.path.startsWith(u"builtin:"_s))
+        {
+            profile =
+                builtInCustomizationProfile(QStringView(theme.path).sliced(8));
+        }
+        if (!profile)
+        {
+            QFile resource(theme.path);
+            QJsonObject colors;
+            if (resource.open(QIODevice::ReadOnly))
+            {
+                colors = QJsonDocument::fromJson(resource.readAll()).object();
+            }
+            profile = customizationProfileFromClassicTheme(
+                colors, u"Chatterino appearance"_s, theme.key);
+        }
+    }
+    if (!fontFamily.isEmpty() || hasWeight)
+    {
+        profile->useThemeFonts = true;
+        if (!fontFamily.isEmpty())
+        {
+            profile->chatFontFamily = fontFamily;
+        }
+        if (hasWeight)
+        {
+            profile->chatFontWeight = fontWeight;
+        }
+    }
+    if (hasSize)
+    {
+        profile->useThemeFontSizes = true;
+        profile->chatFontSize = fontSize;
+    }
+    if (alternate.isBool())
+    {
+        profile->useThemeMessageRows = true;
+        profile->alternateMessageRows = alternate.toBool();
+    }
+    sanitizeLegacyTheme(*profile);
+    return profile;
 }
 
 QFont previewTimestampFont(QFont chatFont)
@@ -825,7 +1193,9 @@ public:
     {
         this->setMinimumSize(290, 420);
         this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-        this->setToolTip(u"Live theme preview."_s);
+        this->setToolTip(u"Try a preview tab with the mouse or arrow keys."_s);
+        this->setAccessibleName(u"Interactive sample chat"_s);
+        this->setFocusPolicy(Qt::StrongFocus);
         this->blurTimer_.setSingleShot(true);
         this->blurTimer_.setInterval(90);
         QObject::connect(&this->blurTimer_, &QTimer::timeout, this, [this] {
@@ -846,6 +1216,13 @@ public:
         {
             this->badgeRefreshTimer_.start();
         }
+    }
+
+    void setSampleMessage(const QString &message)
+    {
+        this->sampleMessage_ = message;
+        this->shadowPreview_ = {};
+        this->update();
     }
 
     void setProfile(ThemeCustomizationProfile profile)
@@ -923,6 +1300,39 @@ public:
     }
 
 protected:
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton)
+        {
+            for (size_t i = 0; i < this->previewTabs_.size(); ++i)
+            {
+                if (this->previewTabs_[i].contains(event->position()))
+                {
+                    this->previewTab_ = int(i);
+                    this->setFocus(Qt::MouseFocusReason);
+                    this->update();
+                    event->accept();
+                    return;
+                }
+            }
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (event->key() == Qt::Key_Left || event->key() == Qt::Key_Right)
+        {
+            const auto count = int(this->previewTabs_.size());
+            const auto change = event->key() == Qt::Key_Left ? -1 : 1;
+            this->previewTab_ = (this->previewTab_ + change + count) % count;
+            this->update();
+            event->accept();
+            return;
+        }
+        QWidget::keyPressEvent(event);
+    }
+
     void showEvent(QShowEvent *event) override
     {
         QWidget::showEvent(event);
@@ -1036,13 +1446,16 @@ protected:
                                  : 9,
                              QFont::Normal);
         painter.setFont(interfaceFont);
+        const qreal interfaceLineHeight =
+            std::ceil(QFontMetricsF(interfaceFont).height());
 
-        const QRectF titleBar(bounds.left(), bounds.top(), bounds.width(), 25);
+        const QRectF titleBar(bounds.left(), bounds.top(), bounds.width(),
+                              std::max<qreal>(25, interfaceLineHeight + 6));
         painter.setPen(interfaceText);
         painter.drawText(titleBar.adjusted(8, 0, -8, 0), Qt::AlignVCenter,
                          Version::instance().fullVersion());
 
-        constexpr qreal TAB_HEIGHT = 28;
+        const qreal TAB_HEIGHT = std::max<qreal>(28, interfaceLineHeight + 8);
         constexpr qreal TAB_SPACER = 1;
         const TabStyle tabStyle = getSettings()->tabStyle;
         const bool compactTabs = tabStyle == TabStyle::Compact;
@@ -1116,12 +1529,12 @@ protected:
             }
         };
         constexpr int TAB_COUNT = 4;
-        constexpr int SELECTED_TAB = 0;
+        const int selectedTabIndex = this->previewTab_;
         const qreal tabStart = tabStrip.left() + 2;
         const qreal tabAreaWidth = std::max<qreal>(
             0, tabStrip.width() - 4 - TAB_SPACER * (TAB_COUNT - 1));
-        const std::array tabNames{u"yusuf7n"_s, u"itsbr0dyy"_s, u"wyydogg"_s,
-                                  u"randomkid"_s};
+        const std::array tabNames{u"Preview"_s, u"Night chat"_s, u"Games"_s,
+                                  u"Events"_s};
         std::array<qreal, TAB_COUNT> tabWidths{};
         qreal naturalWidth = 0;
         const QFontMetricsF tabMetrics(interfaceFont);
@@ -1144,34 +1557,36 @@ protected:
             }
 
             const qreal selectedTarget =
-                std::min(tabMetrics.horizontalAdvance(tabNames[SELECTED_TAB]) +
+                std::min(tabMetrics.horizontalAdvance(tabNames[selectedTabIndex]) +
                              tabPadding,
                          tabAreaWidth - 38 * (TAB_COUNT - 1));
-            if (tabWidths[SELECTED_TAB] < selectedTarget)
+            if (tabWidths[selectedTabIndex] < selectedTarget)
             {
                 const qreal otherWidth =
                     naturalWidth -
-                    (tabMetrics.horizontalAdvance(tabNames[SELECTED_TAB]) +
+                    (tabMetrics.horizontalAdvance(tabNames[selectedTabIndex]) +
                      tabPadding);
                 const qreal remaining = tabAreaWidth - selectedTarget;
                 const qreal otherScale =
                     otherWidth > 0 ? remaining / otherWidth : 1;
                 for (int index = 0; index < TAB_COUNT; ++index)
                 {
-                    if (index != SELECTED_TAB)
+                    if (index != selectedTabIndex)
                     {
                         tabWidths[index] = std::max<qreal>(
                             38, tabWidths[index] * otherScale / scale);
                     }
                 }
-                tabWidths[SELECTED_TAB] = selectedTarget;
+                tabWidths[selectedTabIndex] = selectedTarget;
             }
         }
         qreal tabX = tabStart;
         for (int index = 0; index < TAB_COUNT; ++index)
         {
-            drawTab(QRectF(tabX, tabStrip.top(), tabWidths[index], TAB_HEIGHT),
-                    tabNames[index], index == SELECTED_TAB, index == 0,
+            this->previewTabs_[index] =
+                QRectF(tabX, tabStrip.top(), tabWidths[index], TAB_HEIGHT);
+            drawTab(this->previewTabs_[index],
+                    tabNames[index], index == selectedTabIndex, index == 0,
                     index == TAB_COUNT - 1);
             tabX += tabWidths[index] + TAB_SPACER;
         }
@@ -1182,10 +1597,11 @@ protected:
 
         const QRectF split(bounds.left(), tabStrip.bottom(), bounds.width(),
                            bounds.bottom() - tabStrip.bottom());
+        const qreal inputHeight = std::max<qreal>(27, interfaceLineHeight + 6);
         const QRectF channelHeader(split.left(), split.top(), split.width(),
-                                   25);
-        const QRectF input(split.left(), split.bottom() - 27, split.width(),
-                           27);
+                                   std::max<qreal>(25, interfaceLineHeight + 6));
+        const QRectF input(split.left(), split.bottom() - inputHeight,
+                           split.width(), inputHeight);
         const QRectF messages(split.left(), channelHeader.bottom(),
                               split.width(),
                               input.top() - channelHeader.bottom());
@@ -1325,8 +1741,10 @@ protected:
         };
         const std::array<PreviewMessage, 7> chatMessages{
             PreviewMessage{
-                u"MoltoBenne_"_s,
-                u"nah i finally got this theme right"_s,
+                u"MuggyRino"_s,
+                this->sampleMessage_.isEmpty()
+                    ? u"Try your colors and fonts here."_s
+                    : this->sampleMessage_,
                 linkText,
                 1,
                 {this->moderatorBadge_, this->subscriberBadge_,
@@ -1334,34 +1752,34 @@ protected:
                 3,
             },
             PreviewMessage{
-                u"itsbr0dyy"_s,
-                u"lemme see what you did"_s,
+                u"PixelPal"_s,
+                u"the larger chat text is easier to read"_s,
                 QColor(u"#63e6be"_s),
                 2,
                 {this->subscriberBadge_, this->vipBadge_, nullptr},
                 2,
             },
             PreviewMessage{
-                u"randomkid"_s,
-                u"wait where yall get moltorino"_s,
+                u"NightOwl"_s,
+                u"check the timestamps and badges too"_s,
                 QColor(u"#b998ff"_s),
                 3,
                 {this->vipBadge_, nullptr, nullptr},
                 1,
             },
             PreviewMessage{
-                u"wyydogg"_s,
-                u"right here https://moltorino.com"_s,
+                u"StreamBuddy"_s,
+                u"here is a sample link https://example.com"_s,
                 QColor(u"#66d9ef"_s),
                 0,
                 {this->subGifterBadge_, nullptr, nullptr},
                 1,
                 false,
-                u"https://moltorino.com"_s,
+                u"https://example.com"_s,
             },
             PreviewMessage{
-                u"yusuf7n"_s,
-                u"okay wait the pink kinda hard"_s,
+                u"ChatPal"_s,
+                u"that looks good on a dark background"_s,
                 QColor(u"#f2b45b"_s),
                 0,
                 {this->broadcasterBadge_, this->partnerBadge_, nullptr},
@@ -1378,7 +1796,7 @@ protected:
             },
             PreviewMessage{
                 {},
-                u"Theme saved. New messages use this look."_s,
+                u"Preview only. No messages are sent."_s,
                 systemText,
                 0,
                 {},
@@ -1638,12 +2056,12 @@ protected:
              polished ? u"text"_s : u"focusedText"_s}, interfaceText));
         painter.drawText(channelHeader.adjusted(8, 0, -8, 0),
                          Qt::AlignVCenter | Qt::AlignHCenter,
-                         u"yusuf7n (live)"_s);
+                         tabNames[selectedTabIndex]);
         painter.setPen(color(
             {u"colors"_s, u"messages"_s, u"textColors"_s,
              u"chatPlaceholder"_s}, mutedText));
         painter.drawText(input.adjusted(8, 0, -8, 0), Qt::AlignVCenter,
-                         u"Send message as moltobenne_..."_s);
+                         u"Sample message box"_s);
 
         painter.setPen(QPen(tabDivider));
         painter.setBrush(Qt::NoBrush);
@@ -1716,6 +2134,9 @@ private:
     }
 
     ThemeCustomizationProfile profile_;
+    QString sampleMessage_;
+    std::array<QRectF, 4> previewTabs_{};
+    int previewTab_ = 0;
     QJsonObject generatedTheme_;
     QImage sourceWallpaper_;
     qreal wallpaperScale_ = 1.0;
@@ -1983,11 +2404,12 @@ CustomizationPage::CustomizationPage()
     this->buildUi();
     this->reloadProfiles(getTheme()->themeName.getValue());
     this->managedConnections_.managedConnect(getTheme()->updated, [this] {
-        if (!this->isVisible())
+        if (!this->isVisible() || this->switchingTheme_)
         {
             return;
         }
-        if (this->selectedCustom_ && this->profile_ != this->savedProfile_)
+        if (this->selectedKey_ == getTheme()->themeName.getValue() &&
+            this->profile_ != this->savedProfile_)
         {
             this->updateControlState();
             return;
@@ -2018,14 +2440,11 @@ void CustomizationPage::buildUi()
     this->profileKind_ = new QLabel;
     this->profileKind_->setMinimumWidth(56);
     profileRow->addWidget(this->profileKind_);
-    this->useButton_ = new QPushButton(u"Apply theme"_s);
-
-    this->duplicateButton_ = new QPushButton(u"Customize"_s);
+    this->duplicateButton_ = new QPushButton(u"Duplicate…"_s);
     this->duplicateButton_->setToolTip(
-        u"Create an editable copy of this theme."_s);
+        u"Save a separate copy of this theme."_s);
     this->renameButton_ = new QPushButton(u"Rename"_s);
     this->deleteButton_ = new QPushButton(u"Delete"_s);
-    profileRow->addWidget(this->useButton_);
     profileRow->addWidget(this->duplicateButton_);
     profileRow->addWidget(this->renameButton_);
     profileRow->addWidget(this->deleteButton_);
@@ -2036,15 +2455,33 @@ void CustomizationPage::buildUi()
     workspace->setHandleWidth(7);
     this->preview_ = new ThemePreviewWidget;
     this->preview_->setMinimumWidth(290);
-    workspace->addWidget(this->preview_);
+    auto *previewColumn = new QWidget(workspace);
+    auto *previewLayout = new QVBoxLayout(previewColumn);
+    previewLayout->setContentsMargins(0, 0, 0, 0);
+    previewLayout->addWidget(this->preview_, 1);
+    auto *sample = new QLineEdit(previewColumn);
+    sample->setPlaceholderText(u"Type a sample message"_s);
+    sample->setAccessibleName(u"Preview message text"_s);
+    sample->setClearButtonEnabled(true);
+    sample->setMaxLength(120);
+    previewLayout->addWidget(sample);
+    QObject::connect(sample, &QLineEdit::textChanged, this->preview_,
+                     &ThemePreviewWidget::setSampleMessage);
+    workspace->addWidget(previewColumn);
 
     auto *tabs = new QTabWidget;
-    tabs->setMinimumWidth(470);
-    tabs->addTab(this->buildColorsTab(), u"Colors"_s);
-    tabs->addTab(this->buildChatTab(), u"Chat"_s);
-    tabs->addTab(this->buildInterfaceTab(), u"Interface"_s);
-    tabs->addTab(this->buildTypographyTab(), u"Text"_s);
-    tabs->addTab(this->buildShareTab(), u"Share and import"_s);
+    const auto addScrollableTab = [tabs](QWidget *editor, const QString &title) {
+        auto *scroll = new QScrollArea(tabs);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(editor);
+        tabs->addTab(scroll, title);
+    };
+    addScrollableTab(this->buildColorsTab(), u"Colors"_s);
+    addScrollableTab(this->buildChatTab(), u"Chat"_s);
+    addScrollableTab(this->buildInterfaceTab(), u"Interface"_s);
+    addScrollableTab(this->buildTypographyTab(), u"Text"_s);
+    addScrollableTab(this->buildShareTab(), u"Share and import"_s);
     workspace->addWidget(tabs);
     workspace->setStretchFactor(0, 2);
     workspace->setStretchFactor(1, 3);
@@ -2054,7 +2491,12 @@ void CustomizationPage::buildUi()
     auto *footer = new QHBoxLayout;
     this->status_ = new QLabel;
     this->status_->setTextFormat(Qt::PlainText);
-    this->status_->setWordWrap(false);
+    this->status_->setWordWrap(true);
+    this->themeSaveTimer_ = new QTimer(this);
+    this->themeSaveTimer_->setSingleShot(true);
+    this->themeSaveTimer_->setInterval(175);
+    QObject::connect(this->themeSaveTimer_, &QTimer::timeout, this,
+                     &CustomizationPage::flushThemeEdits);
     this->statusAnimation_ = new QTimer(this);
     this->statusAnimation_->setInterval(400);
     QObject::connect(this->statusAnimation_, &QTimer::timeout, this, [this] {
@@ -2075,13 +2517,12 @@ void CustomizationPage::buildUi()
                          this->setStatus(u"Background preparation cancelled"_s);
                      });
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        this->flushThemeEdits();
         this->wallpaperCancellation_.request_stop();
         this->transferCancellation_.request_stop();
     });
-    this->resetButton_ = new QPushButton(u"Revert changes"_s);
-    this->saveButton_ = new QPushButton(u"Save and apply"_s);
+    this->resetButton_ = new QPushButton(u"Undo theme edits"_s);
     footer->addWidget(this->resetButton_);
-    footer->addWidget(this->saveButton_);
     outer->addLayout(footer);
 
     QObject::connect(
@@ -2100,18 +2541,14 @@ void CustomizationPage::buildUi()
             this->profileBox_->setCurrentIndex(
                 this->profileBox_->findData(requestedKey));
             this->loadSelectedProfile();
+            this->applySelectedTheme();
         });
-    QObject::connect(this->useButton_, &QPushButton::clicked, this,
-                     &CustomizationPage::applySelectedTheme);
     QObject::connect(this->duplicateButton_, &QPushButton::clicked, this,
                      &CustomizationPage::duplicateProfile);
     QObject::connect(this->renameButton_, &QPushButton::clicked, this,
                      &CustomizationPage::renameProfile);
     QObject::connect(this->deleteButton_, &QPushButton::clicked, this,
                      &CustomizationPage::deleteProfile);
-    QObject::connect(this->saveButton_, &QPushButton::clicked, this, [this] {
-        this->saveCustomProfile(true);
-    });
     QObject::connect(this->resetButton_, &QPushButton::clicked, this,
                      &CustomizationPage::resetDraft);
 }
@@ -2179,9 +2616,14 @@ QWidget *CustomizationPage::buildColorsTab()
         auto *label = new QLabel(QString::fromLatin1(definition.label));
         label->setMinimumWidth(102);
         auto *button = new QPushButton;
-        button->setFixedWidth(34);
+        button->setFixedWidth(38);
+        button->setAccessibleName(
+            QStringLiteral("Choose %1 color").arg(label->text()));
         auto *input = new QLineEdit;
         input->setMaxLength(9);
+        input->setAccessibleName(
+            QStringLiteral("%1 color code").arg(label->text()));
+        label->setBuddy(input);
         const auto tooltip = QString::fromLatin1(definition.description);
         container->setToolTip(tooltip);
         button->setToolTip(tooltip);
@@ -2202,7 +2644,8 @@ QWidget *CustomizationPage::buildColorsTab()
                     picker, &ColorPickerDialog::colorConfirmed, this,
                     [this, member, role, generation = this->profileGeneration_](
                         const QColor color) {
-                        if (generation != this->profileGeneration_)
+                        if (generation != this->profileGeneration_ ||
+                            (this->profile_.*member).rgba() == color.rgba())
                         {
                             return;
                         }
@@ -2214,8 +2657,11 @@ QWidget *CustomizationPage::buildColorsTab()
             });
         QObject::connect(
             input, &QLineEdit::editingFinished, this,
-            [this, input, role = QString::fromLatin1(definition.role)] {
-                if (QColor(input->text().trimmed()).isValid())
+            [this, input, member = definition.member,
+             role = QString::fromLatin1(definition.role)] {
+                const QColor color(input->text().trimmed());
+                if (color.isValid() &&
+                    (this->profile_.*member).rgba() != color.rgba())
                 {
                     this->markColorEdited(role);
                 }
@@ -2254,6 +2700,12 @@ QWidget *CustomizationPage::buildColorsTab()
     buildPaletteButton->setToolTip(u"Build around your chosen colors."_s);
     paletteLayout->addWidget(buildPaletteButton);
     layout->addWidget(paletteHelper);
+    auto *borrowButton = new QPushButton(u"Borrow from a theme…"_s);
+    borrowButton->setToolTip(
+        u"Preview the tab colors, chat text, or background from another theme."_s);
+    layout->addWidget(borrowButton, 0, Qt::AlignLeft);
+    QObject::connect(borrowButton, &QPushButton::clicked, this,
+                     &CustomizationPage::borrowThemeParts);
 
     auto *behavior = new QGroupBox(u"Color balance"_s);
     auto *behaviorForm = new QFormLayout(behavior);
@@ -2271,7 +2723,24 @@ QWidget *CustomizationPage::buildColorsTab()
 
     this->readability_ = new QLabel;
     this->readability_->setWordWrap(true);
-    layout->addWidget(this->readability_);
+    layout->insertWidget(0, this->readability_);
+    this->fixChatContrastButton_ =
+        new QPushButton(u"Use high-contrast chat text"_s);
+    this->fixChatContrastButton_->setToolTip(
+        u"Choose black or white for chat messages based on the chat background. "
+        u"Other colors stay the same."_s);
+    layout->insertWidget(1, this->fixChatContrastButton_, 0, Qt::AlignLeft);
+    QObject::connect(this->fixChatContrastButton_, &QPushButton::clicked, this,
+                     [this] {
+                         const auto background = this->profile_.chatBackground;
+                         this->profile_.chatText =
+                             colorContrastRatio(Qt::black, background) >
+                                     colorContrastRatio(Qt::white, background)
+                                 ? QColor(Qt::black)
+                                 : QColor(Qt::white);
+                         this->markColorEdited(u"chatText"_s);
+                         this->loadProfileIntoControls();
+                     });
     layout->addStretch(1);
 
     const auto update = [this] {
@@ -2605,21 +3074,15 @@ QWidget *CustomizationPage::buildTypographyTab()
     this->useThemeFontSizes_ = new QCheckBox(u"Use theme font sizes"_s);
     this->useThemeFontSizes_->setToolTip(
         u"Off uses your usual sizes. UI scaling still applies."_s);
-    auto *fontChoices = new QHBoxLayout;
-    fontChoices->addWidget(this->useThemeFonts_);
-    fontChoices->addWidget(this->useThemeFontSizes_);
-    fontChoices->addStretch(1);
-    layout->addLayout(fontChoices);
-    auto *optionsGrid = new QGridLayout;
-    optionsGrid->setContentsMargins(0, 0, 0, 0);
-    optionsGrid->setHorizontalSpacing(8);
-    optionsGrid->setVerticalSpacing(8);
-    optionsGrid->setColumnStretch(0, 1);
-    optionsGrid->setColumnStretch(1, 1);
+    layout->addWidget(this->useThemeFonts_);
+    layout->addWidget(this->useThemeFontSizes_);
 
     const auto fontFamilies = cleanFontFamilies();
     const auto makeFontBox = [&fontFamilies](const QString &defaultLabel) {
         auto *box = new QComboBox;
+        box->setSizeAdjustPolicy(
+            QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        box->setMinimumContentsLength(16);
         box->addItem(defaultLabel, QString());
         for (const auto &family : fontFamilies)
         {
@@ -2707,11 +3170,10 @@ QWidget *CustomizationPage::buildTypographyTab()
     shadowForm->addRow(
         u"Strength:"_s,
         makeSlider(0, 100, &this->messageShadowOpacity_, u"%"_s));
-    optionsGrid->addWidget(chat, 0, 0);
-    optionsGrid->addWidget(usernames, 0, 1);
-    optionsGrid->addWidget(interface, 1, 0, 1, 2);
-    optionsGrid->addWidget(shadow, 2, 0, 1, 2);
-    layout->addLayout(optionsGrid);
+    layout->addWidget(chat);
+    layout->addWidget(usernames);
+    layout->addWidget(interface);
+    layout->addWidget(shadow);
 
     this->typographyPreview_ = new TypographyPreviewWidget;
     layout->addWidget(this->typographyPreview_);
@@ -2723,8 +3185,27 @@ QWidget *CustomizationPage::buildTypographyTab()
             this->readControlsIntoProfile();
         }
     };
+    const auto changeTypeface = [this, update] {
+        if (this->loadingControls_)
+        {
+            return;
+        }
+        const QSignalBlocker blocker(this->useThemeFonts_);
+        this->useThemeFonts_->setChecked(true);
+        update();
+    };
+    const auto changeFontSize = [this, update] {
+        if (this->loadingControls_)
+        {
+            return;
+        }
+        const QSignalBlocker blocker(this->useThemeFontSizes_);
+        this->useThemeFontSizes_->setChecked(true);
+        update();
+    };
     const auto syncWeightForSelectedFont =
-        [this](QComboBox *fontBox, QSlider *weightSlider, int index) {
+        [this, changeTypeface](QComboBox *fontBox, QSlider *weightSlider,
+                               int index) {
             if (this->loadingControls_)
             {
                 return;
@@ -2735,10 +3216,11 @@ QWidget *CustomizationPage::buildTypographyTab()
                 const auto weight = canonicalFontWeight(family);
                 if (weight > 0)
                 {
+                    const QSignalBlocker blocker(weightSlider);
                     weightSlider->setValue(weight);
                 }
             }
-            this->readControlsIntoProfile();
+            changeTypeface();
         };
     QObject::connect(this->chatFont_, &QComboBox::currentIndexChanged, this,
                      [syncWeightForSelectedFont, this](int index) {
@@ -2752,17 +3234,23 @@ QWidget *CustomizationPage::buildTypographyTab()
                                                    index);
                      });
     QObject::connect(this->interfaceFont_, &QComboBox::currentIndexChanged,
-                     this, update);
+                     this, changeTypeface);
     QObject::connect(this->useThemeFonts_, &QCheckBox::toggled, this, update);
     QObject::connect(this->useThemeFontSizes_, &QCheckBox::toggled, this,
                      update);
     for (auto *slider :
-         {this->chatFontSize_, this->chatFontWeight_, this->usernameFontSize_,
-          this->usernameFontWeight_, this->messageShadowBlur_,
-          this->messageShadowOpacity_, this->interfaceFontSize_})
+         {this->chatFontSize_, this->usernameFontSize_, this->interfaceFontSize_})
     {
-        QObject::connect(slider, &QSlider::valueChanged, this, update);
+        QObject::connect(slider, &QSlider::valueChanged, this, changeFontSize);
     }
+    for (auto *slider : {this->chatFontWeight_, this->usernameFontWeight_})
+    {
+        QObject::connect(slider, &QSlider::valueChanged, this, changeTypeface);
+    }
+    QObject::connect(this->messageShadowBlur_, &QSlider::valueChanged, this,
+                     update);
+    QObject::connect(this->messageShadowOpacity_, &QSlider::valueChanged, this,
+                     update);
     QObject::connect(this->messageShadow_, &QCheckBox::toggled, this, update);
     QObject::connect(this->messageShadowEmotes_, &QCheckBox::toggled, this,
                      update);
@@ -2812,7 +3300,7 @@ QWidget *CustomizationPage::buildShareTab()
     layout->setContentsMargins(8, 8, 8, 8);
     layout->setSpacing(8);
     auto *description =
-        new QLabel(u"Import Moltorino or Bluzyrino themes, or share yours."_s);
+        new QLabel(u"Import a Chatterino, Moltorino, or Bluzyrino theme file."_s);
     description->setWordWrap(true);
     layout->addWidget(description);
 
@@ -2875,6 +3363,12 @@ QWidget *CustomizationPage::buildShareTab()
     importFileLayout->addWidget(importFile);
     importFileLayout->addStretch(1);
     importForm->addRow(u"Theme file:"_s, importFileRow);
+    this->importLegacyButton_ =
+        new QPushButton(u"Import from another Chatterino…"_s);
+    this->importLegacyButton_->setToolTip(
+        u"Choose a Chatterino, Chatterino7, Moltorino, Technorino, or "
+        u"Bluzyrino profile folder and review the appearance to import."_s);
+    importForm->addRow(u"Profile folder:"_s, this->importLegacyButton_);
     layout->addWidget(import);
     layout->addStretch(1);
 
@@ -2886,6 +3380,8 @@ QWidget *CustomizationPage::buildShareTab()
                      &CustomizationPage::exportThemeFile);
     QObject::connect(importFile, &QPushButton::clicked, this,
                      &CustomizationPage::importThemeFile);
+    QObject::connect(this->importLegacyButton_, &QPushButton::clicked, this,
+                     &CustomizationPage::importLegacyAppearance);
     QObject::connect(copy, &QPushButton::clicked, this, [this] {
         if (!this->shareCode_->text().isEmpty())
         {
@@ -2897,20 +3393,38 @@ QWidget *CustomizationPage::buildShareTab()
 
 void CustomizationPage::onShow()
 {
-    if (this->selectedCustom_ && this->profile_ != this->savedProfile_)
+    if (this->selectedKey_ == getTheme()->themeName.getValue())
     {
+        this->updateProfilePicker(this->selectedKey_);
         return;
     }
-    this->reloadProfiles(this->selectedKey_.isEmpty()
-                             ? getTheme()->themeName.getValue()
-                             : this->selectedKey_);
+    this->reloadProfiles(getTheme()->themeName.getValue());
+}
+
+void CustomizationPage::hideEvent(QHideEvent *event)
+{
+    if (this->themeSaveTimer_->isActive())
+    {
+        this->flushThemeEdits();
+    }
+    SettingsPage::hideEvent(event);
+}
+
+void CustomizationPage::flushThemeEdits()
+{
+    this->themeSaveTimer_->stop();
+    if (!this->transferBusy_ && !this->switchingTheme_ &&
+        this->profile_ != this->savedProfile_)
+    {
+        this->saveCustomProfile();
+    }
 }
 
 bool CustomizationPage::filterElements(const QString &query)
 {
     return query.isEmpty() ||
            QStringLiteral(
-               "customization themes colors palette wallpaper chat interface "
+               "customization themes colors palette borrow mix wallpaper chat interface "
                "text typography fonts username weight tabs corners rounding "
                "shadow rows contrast timestamps system messages share code "
                "import export bluzyrino")
@@ -2920,11 +3434,18 @@ bool CustomizationPage::filterElements(const QString &query)
 
 void CustomizationPage::reloadProfiles(const QString &preferredKey)
 {
+    this->updateProfilePicker(preferredKey);
+    this->loadSelectedProfile();
+}
+
+void CustomizationPage::updateProfilePicker(const QString &preferredKey)
+{
     getTheme()->reloadAvailableThemes();
-    this->profileBox_->blockSignals(true);
+    const QSignalBlocker blocker(this->profileBox_);
     this->profileBox_->clear();
+    this->profileBox_->addItem(u"System"_s, u"System"_s);
     int selected = 0;
-    int index = 0;
+    int index = 1;
     for (const auto &descriptor : getTheme()->availableThemeDescriptors())
     {
         this->profileBox_->addItem(descriptor.name, descriptor.key);
@@ -2935,40 +3456,22 @@ void CustomizationPage::reloadProfiles(const QString &preferredKey)
         ++index;
     }
     this->profileBox_->setCurrentIndex(selected);
-    this->profileBox_->blockSignals(false);
-    this->loadSelectedProfile();
 }
 
 bool CustomizationPage::confirmProfileChange()
 {
-    if (!this->selectedCustom_ || this->profile_ == this->savedProfile_)
-    {
-        return true;
-    }
-
-    QMessageBox prompt(this);
-    prompt.setIcon(QMessageBox::Question);
-    prompt.setWindowTitle(u"Unsaved theme"_s);
-    prompt.setText(
-        QStringLiteral("Save your changes to %1?").arg(this->profile_.name));
-    prompt.setStandardButtons(QMessageBox::Save | QMessageBox::Discard |
-                              QMessageBox::Cancel);
-    prompt.setDefaultButton(QMessageBox::Save);
-    const auto generation = this->profileGeneration_;
-    const auto choice = prompt.exec();
-    if (choice == QMessageBox::Cancel || generation != this->profileGeneration_)
+    if (this->transferBusy_)
     {
         return false;
     }
-    if (choice == QMessageBox::Save)
-    {
-        return this->saveCustomProfile(false);
-    }
-    return true;
+    this->flushThemeEdits();
+    return this->profile_ == this->savedProfile_;
 }
 
 void CustomizationPage::loadSelectedProfile()
 {
+    const QScopedValueRollback switching(this->switchingTheme_, true);
+    this->themeSaveTimer_->stop();
     this->wallpaperPreparing_ = false;
     this->transferCancellation_.request_stop();
     this->transferCancellation_ = std::stop_source();
@@ -2976,13 +3479,30 @@ void CustomizationPage::loadSelectedProfile()
     this->setTransferBusy(false);
     this->setStatus({});
     const auto key = this->profileBox_->currentData().toString();
+    auto editingKey = key;
+    if (key == u"System")
+    {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        const bool light =
+            QGuiApplication::styleHints()->colorScheme() ==
+            Qt::ColorScheme::Light;
+#else
+        const bool light = false;
+#endif
+        editingKey = light ? getTheme()->lightSystemThemeName.getValue()
+                           : getTheme()->darkSystemThemeName.getValue();
+        if (editingKey == u"System" || !getTheme()->themeJson(editingKey))
+        {
+            editingKey = light ? u"Light"_s : u"Dark"_s;
+        }
+    }
     for (const auto &descriptor : getTheme()->availableThemeDescriptors())
     {
-        if (descriptor.key != key)
+        if (descriptor.key != editingKey)
         {
             continue;
         }
-        const auto json = getTheme()->themeJson(key);
+        const auto json = getTheme()->themeJson(editingKey);
         if (!json)
         {
             return;
@@ -2991,15 +3511,16 @@ void CustomizationPage::loadSelectedProfile()
         this->shareCode_->clear();
         this->selectedKey_ = key;
         this->selectedPath_ = descriptor.path;
-        this->selectedCustom_ = descriptor.custom;
+        this->selectedCustom_ = key != u"System" && descriptor.custom;
         this->editedColorRoles_.clear();
         this->profile_ = profileFromTheme(descriptor, *json);
         this->shareWallpaper_->setChecked(false);
-        this->savedProfile_ = this->profile_;
+        this->undoProfile_.reset();
         this->loadProfileIntoControls();
-        this->setStatus(this->selectedCustom_
-                            ? QString()
-                            : u"Choose Customize to edit a copy."_s);
+        this->readControlsIntoProfile();
+        this->savedProfile_ = this->profile_;
+        this->updateControlState();
+        this->setStatus(u"Changes appear live and save automatically."_s);
         return;
     }
 }
@@ -3041,7 +3562,9 @@ void CustomizationPage::loadProfileIntoControls()
     this->wallpaperZoom_->setValue(this->profile_.wallpaperZoom);
     this->wallpaperFocus_->setProfile(this->profile_);
     this->alternateMessageRows_->setChecked(
-        this->profile_.alternateMessageRows);
+        this->profile_.useThemeMessageRows
+            ? this->profile_.alternateMessageRows
+            : getSettings()->alternateMessages.getValue());
     this->alternateMessageOpacity_->setValue(
         this->profile_.alternateMessageOpacity);
     this->alternateMessageContrast_->setValue(
@@ -3132,7 +3655,16 @@ void CustomizationPage::readControlsIntoProfile()
         this->wallpaperOverlayOpacity_->value();
     this->profile_.wallpaperBlur = this->wallpaperBlur_->value();
     this->profile_.wallpaperZoom = this->wallpaperZoom_->value();
-    this->profile_.useThemeMessageRows = true;
+    if (this->profile_.alternateMessageRows !=
+            this->alternateMessageRows_->isChecked() ||
+        this->profile_.alternateMessageOpacity !=
+            this->alternateMessageOpacity_->value() ||
+        this->profile_.alternateMessageContrast !=
+            this->alternateMessageContrast_->value())
+    {
+        this->profile_.useThemeMessageRows =
+            this->profile_.useThemeMessageRows || !this->switchingTheme_;
+    }
     this->profile_.alternateMessageRows =
         this->alternateMessageRows_->isChecked();
     this->profile_.alternateMessageOpacity =
@@ -3190,6 +3722,11 @@ void CustomizationPage::updatePreview()
     this->typographyPreview_->setProfile(this->profile_);
     this->updateReadability();
     this->updateControlState();
+    if (!this->switchingTheme_ && !this->transferBusy_ &&
+        this->profile_ != this->savedProfile_)
+    {
+        this->themeSaveTimer_->start();
+    }
 }
 
 void CustomizationPage::updateReadability()
@@ -3208,6 +3745,7 @@ void CustomizationPage::updateReadability()
          colorContrastRatio(this->profile_.accent, this->profile_.surface),
          colorContrastRatio(this->profile_.accent,
                             this->profile_.raisedSurface)});
+    this->fixChatContrastButton_->setVisible(chat < 4.5);
     if (chat < 3.0 || interfaceContrast < 3.0)
     {
         this->readability_->setText(
@@ -3215,11 +3753,6 @@ void CustomizationPage::updateReadability()
                 ? u"Low text contrast in chat and the interface."_s
             : chat < 3.0 ? u"Low chat text contrast."_s
                          : u"Low interface text contrast."_s);
-        this->readability_->setStyleSheet(u"color:#ff9b63;"_s);
-    }
-    else if (accentContrast < 3.0)
-    {
-        this->readability_->setText(u"Low accent contrast."_s);
         this->readability_->setStyleSheet(u"color:#ff9b63;"_s);
     }
     else if (chat < 4.5 || interfaceContrast < 4.5)
@@ -3230,6 +3763,11 @@ void CustomizationPage::updateReadability()
             : chat < 4.5 ? u"Chat text could use more contrast."_s
                          : u"Interface text could use more contrast."_s);
         this->readability_->setStyleSheet(u"color:#e1be64;"_s);
+    }
+    else if (accentContrast < 3.0)
+    {
+        this->readability_->setText(u"Low accent contrast."_s);
+        this->readability_->setStyleSheet(u"color:#ff9b63;"_s);
     }
     else
     {
@@ -3243,24 +3781,17 @@ void CustomizationPage::updateControlState()
     this->cancelWallpaperButton_->setVisible(this->wallpaperPreparing_);
     this->profileKind_->setText(this->selectedCustom_ ? u"Custom"_s
                                                       : u"Included"_s);
-    this->duplicateButton_->setText(this->selectedCustom_ ? u"Duplicate"_s
-                                                          : u"Customize"_s);
-    this->duplicateButton_->setToolTip(this->selectedCustom_
-                                           ? u"Make a copy of this theme."_s
-                                           : u"Make an editable copy."_s);
+    this->profileBox_->setEnabled(!this->transferBusy_);
     this->duplicateButton_->setEnabled(!this->transferBusy_);
+    this->fixChatContrastButton_->setEnabled(!this->transferBusy_);
     this->renameButton_->setEnabled(this->selectedCustom_ &&
                                     !this->transferBusy_);
     this->deleteButton_->setEnabled(this->selectedCustom_ &&
                                     !this->transferBusy_);
-    const bool dirty =
-        this->selectedCustom_ && this->profile_ != this->savedProfile_;
-    this->saveButton_->setEnabled(dirty && !this->transferBusy_);
-    this->resetButton_->setEnabled(dirty && !this->transferBusy_);
-    this->useButton_->setEnabled(!this->transferBusy_ &&
-                                 this->selectedKey_ !=
-                                     getTheme()->themeName.getValue());
-    const bool editable = this->selectedCustom_ && !this->transferBusy_;
+    const bool dirty = this->profile_ != this->savedProfile_;
+    this->resetButton_->setEnabled((dirty || this->undoProfile_.has_value()) &&
+                                   !this->transferBusy_);
+    const bool editable = !this->transferBusy_;
     this->colorsEditor_->setEnabled(editable);
     this->chatEditor_->setEnabled(editable);
     this->interfaceEditor_->setEnabled(editable);
@@ -3277,12 +3808,12 @@ void CustomizationPage::updateControlState()
                          static_cast<QWidget *>(this->chatFontWeight_),
                          static_cast<QWidget *>(this->usernameFontWeight_)})
     {
-        widget->setEnabled(editable && this->profile_.useThemeFonts);
+        widget->setEnabled(editable);
     }
     for (auto *slider : {this->chatFontSize_, this->usernameFontSize_,
                          this->interfaceFontSize_})
     {
-        slider->setEnabled(editable && this->profile_.useThemeFontSizes);
+        slider->setEnabled(editable);
     }
     const bool wallpaperEditable = editable && this->profile_.hasWallpaper();
     for (auto *widget :
@@ -3333,16 +3864,33 @@ void CustomizationPage::updateControlState()
 
 void CustomizationPage::applySelectedTheme()
 {
-    getTheme()->selectTheme(this->selectedKey_);
+    if (this->selectedKey_.isEmpty())
+    {
+        return;
+    }
+    const QScopedValueRollback switching(this->switchingTheme_, true);
+    auto *theme = getTheme();
+    if (theme->themeName.getValue() == this->selectedKey_)
+    {
+        theme->update();
+    }
+    else
+    {
+        theme->selectTheme(this->selectedKey_);
+    }
     getApp()->getWindows()->forceLayoutChannelViews();
     this->updateControlState();
-    this->setStatus(u"Theme applied."_s);
 }
 
 QString CustomizationPage::uniqueThemePath(const QString &name) const
 {
     const auto base = safeFileBase(name);
     QDir directory(getTheme()->themesDirectory());
+    const QFileInfo root(directory.absolutePath());
+    if (!root.isDir() || root.isSymLink())
+    {
+        return {};
+    }
     for (int suffix = 0; suffix < 1000; ++suffix)
     {
         const auto file =
@@ -3350,7 +3898,8 @@ QString CustomizationPage::uniqueThemePath(const QString &name) const
                 ? base + u".json"_s
                 : QStringLiteral("%1-%2.json").arg(base).arg(suffix + 1);
         const auto path = directory.filePath(file);
-        if (!QFileInfo::exists(path))
+        const QFileInfo info(path);
+        if (!info.exists() && !info.isSymLink())
         {
             return path;
         }
@@ -3361,86 +3910,40 @@ QString CustomizationPage::uniqueThemePath(const QString &name) const
         path = directory.filePath(
             base + u'-' + QUuid::createUuid().toString(QUuid::WithoutBraces) +
             u".json"_s);
-    } while (QFileInfo::exists(path));
+    } while (QFileInfo::exists(path) || QFileInfo(path).isSymLink());
     return path;
 }
 
 QString CustomizationPage::managedWallpaperSource(const QString &source,
                                                   QString *error) const
 {
-    if (source.isEmpty() || source.startsWith(u":/"_s))
+    if (source.isEmpty())
     {
-        return source;
-    }
-
-    const QFileInfo sourceInfo(source);
-    if (!sourceInfo.isFile() || sourceInfo.size() > 50LL * 1024 * 1024)
-    {
-        *error = u"Choose a background file up to 50 MiB."_s;
         return {};
     }
-
-    QDir themes(getTheme()->themesDirectory());
-    const auto directoryPath = themes.filePath(u"Wallpapers"_s);
-    if (!QDir().mkpath(directoryPath))
+    const auto resolved =
+        resolveThemeWallpaperSource(source, getTheme()->themesDirectory());
+    if (resolved.isEmpty())
     {
-        *error = u"Moltorino couldn't create its wallpaper folder."_s;
-        return {};
+        *error = u"Select the background again to add it to MuggyRino."_s;
     }
-    const auto managedRoot = normalizedLocalPath(directoryPath) + u'/';
-    const auto absoluteSource = QDir::fromNativeSeparators(
-        QDir::cleanPath(sourceInfo.absoluteFilePath()));
-    if (loadThemeWallpaper(absoluteSource, 256).isNull())
-    {
-        *error = u"Moltorino couldn't read that wallpaper."_s;
-        return {};
-    }
-    const auto resolvedSource = resolvedLocalPath(absoluteSource);
-    if (normalizedLocalPath(resolvedSource).startsWith(managedRoot))
-    {
-        return resolvedSource;
-    }
-
-    const auto fingerprint =
-        QStringLiteral("%1\n%2\n%3")
-            .arg(absoluteSource)
-            .arg(sourceInfo.size())
-            .arg(sourceInfo.lastModified().toMSecsSinceEpoch())
-            .toUtf8();
-    const auto digest =
-        QCryptographicHash::hash(fingerprint, QCryptographicHash::Sha256)
-            .toHex()
-            .left(16);
-    auto suffix = sourceInfo.suffix().toLower();
-    if (suffix.isEmpty())
-    {
-        suffix = u"png"_s;
-    }
-    const auto destination =
-        QDir(directoryPath)
-            .filePath(QStringLiteral("wallpaper-%1.%2")
-                          .arg(QString::fromLatin1(digest), suffix));
-    if (!QFileInfo::exists(destination) &&
-        !QFile::copy(absoluteSource, destination))
-    {
-        *error = u"Moltorino couldn't keep a copy of that wallpaper."_s;
-        return {};
-    }
-    return destination;
+    return resolved;
 }
 
 void CustomizationPage::cleanupManagedWallpapers() const
 {
-    const QDir themes(getTheme()->themesDirectory());
-    QDir wallpapers(themes.filePath(u"Wallpapers"_s));
-    if (!wallpapers.exists())
+    const auto themesDirectory = getTheme()->themesDirectory();
+    const auto managedDirectory = managedThemeWallpaperDirectory(themesDirectory);
+    if (managedDirectory.isEmpty())
     {
         return;
     }
+    const QDir themes(themesDirectory);
+    const QDir wallpapers(managedDirectory);
 
     QSet<QString> referenced;
     const auto themeFiles = themes.entryInfoList(
-        {u"*.json"_s}, QDir::Files | QDir::Hidden, QDir::Name);
+        {u"*.json"_s}, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDir::Name);
     for (const auto &themeInfo : themeFiles)
     {
         QFile file(themeInfo.absoluteFilePath());
@@ -3481,6 +3984,12 @@ void CustomizationPage::cleanupManagedWallpapers() const
     {
         referenced.insert(normalizedLocalPath(this->profile_.wallpaperSource));
     }
+    if (this->undoProfile_ && !this->undoProfile_->wallpaperSource.isEmpty() &&
+        !this->undoProfile_->wallpaperSource.startsWith(u":/"_s))
+    {
+        referenced.insert(
+            normalizedLocalPath(this->undoProfile_->wallpaperSource));
+    }
     const QRegularExpression managedName(
         uR"(^wallpaper-[0-9a-f]{16}\.[a-z0-9]+$)"_s,
         QRegularExpression::CaseInsensitiveOption);
@@ -3498,10 +4007,14 @@ void CustomizationPage::cleanupManagedWallpapers() const
 
 void CustomizationPage::duplicateProfile()
 {
+    if (!this->confirmProfileChange())
+    {
+        return;
+    }
     const auto generation = this->profileGeneration_;
     const auto name = promptForThemeName(
         this,
-        this->selectedCustom_ ? u"Duplicate theme"_s : u"Customize theme"_s,
+        u"Duplicate theme"_s,
         u"New theme name:"_s, this->profile_.name + u" Copy"_s);
     if (!name || name->trimmed().isEmpty() ||
         generation != this->profileGeneration_)
@@ -3565,12 +4078,13 @@ void CustomizationPage::duplicateProfile()
         return;
     }
     this->reloadProfiles(QFileInfo(path).fileName());
-    this->setStatus(u"Your editable theme is ready."_s);
+    this->applySelectedTheme();
+    this->setStatus(u"Theme duplicated and selected."_s);
 }
 
 void CustomizationPage::renameProfile()
 {
-    if (!this->selectedCustom_)
+    if (!this->selectedCustom_ || !this->confirmProfileChange())
     {
         return;
     }
@@ -3582,10 +4096,23 @@ void CustomizationPage::renameProfile()
     {
         return;
     }
+    const auto previousName = this->profile_.name;
     this->profile_.name = name->trimmed();
+    if (this->profile_.name == previousName)
+    {
+        return;
+    }
     if (this->saveCustomProfile(false))
     {
-        this->reloadProfiles(this->selectedKey_);
+        if (this->undoProfile_)
+        {
+            this->undoProfile_->name = this->profile_.name;
+        }
+        this->updateProfilePicker(this->selectedKey_);
+    }
+    else
+    {
+        this->profile_.name = previousName;
     }
 }
 
@@ -3596,10 +4123,13 @@ void CustomizationPage::deleteProfile()
         return;
     }
     const auto generation = this->profileGeneration_;
-    if (QMessageBox::question(
-            this, u"Delete theme"_s,
-            QStringLiteral("Delete %1? This cannot be undone.")
-                .arg(this->profile_.name)) != QMessageBox::Yes ||
+    QMessageBox prompt(QMessageBox::Question, u"Delete theme"_s,
+                       QStringLiteral("Delete %1? This cannot be undone.")
+                           .arg(this->profile_.name),
+                       QMessageBox::Yes | QMessageBox::No, this);
+    prompt.setTextFormat(Qt::PlainText);
+    prompt.setDefaultButton(QMessageBox::No);
+    if (prompt.exec() != QMessageBox::Yes ||
         generation != this->profileGeneration_)
     {
         return;
@@ -3613,75 +4143,108 @@ void CustomizationPage::deleteProfile()
     }
     if (active)
     {
-        getTheme()->themeName.setValue(u"Moltorino Midnight"_s);
+        getTheme()->selectTheme(u"Dark"_s);
     }
     this->reloadProfiles(getTheme()->themeName.getValue());
     this->cleanupManagedWallpapers();
     this->setStatus(u"Theme deleted."_s);
 }
 
-bool CustomizationPage::saveCustomProfile(bool apply)
+bool CustomizationPage::saveCustomProfile(bool rememberUndo)
 {
-    if (this->wallpaperPreparing_)
+    if (this->transferBusy_ || this->selectedKey_.isEmpty())
     {
         return false;
     }
-    if (!this->selectedCustom_)
+    if (this->profile_ == this->savedProfile_)
     {
+        return true;
+    }
+    if (!getSettings()->isSaveEnabled())
+    {
+        this->setStatus(u"Theme saving is disabled for this session."_s, true);
         return false;
     }
-    this->readControlsIntoProfile();
+
+    const QFileInfo destination(getTheme()->themesDirectory());
+    if (!destination.isDir() || destination.isSymLink())
+    {
+        this->setStatus(u"MuggyRino couldn’t open its theme folder."_s, true);
+        return false;
+    }
+    auto profile = this->profile_;
+    const bool makingCustom = !this->selectedCustom_;
+    if (makingCustom)
+    {
+        profile.name += u" (Custom)"_s;
+    }
+    const auto target =
+        makingCustom ? this->uniqueThemePath(profile.name) : this->selectedPath_;
+    const QFileInfo targetInfo(target);
+    if (target.isEmpty() || targetInfo.isSymLink() ||
+        targetInfo.dir().canonicalPath() != destination.canonicalFilePath() ||
+        (targetInfo.exists() && !targetInfo.isFile()))
+    {
+        this->setStatus(u"MuggyRino couldn’t use that theme file."_s, true);
+        return false;
+    }
+
     QString wallpaperError;
-    const auto managedWallpaper = this->managedWallpaperSource(
-        this->profile_.wallpaperSource, &wallpaperError);
+    const auto managedWallpaper =
+        this->managedWallpaperSource(profile.wallpaperSource, &wallpaperError);
     if (!wallpaperError.isEmpty())
     {
-        QMessageBox::warning(this, u"Couldn't save theme"_s, wallpaperError);
+        this->setStatus(wallpaperError, true);
         return false;
     }
-    this->profile_.wallpaperSource = managedWallpaper;
-    QSaveFile file(this->selectedPath_);
-    const auto contents = QJsonDocument(buildCustomizedTheme(this->profile_))
+    profile.wallpaperSource = managedWallpaper;
+    QSaveFile file(target);
+    const auto contents = QJsonDocument(buildCustomizedTheme(profile))
                               .toJson(QJsonDocument::Indented);
     if (!file.open(QIODevice::WriteOnly) ||
         file.write(contents) != contents.size() || !file.commit())
     {
-        QMessageBox::warning(this, u"Couldn't save theme"_s,
-                             u"Moltorino couldn't write that theme file."_s);
+        this->setStatus(u"MuggyRino couldn’t save that theme file."_s, true);
         return false;
     }
+    if (rememberUndo && !this->undoProfile_)
+    {
+        this->undoProfile_ = this->savedProfile_;
+        this->undoProfile_->name = profile.name;
+    }
+    this->profile_ = std::move(profile);
     this->savedProfile_ = this->profile_;
-    this->cleanupManagedWallpapers();
-    this->loadProfileIntoControls();
-    getTheme()->reloadAvailableThemes();
-    const bool active = getTheme()->themeName.getValue() == this->selectedKey_;
-    if (active)
+    if (makingCustom)
     {
-        getTheme()->update();
+        this->selectedKey_ = targetInfo.fileName();
+        this->selectedPath_ = target;
+        this->selectedCustom_ = true;
+        this->updateProfilePicker(this->selectedKey_);
     }
-    if (apply)
-    {
-        if (!active)
-        {
-            getTheme()->themeName.setValue(this->selectedKey_);
-        }
-        getApp()->getWindows()->forceLayoutChannelViews();
-        this->setStatus(u"Theme saved and applied."_s);
-    }
-    else
-    {
-        this->setStatus(u"Theme saved."_s);
-    }
+    this->applySelectedTheme();
+    this->setStatus(makingCustom ? u"Custom theme saved and active."_s
+                                 : u"Theme changes saved."_s);
     return true;
 }
 
 void CustomizationPage::resetDraft()
 {
+    this->themeSaveTimer_->stop();
     ++this->profileGeneration_;
-    this->profile_ = this->savedProfile_;
     this->editedColorRoles_.clear();
+    const auto beforeUndo = this->profile_;
+    this->profile_ = this->undoProfile_.value_or(this->savedProfile_);
+    if (!this->saveCustomProfile(false))
+    {
+        this->profile_ = beforeUndo;
+        const QScopedValueRollback switching(this->switchingTheme_, true);
+        this->loadProfileIntoControls();
+        return;
+    }
+    this->undoProfile_.reset();
+    const QScopedValueRollback switching(this->switchingTheme_, true);
     this->loadProfileIntoControls();
-    this->setStatus(u"Changes reverted."_s);
+    this->setStatus(u"Theme edits undone."_s);
 }
 
 void CustomizationPage::markColorEdited(const QString &role)
@@ -3699,13 +4262,193 @@ void CustomizationPage::markColorEdited(const QString &role)
     this->editedColorRoles_.insert(role);
 }
 
-void CustomizationPage::buildPalette()
+void CustomizationPage::borrowThemeParts()
 {
-    if (!this->selectedCustom_)
+    if (!this->confirmProfileChange() || this->selectedKey_.isEmpty())
     {
         return;
     }
+    if (!getSettings()->isSaveEnabled())
+    {
+        this->setStatus(u"Theme saving is disabled for this session."_s, true);
+        return;
+    }
 
+    const auto generation = this->profileGeneration_;
+    const auto before = this->profile_;
+    const auto descriptors = getTheme()->availableThemeDescriptors();
+    const auto editing = std::ranges::find(descriptors, this->selectedPath_,
+                                           &ThemeDescriptor::path);
+    const auto original = editing == descriptors.end()
+                              ? std::nullopt
+                              : getTheme()->themeJson(editing->key);
+    if (!original)
+    {
+        this->setStatus(u"Couldn’t read the current theme."_s, true);
+        return;
+    }
+    const auto beforeColors = resolvedThemeColors(before, *original);
+    const auto beforeWallpaper = wallpaperDetails(before);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(u"Borrow from a theme"_s);
+    dialog.resize(850, 550);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *columns = new QSplitter(Qt::Horizontal, &dialog);
+    columns->setChildrenCollapsible(false);
+    auto *preview = new ThemePreviewWidget(columns);
+    preview->setAccessibleName(u"Sample chat with selected theme parts"_s);
+    auto *right = new QWidget(columns);
+    auto *controls = new QVBoxLayout(right);
+    controls->setContentsMargins(8, 0, 0, 0);
+    auto *picker = new QComboBox(right);
+    auto *pickerLabel = new QLabel(u"&Source theme"_s, right);
+    pickerLabel->setBuddy(picker);
+    controls->addWidget(pickerLabel);
+    picker->setAccessibleName(u"Source theme"_s);
+    for (const auto &descriptor : descriptors)
+    {
+        if (descriptor.key != editing->key)
+        {
+            picker->addItem(descriptor.name, descriptor.key);
+        }
+    }
+    controls->addWidget(picker);
+    auto *tabs = new QCheckBox(u"Tab colors"_s, right);
+    auto *chatText = new QCheckBox(u"Chat text colors"_s, right);
+    auto *background = new QCheckBox(u"Chat background and wallpaper"_s, right);
+    controls->addWidget(tabs);
+    controls->addWidget(chatText);
+    controls->addWidget(background);
+    auto *hint = new QLabel(right);
+    hint->setTextFormat(Qt::PlainText);
+    hint->setWordWrap(true);
+    controls->addWidget(hint);
+    auto *values = new QTreeWidget(right);
+    values->setAccessibleName(u"Current and previewed theme values"_s);
+    values->setHeaderLabels({u"Setting"_s, u"Current"_s, u"After applying"_s});
+    values->setRootIsDecorated(false);
+    values->setUniformRowHeights(true);
+    values->header()->setSectionResizeMode(QHeaderView::Interactive);
+    values->header()->resizeSection(0, 188);
+    values->header()->resizeSection(1, 100);
+    controls->addWidget(values, 1);
+    columns->addWidget(preview);
+    columns->addWidget(right);
+    columns->setStretchFactor(0, 2);
+    columns->setStretchFactor(1, 3);
+    layout->addWidget(columns, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto *apply = buttons->addButton(u"Apply selected parts"_s,
+                                     QDialogButtonBox::AcceptRole);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                     &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                     &QDialog::reject);
+    layout->addWidget(buttons);
+
+    std::optional<ThemeCustomizationProfile> donor;
+    QJsonObject donorColors;
+    std::optional<ThemeCustomizationProfile> candidate;
+    const auto refreshPreview = [&] {
+        values->clear();
+        candidate.reset();
+        apply->setEnabled(false);
+        const bool backgroundAvailable =
+            donor &&
+            (!donor->hasWallpaper() || !donor->wallpaperSource.isEmpty());
+        tabs->setEnabled(donor.has_value());
+        chatText->setEnabled(donor.has_value());
+        background->setEnabled(backgroundAvailable);
+        if (!donor)
+        {
+            hint->setText(u"Couldn’t read the source theme. Choose another."_s);
+            preview->setProfile(before);
+            return;
+        }
+        if (!tabs->isChecked() && !chatText->isChecked() &&
+            (!background->isChecked() || !backgroundAvailable))
+        {
+            hint->setText(
+                backgroundAvailable
+                    ? u"Choose the parts you want to preview."_s
+                    : u"The source wallpaper is unavailable. You can still borrow colors."_s);
+            preview->setProfile(before);
+            return;
+        }
+
+        auto mixed =
+            mixThemeParts(before, beforeColors, *donor, donorColors,
+                          {tabs->isChecked(), chatText->isChecked(),
+                           background->isChecked() && backgroundAvailable});
+        preview->setProfile(mixed);
+        const auto mixedColors =
+            buildCustomizedTheme(mixed).value(u"colors"_s).toObject();
+        appendThemeChanges(beforeColors, mixedColors, {}, *values);
+        if (background->isChecked() && backgroundAvailable)
+        {
+            appendThemeChanges(beforeWallpaper, wallpaperDetails(mixed),
+                               u"Wallpaper"_s, *values);
+        }
+        if (values->topLevelItemCount() == 0)
+        {
+            hint->setText(u"The selected parts already match your theme."_s);
+            return;
+        }
+        candidate = std::move(mixed);
+        apply->setEnabled(true);
+        hint->setText(
+            backgroundAvailable
+                ? u"Review the sample chat and the values below before applying."_s
+                : u"The source wallpaper is unavailable. Review the selected colors before applying."_s);
+    };
+    const auto loadDonor = [&] {
+        donor.reset();
+        const auto key = picker->currentData().toString();
+        const auto descriptor =
+            std::ranges::find(descriptors, key, &ThemeDescriptor::key);
+        if (descriptor != descriptors.end())
+        {
+            if (const auto json = getTheme()->themeJson(key))
+            {
+                donor = profileFromTheme(*descriptor, *json);
+                donorColors = resolvedThemeColors(*donor, *json);
+            }
+        }
+        refreshPreview();
+    };
+    QObject::connect(picker, &QComboBox::currentIndexChanged, &dialog,
+                     loadDonor);
+    for (auto *choice : {tabs, chatText, background})
+    {
+        QObject::connect(choice, &QCheckBox::toggled, &dialog, refreshPreview);
+    }
+    loadDonor();
+    if (dialog.exec() != QDialog::Accepted || !candidate)
+    {
+        return;
+    }
+    if (generation != this->profileGeneration_ || this->profile_ != before)
+    {
+        this->setStatus(
+            u"The active theme changed. Reopen the preview to apply parts."_s,
+            true);
+        return;
+    }
+
+    this->profile_ = std::move(*candidate);
+    if (!this->saveCustomProfile())
+    {
+        this->profile_ = before;
+        return;
+    }
+    const QScopedValueRollback switching(this->switchingTheme_, true);
+    this->loadProfileIntoControls();
+    this->setStatus(u"Selected theme parts applied."_s);
+}
+
+void CustomizationPage::buildPalette()
+{
     this->readControlsIntoProfile();
 
     const auto generation = this->profileGeneration_;
@@ -4076,12 +4819,18 @@ void CustomizationPage::setTransferBusy(bool busy)
 {
     this->transferBusy_ = busy;
     for (auto *button : {this->createCodeButton_, this->exportFileButton_,
-                         this->importCodeButton_, this->importFileButton_})
+                         this->importCodeButton_, this->importFileButton_,
+                         this->importLegacyButton_})
     {
         button->setEnabled(!busy);
     }
     this->shareWallpaper_->setEnabled(!busy);
     this->updateControlState();
+    if (!busy && !this->switchingTheme_ &&
+        this->profile_ != this->savedProfile_)
+    {
+        this->themeSaveTimer_->start();
+    }
 }
 
 void CustomizationPage::prepareSharedTheme(
@@ -4233,6 +4982,7 @@ bool CustomizationPage::installImportedTheme(ThemeCustomizationProfile profile,
     const auto generation = this->profileGeneration_;
     QMessageBox prompt(this);
     prompt.setIcon(QMessageBox::Question);
+    prompt.setTextFormat(Qt::PlainText);
     prompt.setWindowTitle(u"Import theme"_s);
     prompt.setText(QStringLiteral("Import %1?").arg(profile.name));
     auto details =
@@ -4337,13 +5087,14 @@ bool CustomizationPage::writeImportedTheme(ThemeCustomizationProfile profile,
     if (!file.open(QIODevice::WriteOnly) ||
         file.write(contents) != contents.size() || !file.commit())
     {
-        *error = u"Moltorino couldn't save the imported theme."_s;
+        *error = u"Couldn't save the imported theme."_s;
         return false;
     }
     this->reloadProfiles(QFileInfo(path).fileName());
+    this->applySelectedTheme();
     this->setStatus(
-        adapted ? u"Theme adapted and imported. Choose Apply theme to use it."_s
-                : u"Theme imported. Choose Apply theme to use it."_s);
+        adapted ? u"Theme adapted, imported, and selected."_s
+                : u"Theme imported and selected."_s);
     return true;
 }
 
@@ -4357,7 +5108,8 @@ void CustomizationPage::importThemeFile()
         return;
     }
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 2 * 1024 * 1024)
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly) ||
+        file.size() > 2 * 1024 * 1024)
     {
         this->setStatus(u"Moltorino couldn't read that theme file."_s, true);
         return;
@@ -4383,6 +5135,115 @@ void CustomizationPage::importThemeFile()
         this->setStatus(error.isEmpty() ? u"Theme wasn't imported."_s : error,
                         !error.isEmpty());
         return;
+    }
+}
+
+void CustomizationPage::importLegacyAppearance()
+{
+    const auto generation = this->profileGeneration_;
+    const auto path = QFileDialog::getExistingDirectory(
+        this, u"Choose another client's profile folder"_s);
+    if (path.isEmpty())
+    {
+        return;
+    }
+    const QFileInfo folder(path);
+    if (!folder.isDir() || folder.isSymLink() ||
+        folder.canonicalFilePath().isEmpty())
+    {
+        this->setStatus(u"Choose a profile folder that isn't a symbolic link."_s,
+                        true);
+        return;
+    }
+    const QDir root(folder.canonicalFilePath());
+    const auto settingsDir = legacySubdirectory(root, u"Settings"_s).value_or(root);
+    const auto settingsBytes = readLegacyAppearanceFile(
+        QFileInfo(settingsDir.filePath(u"settings.json"_s)), settingsDir);
+    const auto settings = QJsonDocument::fromJson(settingsBytes).object();
+    const auto selection = settings.value(u"appearance"_s)
+                               .toObject()
+                               .value(u"theme"_s)
+                               .toObject()
+                               .value(u"name"_s)
+                               .toString();
+
+    std::vector<ThemeCustomizationProfile> appearances;
+    QStringList names;
+    int active = 0;
+    if (auto profile = themeFromLegacySettings(settings))
+    {
+        names.append(u"Appearance from settings"_s);
+        appearances.push_back(std::move(*profile));
+    }
+    if (const auto themesDir = legacySubdirectory(root, u"Themes"_s))
+    {
+        QDirIterator themes(themesDir->absolutePath(), {u"*.json"_s},
+                            QDir::Files | QDir::NoSymLinks);
+        for (int read = 0; read < LEGACY_THEME_LIMIT && themes.hasNext(); ++read)
+        {
+            themes.next();
+            const auto info = themes.fileInfo();
+            QString error;
+            if (auto theme = themeFromImport(
+                    readLegacyAppearanceFile(info, *themesDir),
+                    info.completeBaseName().left(80), &error))
+            {
+                auto &profile = theme->profile;
+                profile.name = profile.name.simplified().left(80);
+                if (profile.name.isEmpty())
+                {
+                    profile.name = info.completeBaseName().left(80);
+                }
+                sanitizeLegacyTheme(profile);
+                if (info.fileName() == selection)
+                {
+                    active = names.size();
+                }
+                names.append(profile.name);
+                appearances.push_back(std::move(profile));
+            }
+        }
+    }
+    if (appearances.empty())
+    {
+        this->setStatus(
+            u"No supported appearance files were found in that profile folder."_s,
+            true);
+        return;
+    }
+
+    QDialog review(this);
+    review.setWindowTitle(u"Review customizations to import"_s);
+    auto *layout = new QVBoxLayout(&review);
+    auto *help = new QLabel(
+        u"Select the appearance you want. MuggyRino saves and selects a new "
+        u"theme with its colors and supported typography. Accounts, plugins, "
+        u"other settings, backgrounds, and logs are left out."_s,
+        &review);
+    help->setWordWrap(true);
+    layout->addWidget(help);
+    auto *choices = new QComboBox(&review);
+    choices->addItems(names);
+    choices->setCurrentIndex(active);
+    layout->addWidget(choices);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &review);
+    auto *accept = buttons->addButton(u"Import appearance"_s,
+                                      QDialogButtonBox::AcceptRole);
+    connect(accept, &QPushButton::clicked, &review, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &review, &QDialog::reject);
+    layout->addWidget(buttons);
+    review.resize(440, review.sizeHint().height());
+    if (review.exec() != QDialog::Accepted ||
+        generation != this->profileGeneration_ || !this->confirmProfileChange())
+    {
+        return;
+    }
+
+    QString error;
+    if (!this->writeImportedTheme(
+            std::move(appearances.at(choices->currentIndex())), false, &error))
+    {
+        this->setStatus(error, true);
     }
 }
 

@@ -26,8 +26,10 @@
 
 #include <QHBoxLayout>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QScreen>
+#include <QSignalBlocker>
 
 #include <algorithm>
 
@@ -299,8 +301,21 @@ void SearchPopup::search()
         this->snapshot_ = this->buildSnapshot();
     }
 
-    this->channelView_->setChannel(filter(this->searchInput_->text(),
-                                          this->channelName_, this->snapshot_));
+    auto query = this->searchInput_->text();
+    int activeFilters = 0;
+    for (const auto *action : this->quickFilters_)
+    {
+        if (action->isChecked())
+        {
+            query += ' ' + action->data().toString();
+            ++activeFilters;
+        }
+    }
+    this->filtersButton_->setText(activeFilters == 0
+                                      ? QStringLiteral("Filters")
+                                      : QStringLiteral("Filters (%1)").arg(activeFilters));
+    this->channelView_->setChannel(
+        filter(query, this->channelName_, this->snapshot_));
 }
 
 std::vector<MessagePtr> SearchPopup::buildSnapshot()
@@ -363,7 +378,7 @@ void SearchPopup::initLayout()
 
             {
                 this->searchInput_ = new QLineEdit(this);
-                layout2->addWidget(this->searchInput_);
+                layout2->addWidget(this->searchInput_, 1);
 
                 this->searchInput_->setPlaceholderText("Type to search");
                 this->searchInput_->setClearButtonEnabled(true);
@@ -373,6 +388,36 @@ void SearchPopup::initLayout()
                                  this, &SearchPopup::search);
                 this->searchInput_->installEventFilter(this);
             }
+
+            this->filtersButton_ = new QPushButton("Filters", this);
+            this->filtersButton_->setToolTip(
+                "Narrow the results. Messages must match each selected filter.");
+            auto *filters = new QMenu(this->filtersButton_);
+            this->filtersButton_->setMenu(filters);
+            layout2->addWidget(this->filtersButton_);
+            const auto addFilter = [&](const QString &label,
+                                       const QString &query) {
+                auto *action = filters->addAction(label);
+                action->setCheckable(true);
+                action->setData(query);
+                this->quickFilters_.append(action);
+                QObject::connect(action, &QAction::toggled, this,
+                                 &SearchPopup::search);
+            };
+            addFilter("Messages with links", "has:link");
+            addFilter("Replies", "is:reply");
+            addFilter("Highlighted messages", "is:highlighted");
+            addFilter("First messages", "is:first-msg");
+            addFilter("Shared Chat", "is:shared");
+            filters->addSeparator();
+            filters->addAction("Clear quick filters", this, [this] {
+                for (auto *action : this->quickFilters_)
+                {
+                    const QSignalBlocker blocker(action);
+                    action->setChecked(false);
+                }
+                this->search();
+            });
 
             layout1->addLayout(layout2);
         }

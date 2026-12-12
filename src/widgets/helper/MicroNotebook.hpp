@@ -21,6 +21,7 @@ public:
     bool isSelected(QWidget *page) const;
 
     void setShowHeader(bool showHeader);
+    void setSelectionAnimationEnabled(bool enabled);
 
 private:
     struct Item {
@@ -32,6 +33,7 @@ private:
     QHBoxLayout topBar;
     QWidget *topWidget = nullptr;
     QWidget *horizontalSeparator = nullptr;
+    bool selectionAnimationEnabled_ = false;
 };
 
 }

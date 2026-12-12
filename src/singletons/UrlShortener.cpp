@@ -68,15 +68,16 @@ QString getResponseValue(const NetworkResult &result, QString pattern)
 
 void UrlShortener::shorten(const QString &url, ChannelPtr channel,
                            QPointer<ResizingTextEdit> textEdit,
-                           QTextCursor cursor)
+                           QTextCursor cursor, std::function<bool()> canInsert)
 {
-    this->sendShortenRequest(url, std::move(channel), 
-                             std::move(textEdit), cursor);
+    this->sendShortenRequest(url, std::move(channel), std::move(textEdit),
+                             cursor, std::move(canInsert));
 }
 
-void UrlShortener::sendShortenRequest(
-    const QString &url, ChannelPtr channel,
-    QPointer<ResizingTextEdit> textEdit, QTextCursor cursor)
+void UrlShortener::sendShortenRequest(const QString &url, ChannelPtr channel,
+                                      QPointer<ResizingTextEdit> textEdit,
+                                      QTextCursor cursor,
+                                      std::function<bool()> canInsert)
 {
     QUrl requestUrl(getSettings()->urlShortenerUrl.getValue());
 
@@ -91,11 +92,16 @@ void UrlShortener::sendShortenRequest(
 
     NetworkRequest(requestUrl, NetworkRequestType::Post)
         .header("Content-Type", "application/json")
-        .headerList(parseHeaderList(
-            getSettings()->urlShortenerHeaders.getValue()))
+        .headerList(
+            parseHeaderList(getSettings()->urlShortenerHeaders.getValue()))
         .json(body)
-        .onSuccess([this, channel, textEdit, cursor, url](NetworkResult result) {
-            this->handleSuccessfulShorten(result, channel, textEdit, cursor, url);
+        .onSuccess([this, channel, textEdit, cursor, url,
+                    canInsert = std::move(canInsert)](NetworkResult result) {
+            if (!canInsert || canInsert())
+            {
+                this->handleSuccessfulShorten(result, channel, textEdit, cursor,
+                                              url);
+            }
         })
         .onError([this, channel](NetworkResult result) -> bool {
             this->handleFailedShorten(result, channel);
@@ -104,10 +110,11 @@ void UrlShortener::sendShortenRequest(
         .execute();
 }
 
-void UrlShortener::handleSuccessfulShorten(
-    const NetworkResult &result, ChannelPtr channel,
-    QPointer<ResizingTextEdit> textEdit, QTextCursor cursor,
-    const QString &url)
+void UrlShortener::handleSuccessfulShorten(const NetworkResult &result,
+                                           ChannelPtr channel,
+                                           QPointer<ResizingTextEdit> textEdit,
+                                           QTextCursor cursor,
+                                           const QString &url)
 {
     if (textEdit == nullptr)
     {

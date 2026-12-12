@@ -12,6 +12,11 @@ void chatterinoSetMacOsActivationPolicyProhibited()
 namespace chatterino {
 
 #ifdef Q_OS_DARWIN
+bool macOSPrefersReducedMotion()
+{
+    return [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+}
+
 QString getMacOSDefaultBrowserPath()
 {
     @autoreleasepool {

@@ -122,12 +122,14 @@ int main(int argc, char **argv)
 
     QApplication a(argc, argv);
 
-    QCoreApplication::setApplicationName("chatterino");
+    QCoreApplication::setApplicationName("MuggyRino");
+    QGuiApplication::setApplicationDisplayName("MuggyRino");
     QCoreApplication::setApplicationVersion(Version::instance().version());
-    QCoreApplication::setOrganizationDomain("chatterino.com");
+    QCoreApplication::setOrganizationName("MuggyRino");
+    QCoreApplication::setOrganizationDomain("muggyrino.chat");
 #if defined(Q_OS_LINUX) || defined(Q_OS_FREEBSD)
 
-    QGuiApplication::setDesktopFileName("com.moltobenne.moltorino");
+    QGuiApplication::setDesktopFileName("app.muggyrino.chat");
 #endif
 #ifdef Q_OS_WIN
     SetCurrentProcessExplicitAppUserModelID(
@@ -229,7 +231,7 @@ int main(int argc, char **argv)
                 << pendingRestoreError;
             QMessageBox::warning(
                 nullptr, QStringLiteral("Settings restore failed"),
-                QStringLiteral("Moltorino could not finish the pending "
+                QStringLiteral("MuggyRino could not finish the pending "
                                "restore safely.\n\n%1")
                     .arg(pendingRestoreError));
         }

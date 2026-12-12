@@ -17,6 +17,7 @@
 #    include "util/RemoveScrollAreaBackground.hpp"
 #    include "util/Variant.hpp"
 #    include "widgets/PluginRepl.hpp"
+#    include "widgets/settingspages/BackendBindings.hpp"
 #    include "widgets/settingspages/SettingWidget.hpp"
 
 #    include <QCheckBox>
@@ -100,6 +101,8 @@ PluginsPage::PluginsPage()
         }
     }
 
+    layout.emplace<BackendBindings>(getApp()->getPaths().miscDirectory);
+
     this->managedConnections_.managedConnect(
         getApp()->getPlugins()->onPluginsUpdated, [this] {
             this->rebuildContent();
@@ -109,6 +112,13 @@ PluginsPage::PluginsPage()
             this->rebuildContent();
         },
         this->managedConnections_);
+}
+
+bool PluginsPage::filterElements(const QString &query)
+{
+    return SettingsPage::filterElements(query) ||
+           QStringLiteral("Backend bindings JSON endpoint")
+               .contains(query, Qt::CaseInsensitive);
 }
 
 void PluginsPage::rebuildContent()

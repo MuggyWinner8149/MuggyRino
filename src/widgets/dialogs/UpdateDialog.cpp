@@ -68,7 +68,7 @@ UpdateDialog::UpdateDialog()
                   BaseWindow::DisableLayoutSave})
 {
     this->setAttribute(Qt::WA_DeleteOnClose);
-    this->setWindowTitle("Moltorino Update");
+    this->setWindowTitle("MuggyRino Updates");
 
     auto *layout = new QVBoxLayout();
     layout->setContentsMargins(18, 16, 18, 14);

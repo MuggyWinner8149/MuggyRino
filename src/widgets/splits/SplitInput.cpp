@@ -5,6 +5,7 @@
 #include "widgets/splits/SplitInput.hpp"
 
 #include "Application.hpp"
+#include "common/Args.hpp"
 #include "common/Channel.hpp"
 #include "common/enums/MessageOverflow.hpp"
 #include "common/QLogging.hpp"
@@ -20,8 +21,10 @@
 #include "messages/Image.hpp"
 #include "messages/Link.hpp"
 #include "messages/Message.hpp"
+#include "providers/kick/KickAccount.hpp"
 #include "providers/kick/KickChannel.hpp"
 #include "providers/potat/PotatCommands.hpp"
+#include "providers/tiktok/TikTokAccount.hpp"
 #include "providers/tiktok/TikTokText.hpp"
 #include "providers/tiktok/TikTokTypes.hpp"
 #include "providers/twitch/api/Helix.hpp"
@@ -30,9 +33,11 @@
 #include "providers/twitch/TwitchCommon.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/translation/Translator.hpp"
+#include "providers/youtube/YouTubeAccount.hpp"
 #include "providers/youtube/YouTubeTypes.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/ImageUploader.hpp"
+#include "singletons/Paths.hpp"
 #include "singletons/UrlShortener.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
@@ -41,6 +46,7 @@
 #include "util/Helpers.hpp"
 #include "util/LayoutCreator.hpp"
 #include "util/MultiChannel.hpp"
+#include "util/SavedChatDrafts.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/EmotePopup.hpp"
@@ -60,6 +66,7 @@
 #include "widgets/splits/InputCompletionPopup.hpp"
 #include "widgets/splits/InputHighlighter.hpp"
 #include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitHeader.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 
 #include <QActionGroup>
@@ -75,9 +82,11 @@
 #include <QPushButton>
 #include <QPaintEvent>
 #include <QProgressBar>
+#include <QScopedValueRollback>
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSizePolicy>
+#include <QToolTip>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -620,6 +629,68 @@ bool makeMorseMessageCommandSafe(QString &message, const ChannelPtr &channel)
         }
 
         message.prepend(QStringLiteral(". "));
+    }
+    return true;
+}
+
+QString composerDestinationKey(const ChannelPtr &channel)
+{
+    if (!channel || channel->isEmpty())
+    {
+        return {};
+    }
+
+    auto *accounts = getApp()->getAccounts();
+    QString account;
+    if (channel->isTwitchChannel())
+    {
+        const auto *twitch = dynamic_cast<const TwitchChannel *>(channel.get());
+        if (twitch && twitch->isAnonymous())
+        {
+            account = QStringLiteral("anonymous room");
+        }
+        else if (const auto current = accounts->twitch.getCurrent())
+        {
+            account = current->getUserId();
+        }
+    }
+    else if (channel->isKickChannel())
+    {
+        if (const auto current = accounts->kick.current())
+        {
+            account = QString::number(current->userID());
+        }
+    }
+    else if (channel->isYouTubeChannel())
+    {
+        if (const auto current = accounts->youtube.current())
+        {
+            account = current->channelID();
+        }
+    }
+    else if (channel->isTikTokChannel())
+    {
+        if (const auto current = accounts->tiktok.current())
+        {
+            account = current->userID();
+        }
+    }
+
+    return QString::number(static_cast<int>(channel->getType())) % u'\n' %
+           account % u'\n' % channel->getName();
+}
+
+bool canDispatchComposerChat(const ChannelPtr &channel)
+{
+    if (auto *twitch = dynamic_cast<TwitchChannel *>(channel.get()))
+    {
+        return twitch->canSendMessage() &&
+               getApp()->getAccounts()->twitch.isLoggedIn();
+    }
+    if (channel->isKickChannel() || channel->isYouTubeChannel() ||
+        channel->isTikTokChannel())
+    {
+        return channel->canSendMessage();
     }
     return true;
 }
@@ -1167,8 +1238,21 @@ SplitInput::SplitInput(QWidget *parent, Split *_chatWidget,
         this->managedConnections_);
     this->managedConnections_.managedConnect(
         getApp()->getAccounts()->twitch.currentUserChanged, [this] {
+            this->switchRoomDraft();
+            this->updateMultiChannelDestinationButton();
             this->updateActionRowCompactness();
         });
+    auto refreshComposerAccount = [this] {
+        this->switchRoomDraft();
+        this->updateMultiChannelDestinationButton();
+    };
+    auto *accounts = getApp()->getAccounts();
+    this->managedConnections_.managedConnect(accounts->kick.currentUserChanged,
+                                             refreshComposerAccount);
+    this->managedConnections_.managedConnect(accounts->youtube.currentChanged,
+                                             refreshComposerAccount);
+    this->managedConnections_.managedConnect(accounts->tiktok.currentChanged,
+                                             refreshComposerAccount);
     getSettings()->outgoingTranslationMode.connect(
         [this](const QString &, auto) {
             this->updateOutgoingTranslationButton();
@@ -1511,12 +1595,27 @@ void SplitInput::addMultiChannelDestinationActions(QMenu *menu,
 {
     const auto root = this->split_->getChannel();
     auto *multiChannel = dynamic_cast<MultiChannel *>(root.get());
-    if (multiChannel == nullptr || multiChannel->channels().size() < 2)
+    const bool multi = multiChannel && multiChannel->channels().size() > 1;
+    const bool locked = !this->lockedDestinationKey_.isEmpty();
+    const auto selected = this->split_->getSelectedChannel();
+    if (!locked && composerDestinationKey(selected).isEmpty())
     {
         return;
     }
 
-    auto *destinationMenu = createSubmenu ? menu->addMenu("Send to") : menu;
+    auto *destinationMenu =
+        createSubmenu && multi ? menu->addMenu("Send to") : menu;
+    auto *lockAction = destinationMenu->addAction(
+        locked ? QStringLiteral("Unlock send destination")
+               : QStringLiteral("Lock send destination"));
+    QObject::connect(lockAction, &QAction::triggered, this, [this, locked] {
+        this->setSendDestinationLocked(!locked);
+    });
+    if (!multi)
+    {
+        return;
+    }
+    destinationMenu->addSeparator();
     auto *group = new QActionGroup(destinationMenu);
     group->setExclusive(true);
     const auto channels = multiChannel->channels();
@@ -1531,6 +1630,9 @@ void SplitInput::addMultiChannelDestinationActions(QMenu *menu,
         action->setActionGroup(group);
         action->setCheckable(true);
         action->setChecked(i == currentIndex);
+        action->setEnabled(!locked ||
+                           composerDestinationKey(channels[i].channel) ==
+                               this->lockedDestinationKey_);
         QObject::connect(
             action, &QAction::triggered, this,
             [this, i, original = std::weak_ptr<Channel>(root)] {
@@ -1540,7 +1642,10 @@ void SplitInput::addMultiChannelDestinationActions(QMenu *menu,
                     return;
                 }
                 auto *current = dynamic_cast<MultiChannel *>(root.get());
-                if (current == nullptr || i >= current->channels().size())
+                if (current == nullptr || i >= current->channels().size() ||
+                    (!this->lockedDestinationKey_.isEmpty() &&
+                     composerDestinationKey(current->channels()[i].channel) !=
+                         this->lockedDestinationKey_))
                 {
                     return;
                 }
@@ -1554,6 +1659,7 @@ void SplitInput::openMultiChannelDestinationMenu()
 {
     auto *menu = new QMenu(this);
     this->addMultiChannelDestinationActions(menu, false);
+    this->addSavedDraftActions(menu);
     if (menu->isEmpty())
     {
         delete menu;
@@ -1566,6 +1672,177 @@ void SplitInput::openMultiChannelDestinationMenu()
     menu->popup(bottomLeft);
 }
 
+QString SplitInput::savedDraftRoute() const
+{
+    if (getApp()->getArgs().safeMode || !getSettings()->isSaveEnabled() ||
+        this->replyTarget_ || this->ui_.textEdit->isReadOnly())
+    {
+        return {};
+    }
+#if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
+    if (this->channelPointRewardPromptSubmit_)
+    {
+        return {};
+    }
+#endif
+    const auto channel = this->sendingDestination();
+    if (!channel || channel->isEmpty())
+    {
+        return {};
+    }
+
+    auto *accounts = getApp()->getAccounts();
+    bool signedIn = false;
+    switch (channel->getType())
+    {
+        case Channel::Type::Twitch: {
+            const auto *twitch =
+                dynamic_cast<const TwitchChannel *>(channel.get());
+            signedIn = accounts->twitch.isLoggedIn() &&
+                       (!twitch || !twitch->isAnonymous());
+            break;
+        }
+        case Channel::Type::Kick:
+            signedIn = accounts->kick.isLoggedIn();
+            break;
+        case Channel::Type::YouTube:
+            signedIn = accounts->youtube.isLoggedIn();
+            break;
+        case Channel::Type::TikTok:
+            signedIn = accounts->tiktok.isLoggedIn();
+            break;
+        default:
+            break;
+    }
+    if (!signedIn)
+    {
+        return {};
+    }
+    const auto key = composerDestinationKey(channel);
+    return this->roomDraftKey_ == key && !key.section(u'\n', 1, 1).isEmpty()
+               ? key
+               : QString{};
+}
+
+bool SplitInput::canSaveChatDraft(const QString &text) const
+{
+    return isSavableChatDraft(text) &&
+           getApp()->getCommands()->commandTriggerLen(
+               QStringView(text).trimmed()) == 0;
+}
+
+void SplitInput::addSavedDraftActions(QMenu *menu)
+{
+    const auto route = this->savedDraftRoute();
+    if (route.isEmpty())
+    {
+        return;
+    }
+    const auto directory = getApp()->getPaths().miscDirectory;
+    const auto stored = loadSavedChatDraft(directory, route);
+    auto *actions = menu->addMenu(u"Saved draft"_s);
+    actions->setToolTipsVisible(true);
+    if (!stored)
+    {
+        actions->addAction(stored.error())->setEnabled(false);
+        return;
+    }
+
+    const auto text = this->getInputText();
+    const auto canUseRoute = [this, route,
+                              revision = this->destinationRevision_] {
+        if (revision == this->destinationRevision_ &&
+            this->savedDraftRoute() == route)
+        {
+            return true;
+        }
+        this->showSendDestinationNotice(
+            u"The room or account changed. Reopen Saved draft there."_s);
+        return false;
+    };
+
+    auto *save =
+        actions->addAction(stored->isEmpty() ? u"Save draft for later"_s
+                                             : u"Replace saved draft"_s);
+    save->setEnabled(this->canSaveChatDraft(text));
+    save->setToolTip(
+        u"Save regular chat text privately on this device. Saved copies stay until removed."_s);
+    QObject::connect(
+        save, &QAction::triggered, this,
+        [this, directory, route, expected = *stored, text, canUseRoute] {
+            if (!canUseRoute())
+            {
+                return;
+            }
+            if (this->getInputText() != text || !this->canSaveChatDraft(text))
+            {
+                this->showSendDestinationNotice(
+                    u"The current draft changed. Reopen Saved draft to save it."_s);
+                return;
+            }
+            const auto result =
+                replaceSavedChatDraft(directory, route, expected, text);
+            this->showSendDestinationNotice(
+                result ? u"Draft saved on this device."_s : result.error());
+        });
+
+    auto *restore = actions->addAction(u"Restore saved draft"_s);
+    restore->setEnabled(!stored->isEmpty() && text.isEmpty());
+    restore->setToolTip(
+        u"Restore this room’s saved text into an empty composer."_s);
+    QObject::connect(
+        restore, &QAction::triggered, this,
+        [this, directory, route, expected = *stored, canUseRoute] {
+            if (!canUseRoute())
+            {
+                return;
+            }
+            if (!this->getInputText().isEmpty())
+            {
+                this->showSendDestinationNotice(
+                    u"Set aside the current text before restoring a saved draft."_s);
+                return;
+            }
+            const auto latest = loadSavedChatDraft(directory, route);
+            if (!latest || *latest != expected)
+            {
+                this->showSendDestinationNotice(
+                    latest ? u"The saved draft changed. Reopen the menu."_s
+                           : latest.error());
+                return;
+            }
+            if (!this->canSaveChatDraft(*latest) ||
+                this->shouldPreventInput(*latest))
+            {
+                this->showSendDestinationNotice(
+                    u"This draft exceeds the current chat limits or matches a command."_s);
+                return;
+            }
+            this->setInputText(*latest);
+            this->ui_.textEdit->moveCursor(QTextCursor::End);
+            this->giveFocus(Qt::OtherFocusReason);
+            this->showSendDestinationNotice(
+                u"Draft restored to the composer."_s);
+        });
+
+    auto *remove = actions->addAction(u"Remove saved draft"_s);
+    remove->setEnabled(!stored->isEmpty());
+    remove->setToolTip(
+        u"Remove the saved copy from this device and keep the current composer text."_s);
+    QObject::connect(
+        remove, &QAction::triggered, this,
+        [this, directory, route, expected = *stored, canUseRoute] {
+            if (!canUseRoute())
+            {
+                return;
+            }
+            const auto result =
+                replaceSavedChatDraft(directory, route, expected, {});
+            this->showSendDestinationNotice(result ? u"Saved draft removed."_s
+                                                   : result.error());
+        });
+}
+
 void SplitInput::updateMultiChannelDestinationButton()
 {
     if (this->ui_.multiChannelDestinationButton == nullptr)
@@ -1575,10 +1852,12 @@ void SplitInput::updateMultiChannelDestinationButton()
 
     auto *multiChannel =
         dynamic_cast<MultiChannel *>(this->split_->getChannel().get());
+    const bool locked = !this->lockedDestinationKey_.isEmpty();
     const auto shouldShow =
-        getSettings()->showMultiChannelDestinationSelector &&
-        multiChannel != nullptr && multiChannel->channels().size() > 1 &&
-        multiChannel->activeChannel() != nullptr;
+        locked ||
+        (getSettings()->showMultiChannelDestinationSelector &&
+         multiChannel != nullptr && multiChannel->channels().size() > 1 &&
+         multiChannel->activeChannel() != nullptr);
     const auto visibilityChanged =
         this->ui_.multiChannelDestinationButton->isHidden() == shouldShow;
     this->ui_.multiChannelDestinationButton->setVisible(shouldShow);
@@ -1591,24 +1870,179 @@ void SplitInput::updateMultiChannelDestinationButton()
         return;
     }
 
-    const auto *active = multiChannel->activeChannel();
-    const QString platform = qmagicenum::enumNameString(active->platform);
-    const auto channelName = active->channel->getDisplayName();
-    const auto shortPlatform =
-        platform.compare(u"TikTok", Qt::CaseInsensitive) == 0 ? u"TT"_s
-        : platform.compare(u"YouTube", Qt::CaseInsensitive) == 0
-            ? u"Y"_s
-            : platform.left(1).toUpper();
-    const QString label = shortPlatform % u": " % channelName;
+    QString label;
+    QString tooltip;
+    if (locked)
+    {
+        const bool blocked = !this->sendingDestination();
+        label = blocked ? QStringLiteral("Send locked")
+                        : QStringLiteral("Locked: %1")
+                              .arg(this->lockedDestinationName_);
+        tooltip = QStringLiteral("Send is locked to %1.")
+                      .arg(this->lockedDestinationName_);
+        if (blocked)
+        {
+            tooltip += QStringLiteral("\nReturn to that channel and account, "
+                                      "or unlock to send here.");
+        }
+    }
+    else
+    {
+        const auto *active = multiChannel->activeChannel();
+        const auto destination = this->sendingDestination();
+        if (destination && destination != active->channel)
+        {
+            label =
+                QStringLiteral("Reply: %1").arg(destination->getDisplayName());
+            tooltip = QStringLiteral("Reply in %1.")
+                          .arg(destination->getDisplayName());
+        }
+        else
+        {
+            const QString platform =
+                qmagicenum::enumNameString(active->platform);
+            const auto shortPlatform =
+                active->platform == MultiChannel::Platform::TikTok
+                    ? u"TT"_s
+                    : platform.left(1).toUpper();
+            label = shortPlatform % u": " % active->channel->getDisplayName();
+            tooltip = u"Send to " % active->channel->getDisplayName() %
+                      u" on " % platform;
+        }
+    }
+    auto *button = this->ui_.multiChannelDestinationButton;
     const auto arrow = u" \u25BE"_s;
-    this->ui_.multiChannelDestinationButton->setText(label + arrow);
-    this->ui_.multiChannelDestinationButton->setToolTip(
-        u"Send to " % active->channel->getDisplayName() % u" on " % platform %
-        u"\nClick to choose another destination");
+    const auto metrics = QFontMetrics(button->font());
+    const int maximumWidth = int(std::round(118 * this->scale()));
+    button->setText(
+        metrics.elidedText(
+            label, Qt::ElideRight,
+            std::max(1, maximumWidth - metrics.horizontalAdvance(arrow))) +
+        arrow);
+    button->setToolTip(tooltip +
+                       QStringLiteral("\nOpen send destination options"));
+    button->setAccessibleName(label);
+    button->setAccessibleDescription(tooltip);
     if (visibilityChanged)
     {
         this->relayoutParentWidgets();
     }
+}
+
+void SplitInput::setSendDestinationLocked(bool locked)
+{
+    const auto selected = this->split_->getSelectedChannel();
+    if (locked && this->replyTarget_ && this->sendingDestination() != selected)
+    {
+        this->showSendDestinationNotice(QStringLiteral(
+            "Finish or cancel the reply before locking this destination."));
+        return;
+    }
+    const auto key = locked ? composerDestinationKey(selected) : QString{};
+    if (key == this->lockedDestinationKey_)
+    {
+        return;
+    }
+    this->lockedDestinationKey_ = key;
+    this->lockedDestinationName_ =
+        key.isEmpty() ? QString{} : selected->getDisplayName();
+    ++this->destinationRevision_;
+    this->updateMultiChannelDestinationButton();
+}
+
+void SplitInput::switchRoomDraft()
+{
+    const auto key = composerDestinationKey(this->split_->getSelectedChannel());
+    if (!this->roomDraftKey_)
+    {
+        this->roomDraftKey_ = key;
+        return;
+    }
+    if (*this->roomDraftKey_ == key)
+    {
+        return;
+    }
+
+    const QScopedValueRollback restoring(this->restoringRoomDraft_, true);
+    ++this->destinationRevision_;
+    this->stopHistorySearchIfNecessary();
+    const auto cursor = this->ui_.textEdit->textCursor();
+    auto text = this->getInputText();
+    if (text.isEmpty())
+    {
+        this->roomDrafts_.remove(*this->roomDraftKey_);
+    }
+    else
+    {
+        this->roomDrafts_.insert(
+            *this->roomDraftKey_,
+            {std::move(text), cursor.position(), cursor.anchor(),
+             this->replyTarget_, this->replyChannel_,
+             this->replyDestinationKey_});
+    }
+    this->roomDraftKey_ = key;
+    const auto draft = this->roomDrafts_.take(key);
+#if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
+    if (this->channelPointRewardPromptSubmit_)
+    {
+        this->hideChannelPointRewardPrompt();
+    }
+#endif
+    this->setReply(nullptr, {});
+    this->currMsg_.clear();
+    this->prevIndex_ = this->prevMsg_.size();
+    if (draft.reply)
+    {
+        this->setReply(draft.reply, draft.replyChannel);
+        this->replyDestinationKey_ = draft.replyDestinationKey;
+    }
+    this->ui_.textEdit->setPlainText(draft.text);
+    auto restoredCursor = this->ui_.textEdit->textCursor();
+    const int end =
+        std::max(0, this->ui_.textEdit->document()->characterCount() - 1);
+    restoredCursor.setPosition(std::clamp(draft.anchor, 0, end));
+    restoredCursor.setPosition(std::clamp(draft.position, 0, end),
+                               QTextCursor::KeepAnchor);
+    this->ui_.textEdit->setTextCursor(restoredCursor);
+    this->ui_.textEdit->resetCompletion();
+}
+
+void SplitInput::showSendDestinationNotice(const QString &text)
+{
+    QToolTip::showText(this->ui_.textEdit->mapToGlobal(QPoint{}), text,
+                       this->ui_.textEdit);
+}
+
+ChannelPtr SplitInput::sendingDestination() const
+{
+    const auto selected = this->split_->getSelectedChannel();
+    auto destination =
+        this->replyTarget_ ? this->replyChannel_.lock() : selected;
+    const auto key = composerDestinationKey(destination);
+    if (!destination ||
+        (this->replyTarget_ && key != this->replyDestinationKey_) ||
+        (!this->lockedDestinationKey_.isEmpty() &&
+         (key != this->lockedDestinationKey_ ||
+          composerDestinationKey(selected) != this->lockedDestinationKey_)))
+    {
+        return nullptr;
+    }
+    return destination;
+}
+
+QString SplitInput::sendingDestinationKey() const
+{
+    return composerDestinationKey(this->sendingDestination());
+}
+
+std::function<bool()> SplitInput::makeDestinationCheck()
+{
+    return [input = QPointer<SplitInput>(this),
+            revision = this->destinationRevision_,
+            key = this->sendingDestinationKey()] {
+        return input && input->destinationRevision_ == revision &&
+               input->sendingDestinationKey() == key;
+    };
 }
 
 void SplitInput::handleImagePaste(const QMimeData *source)
@@ -1618,15 +2052,12 @@ void SplitInput::handleImagePaste(const QMimeData *source)
         return;
     }
 
-    auto channel = this->replyChannel_.lock();
-    if (!channel)
-    {
-        channel = this->split_->getSelectedChannel();
-    }
+    auto channel = this->sendingDestination();
     if (!channel)
     {
         return;
     }
+    auto canInsert = this->makeDestinationCheck();
     auto *imageUploader = getApp()->getImageUploader();
 
     auto [images, imageProcessError] = imageUploader->getImages(source);
@@ -1680,8 +2111,12 @@ void SplitInput::handleImagePaste(const QMimeData *source)
         }
     }
 
-    QPointer<ResizingTextEdit> edit = this->ui_.textEdit;
-    imageUploader->upload(std::move(images), channel, edit);
+    if (canInsert())
+    {
+        QPointer<ResizingTextEdit> edit = this->ui_.textEdit;
+        imageUploader->upload(std::move(images), channel, edit,
+                              std::move(canInsert));
+    }
 }
 
 void SplitInput::handleUrlPaste(const QString &url, QTextCursor cursor)
@@ -1691,16 +2126,13 @@ void SplitInput::handleUrlPaste(const QString &url, QTextCursor cursor)
         return;
     }
 
-    auto channel = this->replyChannel_.lock();
-    if (!channel)
-    {
-        channel = this->split_->getSelectedChannel();
-    }
+    auto channel = this->sendingDestination();
 
     if (!channel)
     {
         return;
     }
+    auto canInsert = this->makeDestinationCheck();
 
     if (getSettings()->askOnUrlShorten.getValue())
     {
@@ -1708,13 +2140,14 @@ void SplitInput::handleUrlPaste(const QString &url, QTextCursor cursor)
         msgBox.setWindowTitle("Moltorino");
         msgBox.setText("URL Shortener");
         msgBox.setInformativeText(
-            QString("You are about to shorten this URL using a 3rd party service "
-                    "not in control of the Moltorino team.\n"
-                    "URL: %1\n"
-                    "The service may collect and store the URLs you submit. "
-                    "Are you okay with this?")
+            QString(
+                "You are about to shorten this URL using a 3rd party service "
+                "not in control of the Moltorino team.\n"
+                "URL: %1\n"
+                "The service may collect and store the URLs you submit. "
+                "Are you okay with this?")
                 .arg(url.left(80) + (url.length() > 80 ? "..." : "")));
-        
+
         auto *cancel = msgBox.addButton(QMessageBox::Cancel);
         auto *yes = msgBox.addButton(QMessageBox::Yes);
         auto *yesDontAskAgain =
@@ -1741,9 +2174,12 @@ void SplitInput::handleUrlPaste(const QString &url, QTextCursor cursor)
         }
     }
 
-    QPointer<ResizingTextEdit> edit = this->ui_.textEdit;
-
-    getApp()->getUrlShortener()->shorten(url, channel, edit, cursor);
+    if (canInsert())
+    {
+        QPointer<ResizingTextEdit> edit = this->ui_.textEdit;
+        getApp()->getUrlShortener()->shorten(url, channel, edit, cursor,
+                                             std::move(canInsert));
+    }
 }
 
 void SplitInput::initLayout()
@@ -2143,6 +2579,23 @@ void SplitInput::initLayout()
         this->setReply(nullptr, {});
     });
 
+    for (auto *button : {this->ui_.emoteButton, this->ui_.outgoingTranslateButton,
+                         this->ui_.predictionButton, this->ui_.pollButton,
+                         this->ui_.vanityButton, this->ui_.cancelReplyButton})
+    {
+        button->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(button, &QWidget::customContextMenuRequested, this,
+                         [this, button](const QPoint &point) {
+            auto *menu = new QMenu(button);
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+            menu->addAction("Customize from here…", this, [this] {
+                showChatAppearanceEditor(this->split_,
+                                         QStringLiteral("Control icon size"));
+            });
+            menu->popup(button->mapToGlobal(point));
+        });
+    }
+
     // Forward selection change signal
     QObject::connect(this->ui_.textEdit, &QTextEdit::copyAvailable,
                      [this](bool available) {
@@ -2393,7 +2846,7 @@ void SplitInput::themeChangedEvent()
 void SplitInput::updateEmoteButton()
 {
     auto scale = this->scale();
-    auto buttonSize = int(std::round(17 * scale));
+    auto buttonSize = int(std::round(19 * scale));
     auto labelBottomInset = int(std::round(1 * scale));
 
     this->ui_.emoteButton->setFixedSize(buttonSize, buttonSize);
@@ -2456,6 +2909,19 @@ void SplitInput::updateCancelReplyButton()
     this->ui_.cancelReplyButton->setFixedWidth(int(20 * scale));
 }
 
+void SplitInput::setControlIconScale(qreal scale)
+{
+    for (auto *button : {this->ui_.emoteButton, this->ui_.outgoingTranslateButton,
+                         this->ui_.predictionButton, this->ui_.pollButton,
+                         this->ui_.vanityButton, this->ui_.cancelReplyButton})
+    {
+        if (button != nullptr)
+        {
+            button->setIconScale(scale);
+        }
+    }
+}
+
 void SplitInput::updateActionRowCompactness()
 {
     if (this->ui_.buttonsRow == nullptr || this->ui_.inputWrapper == nullptr)
@@ -2465,16 +2931,22 @@ void SplitInput::updateActionRowCompactness()
 
     updateInputActionLabelMinimumWidth(this->ui_.sendWaitStatus);
 
-    const auto lengthMargins = this->ui_.textEditLength->contentsMargins();
-    const QFontMetricsF lengthMetrics(this->ui_.textEditLength->font());
-    const auto lengthPadding = lengthMargins.left() + lengthMargins.right();
-    const auto reservedLengthWidth = static_cast<int>(
-        std::ceil(lengthMetrics.horizontalAdvance(u"000"_s) + lengthPadding));
-    const auto currentLengthWidth = static_cast<int>(std::ceil(
-        lengthMetrics.horizontalAdvance(this->ui_.textEditLength->text()) +
-        lengthPadding));
-    this->ui_.textEditLength->setFixedWidth(
-        std::max(reservedLengthWidth, currentLengthWidth));
+    auto *lengthLabel = this->ui_.textEditLength;
+    const bool showTextLength =
+        getSettings()->showMessageLength && !lengthLabel->text().isEmpty();
+    int lengthWidth = 0;
+    if (showTextLength)
+    {
+        const auto margins = lengthLabel->contentsMargins();
+        const QFontMetricsF metrics(lengthLabel->font());
+        // Reserve three digits while typing to keep the composer stable.
+        const auto textWidth = std::max(
+            metrics.horizontalAdvance(u"000"_s),
+            metrics.horizontalAdvance(lengthLabel->text()));
+        lengthWidth = static_cast<int>(std::ceil(textWidth)) + margins.left() +
+                      margins.right();
+    }
+    lengthLabel->setFixedWidth(lengthWidth);
 
     const auto inputWidth = this->ui_.inputWrapper->width();
     const bool hasRealWidth = inputWidth > 0;
@@ -2557,8 +3029,6 @@ void SplitInput::updateActionRowCompactness()
     const bool showSendWaitStatus =
         tryFit(this->ui_.sendWaitStatus, this->sendWaitStatusWanted_);
 
-    const bool showTextLength = getSettings()->showMessageLength;
-
     bool changed = false;
     changed |= setExplicitVisible(this->ui_.emoteButton, showEmoteButton);
     changed |= setExplicitVisible(this->ui_.outgoingTranslateButton,
@@ -2567,7 +3037,7 @@ void SplitInput::updateActionRowCompactness()
     changed |=
         setExplicitVisible(this->ui_.predictionButton, showPredictionButton);
     changed |= setExplicitVisible(this->ui_.pollButton, showPollButton);
-    changed |= setExplicitVisible(this->ui_.textEditLength, showTextLength);
+    changed |= setExplicitVisible(lengthLabel, showTextLength);
     changed |= setExplicitVisible(this->ui_.sendWaitStatus, showSendWaitStatus);
     changed |=
         setExplicitVisible(this->ui_.channelPointsLabel, showChannelPoints);
@@ -2619,19 +3089,28 @@ void SplitInput::openEmotePopup()
 
 QString SplitInput::handleSendMessage(const std::vector<QString> &arguments)
 {
-    ChannelPtr c;
-    if (this->replyTarget_)
+    const auto selectedKey =
+        composerDestinationKey(this->split_->getSelectedChannel());
+    if (this->roomDraftKey_ != selectedKey)
     {
-        c = this->replyChannel_.lock();
-    }
-    if (!c)
-    {
-        c = this->split_->getSelectedChannel();
-    }
-    if (c == nullptr)
-    {
+        this->switchRoomDraft();
+        this->showSendDestinationNotice(QStringLiteral(
+            "The destination changed. Check the room and send again."));
         return "";
     }
+    auto c = this->sendingDestination();
+    if (!c)
+    {
+        this->showSendDestinationNotice(
+            this->lockedDestinationKey_.isEmpty()
+                ? QStringLiteral(
+                      "The reply destination changed. The draft is still here.")
+                : QStringLiteral("Send is locked to %1. Return there or unlock "
+                                 "to send here.")
+                      .arg(this->lockedDestinationName_));
+        return "";
+    }
+    const auto destinationStillCurrent = this->makeDestinationCheck();
 
 #if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
     if (this->submitChannelPointRewardPrompt())
@@ -2640,35 +3119,55 @@ QString SplitInput::handleSendMessage(const std::vector<QString> &arguments)
     }
 #endif
 
-    auto openPollDialogCommand = [this, &arguments,
-                                  &c](const QString &message) {
-        const auto trimmed = message.trimmed();
-        if (trimmed.compare("/poll", Qt::CaseInsensitive) != 0 &&
-            !trimmed.startsWith("/poll ", Qt::CaseInsensitive))
-        {
-            return false;
-        }
-        if (!getSettings()->enablePolls)
-        {
-            return false;
-        }
+    auto openPollDialogCommand =
+        [this, &arguments, &c,
+         &destinationStillCurrent](const QString &message) {
+            const auto trimmed = message.trimmed();
+            if (trimmed.compare("/poll", Qt::CaseInsensitive) != 0 &&
+                !trimmed.startsWith("/poll ", Qt::CaseInsensitive))
+            {
+                return false;
+            }
+            if (!getSettings()->enablePolls)
+            {
+                return false;
+            }
 
-        auto *channel = dynamic_cast<TwitchChannel *>(c.get());
-        if (channel == nullptr)
-        {
-            c->addSystemMessage("The /poll command only works in Twitch channels");
-            this->postMessageSend(message, arguments);
+            auto *channel = dynamic_cast<TwitchChannel *>(c.get());
+            if (channel == nullptr)
+            {
+                c->addSystemMessage(
+                    "The /poll command only works in Twitch channels");
+                if (destinationStillCurrent())
+                {
+                    this->postMessageSend(message, arguments);
+                }
+                return true;
+            }
+
+            PollDialog::showDialog(channel, this->split_);
+            if (destinationStillCurrent())
+            {
+                this->postMessageSend(message, arguments);
+            }
             return true;
-        }
-
-        PollDialog::showDialog(channel, this->split_);
-        this->postMessageSend(message, arguments);
-        return true;
-    };
+        };
 
     QString message = this->currentOutgoingMessageBody();
     if (openPollDialogCommand(message))
     {
+        return "";
+    }
+
+    const auto sendUnavailable = [this] {
+        this->showSendDestinationNotice(
+            QStringLiteral("Chat is unavailable for this destination and "
+                           "account. Your draft is still here."));
+    };
+    if (!message.isEmpty() && !message.startsWith(u'/') &&
+        !canDispatchComposerChat(c))
+    {
+        sendUnavailable();
         return "";
     }
 
@@ -2686,14 +3185,19 @@ QString SplitInput::handleSendMessage(const std::vector<QString> &arguments)
     {
         QString sendMessage =
             getApp()->getCommands()->execCommand(message, c, false);
-        if (!makeMorseMessageCommandSafe(sendMessage, c))
+        if (!destinationStillCurrent() ||
+            !makeMorseMessageCommandSafe(sendMessage, c))
         {
             return "";
         }
+        if (!sendMessage.isEmpty() && !canDispatchComposerChat(c))
+        {
+            sendUnavailable();
+            return "";
+        }
         if (c->isTikTokChannel() && !sendMessage.isEmpty() &&
-            (!c->canSendMessage() ||
-             tiktok::livetext::analyzeEditorText(sendMessage).count >
-                 TIKTOK_MESSAGE_LIMIT))
+            tiktok::livetext::analyzeEditorText(sendMessage).count >
+                TIKTOK_MESSAGE_LIMIT)
         {
             c->sendMessage(sendMessage);
             return "";
@@ -2715,8 +3219,14 @@ QString SplitInput::handleSendMessage(const std::vector<QString> &arguments)
 
     QString sendMessage =
         getApp()->getCommands()->execCommand(message, c, false);
-    if (!makeMorseMessageCommandSafe(sendMessage, c))
+    if (!destinationStillCurrent() ||
+        !makeMorseMessageCommandSafe(sendMessage, c))
     {
+        return "";
+    }
+    if (!sendMessage.isEmpty() && !canDispatchComposerChat(c))
+    {
+        sendUnavailable();
         return "";
     }
 
@@ -2805,6 +3315,8 @@ bool SplitInput::maybeSendTranslatedMessage(
     const auto replyMessageID =
         this->replyTarget_ == nullptr ? QString{} : this->replyTarget_->id;
     const auto draftRevision = this->draftRevision_;
+    const auto destinationRevision = this->destinationRevision_;
+    const auto destinationKey = this->sendingDestinationKey();
     auto *accounts = getApp()->getAccounts();
     struct PendingAccount {
         bool changed = false;
@@ -2856,12 +3368,17 @@ bool SplitInput::maybeSendTranslatedMessage(
     }
 
     auto sendTranslated = [this, channel, sourceMessage, replyMessageID,
-                           arguments, draftRevision,
+                           arguments, draftRevision, destinationRevision,
+                           destinationKey,
                            accountStillCurrent](QString translatedText) {
-        if (!accountStillCurrent())
+        if (!accountStillCurrent() ||
+            this->destinationRevision_ != destinationRevision ||
+            this->sendingDestinationKey() != destinationKey ||
+            !canDispatchComposerChat(channel))
         {
-            channel->addSystemMessage(QStringLiteral(
-                "Account changed while translating. Nothing was sent."));
+            this->showSendDestinationNotice(
+                QStringLiteral("The send destination changed while "
+                               "translating. Your draft is still here."));
             return;
         }
         const auto messageLimit = messageLimitForChannel(channel);
@@ -2907,12 +3424,6 @@ bool SplitInput::maybeSendTranslatedMessage(
             return;
         }
 
-        if (channel->isTikTokChannel() && !channel->canSendMessage())
-        {
-            channel->sendMessage(messageToSend);
-            return;
-        }
-
         if (!replyMessageID.isEmpty())
         {
             if (twitchChannel != nullptr)
@@ -2948,7 +3459,7 @@ bool SplitInput::maybeSendTranslatedMessage(
 
     requestTextTranslation(
         sourceMessage, targetLanguage, this,
-        [this, sendTranslated = std::move(sendTranslated)](
+        [sendTranslated = std::move(sendTranslated)](
             const TranslationResult &result) mutable {
             sendTranslated(result.translatedText);
         },
@@ -3540,6 +4051,7 @@ void SplitInput::installTextEditEvents()
     std::ignore = this->ui_.textEdit->contextMenuRequested.connect(
         [this](QMenu *menu, QPoint pos) {
             this->addMultiChannelDestinationActions(menu, true);
+            this->addSavedDraftActions(menu);
 
 #ifdef CHATTERINO_WITH_SPELLCHECK
             menu->addSeparator();
@@ -4805,7 +5317,7 @@ void SplitInput::editTextChanged()
     // set textLengthLabel value
     QString text = this->ui_.textEdit->toPlainText();
 
-    if (this->shouldPreventInput(text))
+    if (!this->restoringRoomDraft_ && this->shouldPreventInput(text))
     {
         const auto channel = this->split_->getSelectedChannel();
         this->ui_.textEdit->setPlainText(
@@ -4816,7 +5328,7 @@ void SplitInput::editTextChanged()
         return;
     }
 
-    if (text.startsWith("/r ", Qt::CaseInsensitive) &&
+    if (!this->restoringRoomDraft_ && text.startsWith("/r ", Qt::CaseInsensitive) &&
         this->split_->getSelectedChannel()->isTwitchChannel())
     {
         auto lastUser = app->getTwitch()->getLastUserThatWhisperedMe();
@@ -5044,7 +5556,24 @@ void SplitInput::giveFocus(Qt::FocusReason reason)
 
 void SplitInput::setReply(MessagePtr target, std::weak_ptr<Channel> channel)
 {
+    const auto key =
+        target ? composerDestinationKey(channel.lock()) : QString{};
+    if (target && !this->restoringRoomDraft_ &&
+        !this->lockedDestinationKey_.isEmpty() &&
+        (key != this->lockedDestinationKey_ ||
+         composerDestinationKey(this->split_->getSelectedChannel()) !=
+             this->lockedDestinationKey_))
+    {
+        this->showSendDestinationNotice(
+            QStringLiteral("Unlock the send destination before replying in a "
+                           "different channel."));
+        return;
+    }
     ++this->draftRevision_;
+    if (target || this->replyTarget_)
+    {
+        ++this->destinationRevision_;
+    }
     auto oldParent = this->replyTarget_;
     if (this->enableInlineReplying_ && oldParent)
     {
@@ -5064,6 +5593,7 @@ void SplitInput::setReply(MessagePtr target, std::weak_ptr<Channel> channel)
     {
         this->replyTarget_ = std::move(target);
         this->replyChannel_ = std::move(channel);
+        this->replyDestinationKey_ = key;
 
         if (this->enableInlineReplying_)
         {
@@ -5117,12 +5647,14 @@ void SplitInput::setReply(MessagePtr target, std::weak_ptr<Channel> channel)
     {
         this->replyTarget_.reset();
         this->replyChannel_.reset();
+        this->replyDestinationKey_.clear();
 
         if (this->enableInlineReplying_)
         {
             this->clearReplyTarget();
         }
     }
+    this->updateMultiChannelDestinationButton();
 }
 
 void SplitInput::setPlaceholderText(const QString &text)
@@ -5146,7 +5678,13 @@ void SplitInput::clearReplyTarget()
 {
     this->ui_.textEdit->setIgnoredCompletionPrefix({});
     ++this->draftRevision_;
+    if (this->replyTarget_)
+    {
+        ++this->destinationRevision_;
+    }
     this->replyTarget_.reset();
+    this->replyChannel_.reset();
+    this->replyDestinationKey_.clear();
     this->ui_.replyMessage->clearMessage();
     this->ui_.vbox->setSpacing(0);
     if (!this->isHidden())
@@ -5154,6 +5692,7 @@ void SplitInput::clearReplyTarget()
         this->setMaximumHeight(this->scaledMaxHeight());
     }
     this->relayoutParentWidgets();
+    this->updateMultiChannelDestinationButton();
 }
 
 bool SplitInput::shouldPreventInput(const QString &text) const
@@ -5573,6 +6112,7 @@ void SplitInput::updateChannel()
 {
     ++this->draftRevision_;
     this->channelConnections_.clear();
+    this->switchRoomDraft();
     this->updateMultiChannelDestinationButton();
 
     auto refreshSelectedChannelState = [this] {
@@ -5580,11 +6120,6 @@ void SplitInput::updateChannel()
         if (selected == nullptr)
         {
             return;
-        }
-
-        if (this->replyTarget_ && this->replyChannel_.lock() != selected)
-        {
-            this->setReply(nullptr, {});
         }
 
         this->ui_.textEdit->setCompleter(

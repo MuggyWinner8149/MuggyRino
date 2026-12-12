@@ -6,6 +6,7 @@
 
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
+#include "providers/moltorino/MoltorinoAuth.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchBadge.hpp"
 #include "util/Helpers.hpp"
@@ -2820,116 +2821,177 @@ void TwitchGql::getLatestModLogMessageBySender(
 
 void TwitchGql::getUsercardMessagesBySender(
     const QString &channelId, const QString &senderId, const QString &cursor,
-    const QString &oauthToken,
-    std::function<void(GqlUsercardMessagePage)> successCallback,
-    std::function<void(const QString &)> failureCallback)
+    const TwitchGqlAuth &auth,
+    std::function<void(GqlUsercardHistoryResult)> callback)
 {
-    QJsonObject variables;
-    variables.insert("channelID", channelId);
-    variables.insert("senderID", senderId);
+    QJsonObject variables{
+        {"channelID", channelId},
+        {"senderID", senderId},
+    };
     if (!cursor.isEmpty())
     {
         variables.insert("cursor", cursor);
     }
 
-    makeTvPersistedGqlRequest(
-        "ViewerCardModLogsMessagesBySender",
-        "eb4e9869e1bb0b3ed553e1ed657fa09f8553781093569c3a5813ad09ee9c0776",
-        variables, oauthToken)
-        .onSuccess([successCallback, failureCallback](
-                       const NetworkResult &result) {
-            const auto root = result.parseJsonValue();
-            if (root.isUndefined() || root.isNull())
+    constexpr auto operation = "ViewerCardModLogsMessagesBySender";
+    constexpr auto hash =
+        "eb4e9869e1bb0b3ed553e1ed657fa09f8553781093569c3a5813ad09ee9c0776";
+    const bool useTv = twitchgql::detail::authTransport(auth) ==
+                       TwitchGqlAuthTransport::Tv;
+    auto request =
+        useTv ? makeTvPersistedGqlRequest(operation, hash, variables,
+                                          auth.oauthToken)
+              : makePersistedGqlRequest(operation, hash, variables,
+                                        auth.oauthToken)
+                    .header("Client-Id",
+                            twitchgql::detail::effectiveClientId(auth));
+
+    const auto complete = [callback = std::move(callback)](
+                              const NetworkResult &result) {
+        callback(parseUsercardMessageHistory(result.parseJsonValue(),
+                                             result.status()));
+    };
+    std::move(request).onSuccess(complete).onError(complete).execute();
+}
+
+GqlUsercardHistoryResult TwitchGql::parseUsercardMessageHistory(
+    const QJsonValue &payload, std::optional<int> httpStatus)
+{
+    using Error = GqlUsercardHistoryError;
+    if (httpStatus == 401)
+    {
+        return Error::AuthenticationRequired;
+    }
+    if (httpStatus == 403)
+    {
+        return Error::PermissionDenied;
+    }
+    if (httpStatus == 429)
+    {
+        return Error::RateLimited;
+    }
+
+    const auto gqlError = extractFirstGqlErrorMessage(payload).toLower();
+    if (!gqlError.isEmpty())
+    {
+        if (gqlError.contains("forbidden") ||
+            gqlError.contains("permission") ||
+            gqlError.contains("must be a moderator") ||
+            gqlError.contains("not a moderator") ||
+            gqlError.contains("not authorized to access"))
+        {
+            return Error::PermissionDenied;
+        }
+        if (MoltorinoAuth::normalizeAuthError("loading older messages",
+                                            gqlError) != gqlError)
+        {
+            return Error::AuthenticationRequired;
+        }
+        if (gqlError.contains("rate limit") ||
+            gqlError.contains("too many requests"))
+        {
+            return Error::RateLimited;
+        }
+        if (gqlError.contains("persistedquerynotfound") ||
+            gqlError.contains("persistedquerynotsupported") ||
+            gqlError.contains("persisted query not found") ||
+            gqlError.contains("cannot query field"))
+        {
+            return Error::Unavailable;
+        }
+        return Error::RequestFailed;
+    }
+
+    if (!payload.isArray() && !payload.isObject())
+    {
+        return Error::RequestFailed;
+    }
+    if (httpStatus && (*httpStatus < 200 || *httpStatus >= 300))
+    {
+        return Error::RequestFailed;
+    }
+
+    const auto viewerCard = payloadDataObject(payload).value("viewerCardModLogs");
+    if (viewerCard.isNull())
+    {
+        return Error::PermissionDenied;
+    }
+
+    const auto messages = viewerCard.toObject().value("messages").toObject();
+    const auto edgesValue = messages.value("edges");
+    const auto pageInfo = messages.value("pageInfo").toObject();
+    const auto hasNextPage = pageInfo.value("hasNextPage");
+    if (!edgesValue.isArray() || !hasNextPage.isBool())
+    {
+        return Error::Unavailable;
+    }
+    const auto edges = edgesValue.toArray();
+
+    GqlUsercardMessagePage page;
+    page.hasNextPage = hasNextPage.toBool();
+    page.messages.reserve(edges.size());
+
+    for (const auto &edgeValue : edges)
+    {
+        const auto edge = edgeValue.toObject();
+        const auto node = edge.value("node").toObject();
+        const auto content = node.value("content").toObject();
+        const auto sender = node.value("sender").toObject();
+
+        GqlUsercardMessage message;
+        message.id = node.value("id").toString();
+        message.sentAt = node.value("sentAt").toString();
+        message.text = content.value("text").toString();
+        message.cursor = edge.value("cursor").toString();
+        message.isDeleted = node.value("isDeleted").toBool(false);
+        message.deletedBy = node.value("lastUpdatedBy")
+                                .toObject()
+                                .value("displayName")
+                                .toString();
+        message.senderId = sender.value("id").toString();
+        message.senderLogin = sender.value("login").toString();
+        message.senderDisplayName =
+            sender.value("displayName").toString();
+        message.senderColor = sender.value("chatColor").toString();
+        QStringList badges;
+        const auto displayBadges =
+            sender.value("displayBadges").toArray();
+        badges.reserve(displayBadges.size());
+        for (const auto &badgeValue : displayBadges)
+        {
+            const auto badge = badgeValue.toObject();
+            const auto setId = badge.value("setID").toString();
+            const auto version = badge.value("version").toString();
+            if (!setId.isEmpty() && !version.isEmpty())
             {
-                failureCallback("Failed to parse GQL response");
-                return;
+                badges.push_back(
+                    QStringLiteral("%1/%2").arg(setId, version));
             }
+        }
+        message.senderBadges = badges.join(u',');
 
-            const auto gqlError = extractFirstGqlErrorMessage(root);
-            if (!gqlError.isEmpty())
-            {
-                failureCallback("Twitch API Error: " + gqlError);
-                return;
-            }
+        if (!message.cursor.isEmpty())
+        {
+            page.nextCursor = message.cursor;
+        }
+        if (!message.id.isEmpty() && !message.text.isEmpty() &&
+            !message.senderLogin.isEmpty())
+        {
+            page.messages.push_back(std::move(message));
+        }
+    }
 
-            const auto data = payloadDataObject(root);
-            const auto messages = data.value("viewerCardModLogs")
-                                      .toObject()
-                                      .value("messages")
-                                      .toObject();
-            const auto edges = messages.value("edges").toArray();
 
-            GqlUsercardMessagePage page;
-            page.hasNextPage = messages.value("pageInfo")
-                                   .toObject()
-                                   .value("hasNextPage")
-                                   .toBool(false);
-            page.messages.reserve(edges.size());
-
-            for (const auto &edgeValue : edges)
-            {
-                const auto edge = edgeValue.toObject();
-                const auto node = edge.value("node").toObject();
-                const auto content = node.value("content").toObject();
-                const auto sender = node.value("sender").toObject();
-
-                GqlUsercardMessage message;
-                message.id = node.value("id").toString();
-                message.sentAt = node.value("sentAt").toString();
-                message.text = content.value("text").toString();
-                message.cursor = edge.value("cursor").toString();
-                message.isDeleted = node.value("isDeleted").toBool(false);
-                message.deletedBy = node.value("lastUpdatedBy")
-                                        .toObject()
-                                        .value("displayName")
-                                        .toString();
-                message.senderId = sender.value("id").toString();
-                message.senderLogin = sender.value("login").toString();
-                message.senderDisplayName =
-                    sender.value("displayName").toString();
-                message.senderColor = sender.value("chatColor").toString();
-                QStringList badges;
-                const auto displayBadges =
-                    sender.value("displayBadges").toArray();
-                badges.reserve(displayBadges.size());
-                for (const auto &badgeValue : displayBadges)
-                {
-                    const auto badge = badgeValue.toObject();
-                    const auto setId = badge.value("setID").toString();
-                    const auto version = badge.value("version").toString();
-                    if (!setId.isEmpty() && !version.isEmpty())
-                    {
-                        badges.push_back(
-                            QStringLiteral("%1/%2").arg(setId, version));
-                    }
-                }
-                message.senderBadges = badges.join(u',');
-
-                if (!message.cursor.isEmpty())
-                {
-                    page.nextCursor = message.cursor;
-                }
-                if (!message.id.isEmpty() && !message.text.isEmpty() &&
-                    !message.senderLogin.isEmpty())
-                {
-                    page.messages.push_back(std::move(message));
-                }
-            }
-
-            successCallback(std::move(page));
-        })
-        .onError([failureCallback](const NetworkResult &result) {
-            auto body = QString::fromUtf8(result.getData()).trimmed();
-            if (!body.isEmpty())
-            {
-                failureCallback(QString("Network Error: %1 | %2")
-                                    .arg(result.formatError(), body.left(200)));
-                return;
-            }
-
-            failureCallback("Network Error: " + result.formatError());
-        })
-        .execute();
+    if (const auto endCursor = pageInfo.value("endCursor").toString();
+        !endCursor.isEmpty())
+    {
+        page.nextCursor = endCursor;
+    }
+    if (page.hasNextPage && page.nextCursor.isEmpty())
+    {
+        return Error::Unavailable;
+    }
+    return page;
 }
 
 void TwitchGql::getModerationActionLogs(

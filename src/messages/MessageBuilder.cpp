@@ -3593,8 +3593,11 @@ void MessageBuilder::appendTwitchBadges(Communi::TagsRef tags,
         std::ranges::copy_if(
             sourceBadges, std::back_inserter(sourceAuthorityBadges),
             [](const auto &badge) {
+                // Retain role badges for the usercard. Chat renders its
+                // existing subset separately in appendSharedChatBadges.
                 return badge.key_ == u"moderator" || badge.key_ == u"vip" ||
-                       badge.key_ == u"lead_moderator";
+                       badge.key_ == u"lead_moderator" ||
+                       badge.key_ == u"artist-badge";
             });
         if (!sourceAuthorityBadges.empty())
         {

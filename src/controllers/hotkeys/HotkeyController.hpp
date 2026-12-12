@@ -61,6 +61,8 @@ public:
 
     [[nodiscard]] bool isDuplicate(std::shared_ptr<Hotkey> hotkey,
                                    QString ignoreNamed);
+    bool keySequenceInUse(const QKeySequence &sequence,
+                          const QString &ignoreName = {}) const;
 
     pajlada::Signals::NoArgSignal onItemsUpdated;
 

@@ -14,7 +14,7 @@
 
 namespace {
 
-constexpr auto PACKAGE = "com.moltobenne.moltorino7";
+constexpr auto PACKAGE = "app.muggyrino.chat";
 constexpr auto SERVICE = "youtube-oauth";
 
 QString errorText(const keychain::Error &error)

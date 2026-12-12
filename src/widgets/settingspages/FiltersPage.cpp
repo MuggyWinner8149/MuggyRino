@@ -28,8 +28,9 @@ FiltersPage::FiltersPage()
     auto layout = layoutCreator.setLayoutType<QVBoxLayout>();
 
     layout.emplace<QLabel>(
-        "Selectively display messages in Splits using channel filters. Set "
-        "filters under a Split menu.");
+              "Selectively display messages using channel filters. Set "
+              "filters under a split menu.")
+        ->setWordWrap(true);
     EditableModelView *view =
         layout
             .emplace<EditableModelView>(
@@ -39,16 +40,11 @@ FiltersPage::FiltersPage()
     this->view_ = view;
 
     view->setTitles({"Name", "Filter", "Valid"});
-    view->getTableView()->horizontalHeader()->setSectionResizeMode(
-        QHeaderView::Interactive);
-    view->getTableView()->horizontalHeader()->setSectionResizeMode(
-        1, QHeaderView::Stretch);
-
-    QTimer::singleShot(1, [view] {
-        view->getTableView()->resizeColumnsToContents();
-        view->getTableView()->setColumnWidth(0, 150);
-        view->getTableView()->setColumnWidth(2, 125);
-    });
+    auto *header = view->getTableView()->horizontalHeader();
+    header->setSectionResizeMode(QHeaderView::Interactive);
+    header->setSectionResizeMode(1, QHeaderView::Stretch);
+    header->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+    view->getTableView()->setColumnWidth(0, 125);
 
     std::ignore = view->addButtonPressed.connect([this] {
         ChannelFilterEditorDialog d(this->window());
@@ -64,7 +60,6 @@ FiltersPage::FiltersPage()
         getSettings()->filterRecords.append(std::make_shared<FilterRecord>(
             "My filter", "message.content contains \"hello\""));
     });
-    view->addCustomButton(quickAddButton);
 
     QObject::connect(view->getTableView(), &QTableView::clicked,
                      [this, view](const QModelIndex &clicked) {
@@ -76,7 +71,10 @@ FiltersPage::FiltersPage()
                                "style='color:#99f'>filter info</span></a>")
                        .arg(FILTERS_DOCUMENTATION));
     filterHelpLabel->setOpenExternalLinks(true);
-    view->addCustomButton(filterHelpLabel);
+    auto actions = layout.emplace<QHBoxLayout>();
+    actions->addWidget(quickAddButton);
+    actions->addWidget(filterHelpLabel);
+    actions->addStretch();
 
     layout.append(
         this->createCheckBox("Do not filter my own messages",

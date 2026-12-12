@@ -1582,8 +1582,7 @@ QJsonObject makeShareableCustomizedTheme(const QJsonObject &theme,
         wallpaper.remove(u"id"_s);
     }
     const bool validBundledWallpaper =
-        includeWallpaper && source.startsWith(u":/themes/wallpapers/"_s) &&
-        !loadThemeWallpaper(source).isNull();
+        includeWallpaper && !resolveThemeWallpaperSource(source, {}).isEmpty();
     const bool remove = !source.isEmpty() && !validBundledWallpaper;
     if (remove)
     {

@@ -2716,6 +2716,55 @@ void Helix::getModerators(
         failureCallback);
 }
 
+std::optional<bool> detail::parseHelixChannelRoleAssignment(
+    const QJsonObject &response, const QString &userID)
+{
+    const auto data = response.value("data"_L1);
+    const auto pagination = response.value("pagination"_L1);
+    if (userID.isEmpty() || !data.isArray() ||
+        (!pagination.isUndefined() && !pagination.isObject()))
+    {
+        return std::nullopt;
+    }
+    const auto cursor = pagination.toObject().value("cursor"_L1);
+    if (!cursor.isUndefined() &&
+        (!cursor.isString() || !cursor.toString().isEmpty()))
+    {
+        return std::nullopt;
+    }
+    const auto items = data.toArray();
+    if (items.isEmpty())
+    {
+        return false;
+    }
+    if (items.size() == 1 &&
+        items.first().toObject().value("user_id"_L1).toString() == userID)
+    {
+        return true;
+    }
+    return std::nullopt;
+}
+
+void Helix::getChannelRoleAssignment(
+    HelixChannelRole role, QString broadcasterID, QString userID,
+    ResultCallback<std::optional<bool>> callback)
+{
+    QUrlQuery query;
+    query.addQueryItem("broadcaster_id", broadcasterID);
+    query.addQueryItem("user_id", userID);
+    this->makeGet(role == HelixChannelRole::Moderator ? "moderation/moderators"
+                                                      : "channels/vips",
+                  query)
+        .onSuccess([userID = std::move(userID), callback](const NetworkResult &result) {
+            callback(result.status() == 200
+                         ? detail::parseHelixChannelRoleAssignment(
+                               result.parseJson(), userID)
+                         : std::nullopt);
+        })
+        .onError([callback](const NetworkResult &) { callback(std::nullopt); })
+        .execute();
+}
+
 void Helix::getChannelVIPs(
     QString broadcasterID,
     ResultCallback<std::vector<HelixVip>> successCallback,

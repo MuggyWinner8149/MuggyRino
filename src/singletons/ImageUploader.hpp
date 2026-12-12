@@ -10,6 +10,7 @@
 #include <QStringView>
 
 #include <memory>
+#include <functional>
 #include <queue>
 
 namespace chatterino {
@@ -45,15 +46,18 @@ public:
         const QMimeData *source) const;
 
     void upload(std::queue<RawImageData> images, ChannelPtr channel,
-                QPointer<ResizingTextEdit> outputTextEdit);
+                QPointer<ResizingTextEdit> outputTextEdit,
+                std::function<bool()> canInsert = {});
 
 private:
     void sendImageUploadRequest(RawImageData imageData, ChannelPtr channel,
-                                QPointer<ResizingTextEdit> textEdit);
+                                QPointer<ResizingTextEdit> textEdit,
+                                std::function<bool()> canInsert);
 
     void handleSuccessfulUpload(const NetworkResult &result,
                                 QString originalFilePath, ChannelPtr channel,
-                                QPointer<ResizingTextEdit> textEdit);
+                                QPointer<ResizingTextEdit> textEdit,
+                                std::function<bool()> canInsert);
     void handleFailedUpload(const NetworkResult &result, ChannelPtr channel);
 
     void logToFile(const QString &originalFilePath, const QString &imageLink,

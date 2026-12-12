@@ -121,7 +121,7 @@ Notebook::Notebook(QWidget *parent)
                                  this))
     , groupButton_(new DrawnButton(DrawnButton::Symbol::FolderPlus,
                                    {
-                                       .padding = 6,
+                                       .padding = 5,
                                        .thickness = 1,
                                    },
                                    this))
@@ -130,6 +130,7 @@ Notebook::Notebook(QWidget *parent)
     this->addButton_->enableDrops({"chatterino/split"});
     this->groupButton_->setHidden(true);
     this->groupButton_->setToolTip("Create tab group");
+    this->groupButton_->setAccessibleName("Create tab group");
     QObject::connect(this->groupButton_, &Button::leftClicked, this, [this] {
         this->openTabGroupEditor({}, this->selectedPage_);
     });

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "common/ChatAppearance.hpp"
 #include "common/ChatterinoSetting.hpp"
 #include "common/enums/MessageOverflow.hpp"
 #include "common/LastMessageLineStyle.hpp"
@@ -36,6 +37,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string_view>
 #include <unordered_set>
@@ -301,6 +303,10 @@ public:
         "/appearance/currentFontWeight",
         QFont::Normal,
     };
+    IntSetting chatControlIconSize = {"/muggyrino/appearance/chatControlIconSize",
+                                      DEFAULT_CHAT_ICON_SIZE};
+    ChatterinoSetting<std::map<std::string, ChatAppearance>> chatAppearance = {
+        "/muggyrino/appearance/channels", {}};
     BoolSetting hideReplyContext = {"/appearance/hideReplyContext", false};
     BoolSetting showReplyButton = {"/appearance/showReplyButton", false};
     BoolSetting stripReplyMention = {"/appearance/stripReplyMention", true};
@@ -1038,7 +1044,7 @@ public:
     BoolSetting showLeadModRoleButtons = {
         "/usercard/showLeadModRoleButtons", true};
     BoolSetting showUsercardRoleManagementMenu = {
-        "/usercard/showRoleManagementMenu", false};
+        "/usercard/showRoleManagementMenu", true};
     BoolSetting hideModActionsOnModUsercards = {
         "/misc/hideModActionsOnModUsercards", true};
     BoolSetting showModActionsOnModUsercardsAsLeadMod = {
@@ -1120,6 +1126,11 @@ public:
     };
 
     // Advanced
+    IntSetting muggySettingsTextSize{"/misc/muggySettingsTextSize", 12};
+    BoolSetting muggyAutomaticUpdateChecks{"/muggyrino/updates/automaticChecks",
+                                           true};
+    BoolSetting enableMuggyRinoBrowserHost{
+        "/misc/enableMuggyRinoBrowserHost", false};
     QStringSetting additionalExtensionIDs{"/misc/additionalExtensionIDs", ""};
 
     BoolSetting xChatterino7NoHttp2{"/x-chatterino7/no-http2", false};
@@ -1389,13 +1400,11 @@ public:
         "/moltorino/showEditStreamInfoButtonInSplitHeader", true};
     BoolSetting confirmUnfollowFromSplitHeader{
         "/moltorino/confirmUnfollowFromSplitHeader", true};
-    BoolSetting transmitPresence{"/moltorino/client/runtime", true};
+    BoolSetting transmitPresence{"/moltorino/client/runtime", false};
     BoolSetting sendActivityHeartbeats{
-        "/moltorino/client/sendActivityHeartbeats", true};
+        "/moltorino/client/sendActivityHeartbeats", false};
     BoolSetting hideAccountInHeartbeats{
         "/moltorino/client/hideAccountInHeartbeats", false};
-    BoolSetting macosKeepRunningAfterClose{
-        "/moltorino/macos/keepRunningAfterClose", true};
     BoolSetting trayHideOnClose{"/moltorino/tray/hideOnClose",
 #ifdef Q_OS_MACOS
                                 false

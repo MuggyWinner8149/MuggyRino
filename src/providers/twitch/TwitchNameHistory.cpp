@@ -1,18 +1,21 @@
 #include "providers/twitch/TwitchNameHistory.hpp"
 
 #include "Application.hpp"
+#include "common/Args.hpp"
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
-#include "singletons/Paths.hpp"
 #include "providers/twitch/TwitchNameHistoryCache.hpp"
+#include "singletons/Paths.hpp"
+#include "singletons/Settings.hpp"
 
+#include <QFile>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
-#include <QFile>
 #include <QSaveFile>
+#include <QSet>
 #include <QUrl>
 
 #include <algorithm>
@@ -127,13 +130,15 @@ qsizetype TwitchNameHistoryMemoryCache::size() const
     return static_cast<qsizetype>(this->order_.size());
 }
 
-}
+}  // namespace detail
 
 namespace {
 
 constexpr QStringView NAME_HISTORY_API =
     u"https://logs.zonian.dev/namehistory/%1";
-constexpr int NAME_HISTORY_TIMEOUT_MS = 30000;
+constexpr int NAME_HISTORY_TIMEOUT_MS = 15000;
+constexpr qsizetype NAME_HISTORY_MAX_RESPONSE_BYTES = 512 * 1024;
+constexpr qsizetype NAME_HISTORY_MAX_RESPONSE_ROWS = 4096;
 constexpr int NAME_HISTORY_CACHE_VERSION = 1;
 constexpr int NAME_HISTORY_CACHE_TTL_DAYS = 21;
 constexpr qsizetype NAME_HISTORY_MAX_CACHED_USERS = 256;
@@ -155,6 +160,10 @@ bool &nameHistoryCacheLoaded()
 
 QDateTime parseNameHistoryTimestamp(const QString &isoTimestamp)
 {
+    if (isoTimestamp.size() > 48)
+    {
+        return {};
+    }
     auto timestamp = QDateTime::fromString(isoTimestamp, Qt::ISODateWithMs);
     if (!timestamp.isValid())
     {
@@ -175,21 +184,11 @@ QDateTime parseNameHistoryTimestamp(const QString &isoTimestamp)
     return timestamp;
 }
 
-QString formatNameHistoryDate(const QString &isoTimestamp)
+QString formatNameHistoryDateOrUnknown(const QDateTime &timestamp)
 {
-    const auto timestamp = parseNameHistoryTimestamp(isoTimestamp);
-    if (!timestamp.isValid())
-    {
-        return {};
-    }
-
-    return timestamp.toLocalTime().date().toString("MMM d, yyyy");
-}
-
-QString formatNameHistoryDateOrUnknown(const QString &isoTimestamp)
-{
-    const auto date = formatNameHistoryDate(isoTimestamp);
-    return date.isEmpty() ? QStringLiteral("Unknown") : date;
+    return timestamp.isValid()
+               ? timestamp.toLocalTime().date().toString("MMM d, yyyy")
+               : QStringLiteral("Unknown");
 }
 
 bool historyMatchesExpectedLogin(const TwitchNameHistory &history,
@@ -218,86 +217,6 @@ bool nameHistoryIsFresh(const TwitchNameHistory &history)
            NAME_HISTORY_CACHE_TTL_DAYS * 24 * 60 * 60;
 }
 
-TwitchNameHistory parseNameHistory(const QJsonArray &root,
-                                   const QString &userId,
-                                   const QString &requestedLogin)
-{
-    TwitchNameHistory result;
-    result.userId = userId;
-    result.fetchedAt = QDateTime::currentDateTimeUtc();
-
-    QDateTime newestSeenAt;
-    for (const auto &value : root)
-    {
-        const auto object = value.toObject();
-        const auto login = normalizeTwitchNameHistoryLogin(
-            object.value("user_login").toString());
-        if (login.isEmpty())
-        {
-            continue;
-        }
-
-        const auto lastSeenAt = parseNameHistoryTimestamp(
-            object.value("last_timestamp").toString());
-        if (!newestSeenAt.isValid() ||
-            (lastSeenAt.isValid() && lastSeenAt > newestSeenAt))
-        {
-            newestSeenAt = lastSeenAt;
-            result.currentLogin = login;
-        }
-    }
-    if (result.currentLogin.isEmpty())
-    {
-        result.currentLogin = normalizeTwitchNameHistoryLogin(requestedLogin);
-    }
-
-    const auto reserveCount =
-        std::min<int>(root.size(), TWITCH_NAME_HISTORY_LIMIT);
-    result.entries.reserve(static_cast<size_t>(reserveCount));
-
-    bool addedCurrentEntry = false;
-    for (auto i = root.size() - 1; i >= 0; --i)
-    {
-        const auto object = root.at(i).toObject();
-        auto login = normalizeTwitchNameHistoryLogin(
-            object.value("user_login").toString());
-        if (login.isEmpty())
-        {
-            continue;
-        }
-
-        auto firstSeen = formatNameHistoryDateOrUnknown(
-            object.value("first_timestamp").toString());
-        const auto lastSeen = formatNameHistoryDateOrUnknown(
-            object.value("last_timestamp").toString());
-
-        const bool isCurrentLogin =
-            login.compare(result.currentLogin, Qt::CaseInsensitive) == 0;
-        if (isCurrentLogin && !addedCurrentEntry)
-        {
-            addedCurrentEntry = true;
-            result.entries.push_back(
-                {std::move(login), firstSeen, QStringLiteral("Present")});
-        }
-        else
-        {
-            if (i == 0)
-            {
-                firstSeen = QStringLiteral("Unknown");
-            }
-            result.entries.push_back({std::move(login), firstSeen, lastSeen});
-        }
-
-        if (static_cast<int>(result.entries.size()) >=
-            TWITCH_NAME_HISTORY_LIMIT)
-        {
-            break;
-        }
-    }
-
-    return result;
-}
-
 void insertNameHistory(const TwitchNameHistory &history)
 {
     nameHistoryCache().insert(history);
@@ -313,8 +232,8 @@ TwitchNameHistory historyFromJson(const QJsonObject &object)
 {
     TwitchNameHistory history;
     history.userId = object.value("userId").toString().trimmed();
-    history.currentLogin =
-        normalizeTwitchNameHistoryLogin(object.value("currentLogin").toString());
+    history.currentLogin = normalizeTwitchNameHistoryLogin(
+        object.value("currentLogin").toString());
     history.fetchedAt =
         parseNameHistoryTimestamp(object.value("fetchedAt").toString());
 
@@ -322,6 +241,7 @@ TwitchNameHistory historyFromJson(const QJsonObject &object)
     history.entries.reserve(static_cast<size_t>(
         std::min<int>(entries.size(), TWITCH_NAME_HISTORY_LIMIT)));
 
+    QSet<QString> seen;
     for (const auto &value : entries)
     {
         const auto entryObject = value.toObject();
@@ -332,11 +252,18 @@ TwitchNameHistory historyFromJson(const QJsonObject &object)
             entryObject.value("right").toString(),
         };
         if (entry.login.isEmpty() || entry.leftText.isEmpty() ||
-            entry.rightText.isEmpty())
+            entry.rightText.isEmpty() || entry.leftText.size() > 32 ||
+            entry.rightText.size() > 32 || seen.contains(entry.login))
         {
             continue;
         }
+        // Older caches used “Present” for the collector's latest observation.
+        if (entry.rightText == QStringLiteral("Present"))
+        {
+            entry.rightText = QStringLiteral("Unknown");
+        }
 
+        seen.insert(entry.login);
         history.entries.push_back(std::move(entry));
         if (static_cast<int>(history.entries.size()) >=
             TWITCH_NAME_HISTORY_LIMIT)
@@ -409,7 +336,7 @@ void loadNameHistoryCache()
     for (const auto &value : root.value("histories").toArray())
     {
         auto history = historyFromJson(value.toObject());
-        if ((history.userId.isEmpty() && history.currentLogin.isEmpty()) ||
+        if (!isTwitchNameHistoryUserId(history.userId) ||
             !nameHistoryIsFresh(history))
         {
             continue;
@@ -444,7 +371,8 @@ void saveNameHistoryCache()
     root.insert("histories", histories);
 
     QSaveFile file(nameHistoryCachePath());
-    if (!file.open(QIODevice::WriteOnly))
+    if (!file.open(QIODevice::WriteOnly) ||
+        !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner))
     {
         return;
     }
@@ -462,14 +390,121 @@ void cacheNameHistory(const TwitchNameHistory &history)
 {
     loadNameHistoryCache();
     insertNameHistory(history);
-    saveNameHistoryCache();
+    if (getSettings()->isSaveEnabled())
+    {
+        saveNameHistoryCache();
+    }
 }
 
 }  // namespace
 
 QString normalizeTwitchNameHistoryLogin(const QString &login)
 {
-    return login.trimmed().toLower();
+    const auto trimmed = login.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 25 ||
+        !std::ranges::all_of(trimmed, [](QChar ch) {
+            return (ch >= u'0' && ch <= u'9') || (ch >= u'a' && ch <= u'z') ||
+                   (ch >= u'A' && ch <= u'Z') || ch == u'_';
+        }))
+    {
+        return {};
+    }
+    return trimmed.toLower();
+}
+
+bool isTwitchNameHistoryUserId(QStringView userId)
+{
+    return !userId.isEmpty() && userId.size() <= 20 && userId.front() != u'0' &&
+           std::ranges::all_of(userId, [](QChar ch) {
+               return ch >= u'0' && ch <= u'9';
+           });
+}
+
+std::optional<TwitchNameHistory> detail::parseTwitchNameHistoryResponse(
+    const QJsonValue &response, const QString &userId,
+    const QString &confirmedCurrentLogin)
+{
+    if (!response.isArray() || !isTwitchNameHistoryUserId(userId))
+    {
+        return std::nullopt;
+    }
+    const auto rows = response.toArray();
+    if (rows.size() > NAME_HISTORY_MAX_RESPONSE_ROWS)
+    {
+        return std::nullopt;
+    }
+
+    struct Observation {
+        QString login;
+        QDateTime firstSeen;
+        QDateTime lastSeen;
+    };
+    std::vector<Observation> observations;
+    observations.reserve(static_cast<size_t>(rows.size()));
+    for (const auto &row : rows)
+    {
+        const auto fields = row.toObject();
+        const auto login = normalizeTwitchNameHistoryLogin(
+            fields.value("user_login").toString());
+        if (login.isEmpty())
+        {
+            continue;
+        }
+        auto first = parseNameHistoryTimestamp(
+            fields.value("first_timestamp").toString());
+        auto last = parseNameHistoryTimestamp(
+            fields.value("last_timestamp").toString());
+        if (first.isValid() && last.isValid() && first > last)
+        {
+            first = {};
+        }
+        observations.push_back({login, std::move(first), std::move(last)});
+    }
+    if (!rows.isEmpty() && observations.empty())
+    {
+        return std::nullopt;
+    }
+    std::stable_sort(
+        observations.begin(), observations.end(),
+        [](const auto &left, const auto &right) {
+            if (left.lastSeen.isValid() != right.lastSeen.isValid())
+            {
+                return left.lastSeen.isValid();
+            }
+            return left.lastSeen > right.lastSeen;
+        });
+
+    TwitchNameHistory history;
+    history.userId = userId;
+    history.currentLogin =
+        normalizeTwitchNameHistoryLogin(confirmedCurrentLogin);
+    history.fetchedAt = QDateTime::currentDateTimeUtc();
+    if (history.currentLogin.isEmpty() && !observations.empty() &&
+        observations.front().lastSeen.isValid())
+    {
+        // The ID-only command has no Helix login. Index the latest observation,
+        // but keep its dates as observations rather than marking it current.
+        history.currentLogin = observations.front().login;
+    }
+    QSet<QString> seen;
+    history.entries.reserve(
+        std::min(observations.size(), size_t(TWITCH_NAME_HISTORY_LIMIT)));
+    for (const auto &entry : observations)
+    {
+        if (seen.contains(entry.login))
+        {
+            continue;
+        }
+        seen.insert(entry.login);
+        history.entries.push_back(
+            {entry.login, formatNameHistoryDateOrUnknown(entry.firstSeen),
+             formatNameHistoryDateOrUnknown(entry.lastSeen)});
+        if (history.entries.size() == TWITCH_NAME_HISTORY_LIMIT)
+        {
+            break;
+        }
+    }
+    return history;
 }
 
 std::optional<TwitchNameHistory> getCachedTwitchNameHistory(
@@ -481,6 +516,10 @@ std::optional<TwitchNameHistory> getCachedTwitchNameHistory(
     const auto &cache = nameHistoryCache();
     if (!trimmedUserId.isEmpty())
     {
+        if (!isTwitchNameHistoryUserId(trimmedUserId))
+        {
+            return std::nullopt;
+        }
         if (const auto history = cache.findByUserId(trimmedUserId);
             history != nullptr && nameHistoryIsFresh(*history) &&
             historyMatchesExpectedLogin(*history, expectedCurrentLogin))
@@ -509,53 +548,48 @@ void fetchTwitchNameHistoryByUserId(
     std::function<void(const QString &)> failureCallback)
 {
     const auto trimmedUserId = userId.trimmed();
-    if (trimmedUserId.isEmpty())
+    if (!isTwitchNameHistoryUserId(trimmedUserId))
     {
-        failureCallback("Missing user id");
+        failureCallback(QStringLiteral("A valid Twitch user ID is required"));
+        return;
+    }
+    if (getApp()->getArgs().safeMode)
+    {
+        failureCallback(QStringLiteral(
+            "Username history requests are disabled in Safe Mode"));
         return;
     }
 
-    const auto encodedUserId =
-        QString::fromUtf8(QUrl::toPercentEncoding(trimmedUserId));
-    const auto url = QUrl(NAME_HISTORY_API.toString().arg(encodedUserId));
+    const auto url = QUrl(NAME_HISTORY_API.toString().arg(trimmedUserId));
 
     NetworkRequest(url)
         .timeout(NAME_HISTORY_TIMEOUT_MS)
-        .maximumResponseSize(NAME_HISTORY_MAX_CACHE_FILE_BYTES)
-        .maximumRedirectsAllowed(3)
-        .followRedirects(true)
+        .maximumResponseSize(NAME_HISTORY_MAX_RESPONSE_BYTES)
+        .followRedirects(false)
         .header("Accept", "application/json")
-        .header("User-Agent", "Moltorino")
+        .header("User-Agent", "MuggyRino")
+        .attribute(QNetworkRequest::CookieLoadControlAttribute,
+                   QNetworkRequest::Manual)
+        .attribute(QNetworkRequest::CookieSaveControlAttribute,
+                   QNetworkRequest::Manual)
+        .attribute(QNetworkRequest::AuthenticationReuseAttribute,
+                   QNetworkRequest::Manual)
         .onSuccess([trimmedUserId, requestedLogin,
                     successCallback = std::move(successCallback),
                     failureCallback](const NetworkResult &result) mutable {
-            const auto rootValue = result.parseJsonValue();
-            if (!rootValue.isArray())
+            auto history = detail::parseTwitchNameHistoryResponse(
+                result.parseJsonValue(), trimmedUserId, requestedLogin);
+            if (result.status() != 200 || !history)
             {
-                failureCallback("Unexpected name history response");
+                failureCallback(
+                    QStringLiteral("Unexpected username history response"));
                 return;
             }
-
-            const auto root = rootValue.toArray();
-            if (root.isEmpty())
-            {
-                TwitchNameHistory empty;
-                empty.userId = trimmedUserId;
-                empty.currentLogin =
-                    normalizeTwitchNameHistoryLogin(requestedLogin);
-                empty.fetchedAt = QDateTime::currentDateTimeUtc();
-                cacheNameHistory(empty);
-                successCallback(std::move(empty));
-                return;
-            }
-
-            auto history =
-                parseNameHistory(root, trimmedUserId, requestedLogin);
-            cacheNameHistory(history);
-            successCallback(std::move(history));
+            cacheNameHistory(*history);
+            successCallback(std::move(*history));
         })
-        .onError([failureCallback = std::move(failureCallback)](
-                     const NetworkResult &result) {
+        .onError([failureCallback =
+                      std::move(failureCallback)](const NetworkResult &result) {
             failureCallback(result.formatError());
         })
         .execute();

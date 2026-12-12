@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 Contributors to MuggyRino
+//
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include "util/Expected.hpp"
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QString>
+
+namespace chatterino {
+
+class Window;
+
+inline constexpr int MAX_WORKSPACE_SCENES = 24;
+
+void showWorkspaceScenes(Window *window);
+void undoWorkspaceScene(Window *window);
+bool validateWorkspaceSceneLayout(const QJsonObject &layout);
+ExpectedStr<QJsonArray> loadWorkspaceScenes(const QString &directory);
+ExpectedStr<void> addWorkspaceScene(const QString &directory, const QString &name,
+                                    const QJsonObject &layout);
+
+}  // namespace chatterino

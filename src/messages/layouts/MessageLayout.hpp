@@ -115,6 +115,9 @@ private:
     uint32_t firstMessageCharacterIndex_ = 0;
     uint32_t lastCharacterIndex_ = 0;
     int currentLayoutWidth_ = -1;
+    float textScaleMultiplier_ = 1.F;
+    float timestampScaleMultiplier_ = 0.F;
+    int extraLineSpacing_ = 0;
     int layoutState_ = -1;
     float scale_ = -1;
     float imageScale_ = -1.F;
