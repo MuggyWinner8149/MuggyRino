@@ -173,7 +173,7 @@ jobs:
           submodules: recursive
           fetch-depth: 0
       - name: Install Qt
-        uses: jurplel/install-qt-action@v4.3.1
+        uses: jurplel/install-qt-action@v4.5.0
         with:
           host: linux_arm64
           arch: linux_gcc_arm64
@@ -284,7 +284,7 @@ jobs:
 
       - name: Install Qt6
         if: startsWith(matrix.qt-version, '6.')
-        uses: jurplel/install-qt-action@v4.3.1
+        uses: jurplel/install-qt-action@v4.5.0
         with:
           cache: true
           cache-key-prefix: ${{ runner.os }}-${{ matrix.qt-arch }}-QtCache-${{ matrix.qt-version }}-v3
