@@ -215,7 +215,7 @@ jobs:
           sudo apt-get install -y g++-14 nasm meson ninja-build pkg-config libboost-dev \
             libssl-dev libwebp-dev libwebkit2gtk-4.1-dev libjson-glib-dev libsecret-1-dev libnotify-dev \
             libgl-dev libegl-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
-            libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0
+            libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth
           pkg-config --atleast-version=2.42 webkit2gtk-4.1
           bash .CI/build-video-dependencies.sh
       - name: Build
@@ -235,7 +235,8 @@ jobs:
         working-directory: build
         run: |
           sh ../.CI/CreateAppImage.sh
-          env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH ./MuggyRino-linux-aarch64.AppImage --appimage-extract-and-run --version > version.txt
+          env -u LD_LIBRARY_PATH -u QT_PLUGIN_PATH QT_QPA_PLATFORM=xcb xvfb-run -a \
+            ./MuggyRino-linux-aarch64.AppImage --appimage-extract-and-run --version > version.txt
           grep -E '^MuggyRino v[0-9]+[.][0-9]+[.][0-9]+' version.txt
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             read -r _ version _ < version.txt
