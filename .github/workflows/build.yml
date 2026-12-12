@@ -322,10 +322,12 @@ jobs:
             sccache-build-${{ matrix.os }}-${{ runner.arch }}-${{ matrix.qt-version }}
 
       - name: Cache conan packages (Windows)
+        id: conan-cache
         if: startsWith(matrix.os, 'windows')
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
-          key: ${{ runner.os }}-${{ runner.arch }}-conan-user-${{ hashFiles('conanfile.py', '.CI/conan/**') }}-QT6
+          key: ${{ runner.os }}-${{ runner.arch }}-muggy-conan-${{ hashFiles('conanfile.py', '.CI/conan/**', '.github/workflows/build.yml') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-muggy-conan-
           path: ~/.conan2/
 
       - name: Setup Python (Windows)
@@ -385,6 +387,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "MUGGYRINO_YASM_BIN=$assemblerBin" -Encoding utf8
 
       - name: Install dependencies (Windows)
+        id: windows-dependencies
         if: startsWith(matrix.os, 'windows')
         shell: pwsh
         run: |
@@ -419,16 +422,53 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not register the libwebm build recipe.' }
           New-Item -ItemType Directory -Path build | Out-Null
           Set-Location build
-          conan install .. `
-              -s build_type=RelWithDebInfo `
-              -s "arch=$conanArch" `
-              -c tools.cmake.cmaketoolchain:generator=Ninja `
-              -b missing `
-              -c tools.build:jobs=4 `
-              --output-folder=. `
-              -o with_openssl3=True
-          if ($LASTEXITCODE -ne 0) { throw 'Conan could not install the Windows build dependencies.' }
-          conan cache clean --source --build --download "*"
+          $dependencyBuildStartedAt = [DateTime]::UtcNow
+          try {
+              conan install .. `
+                  -s build_type=RelWithDebInfo `
+                  -s "arch=$conanArch" `
+                  -c tools.cmake.cmaketoolchain:generator=Ninja `
+                  -b missing `
+                  -c tools.build:jobs=4 `
+                  --output-folder=. `
+                  -o with_openssl3=True
+              if ($LASTEXITCODE -ne 0) { throw 'Conan could not install the Windows build dependencies.' }
+          } catch {
+              $conanHome = if ($env:CONAN_HOME) { $env:CONAN_HOME } else { Join-Path $env:USERPROFILE '.conan2' }
+              $configureLog = Get-ChildItem -Path (Join-Path $conanHome 'p/b/ffmpe*/b/build-*/ffbuild/config.log') -ErrorAction SilentlyContinue |
+                  Where-Object { $_.LastWriteTimeUtc -ge $dependencyBuildStartedAt } |
+                  Sort-Object LastWriteTime -Descending | Select-Object -First 1
+              if ($configureLog) {
+                  # FFmpeg reports the same error for a missing .pc file, a
+                  # failed C compilation and a failed linker probe.
+                  Write-Host '::group::FFmpeg configure diagnostics'
+                  Get-Content -LiteralPath $configureLog.FullName -Tail 140
+                  $dav1dConfig = Join-Path $configureLog.Directory.Parent.FullName 'conan/dav1d.pc'
+                  if (Test-Path -LiteralPath $dav1dConfig -PathType Leaf) {
+                      Write-Host 'Conan-generated dav1d.pc:'
+                      Get-Content -LiteralPath $dav1dConfig
+                  }
+                  Write-Host '::endgroup::'
+              }
+              throw
+          }
+
+      - name: Clean transient Conan files (Windows)
+        id: clean-conan-cache
+        if: >-
+          !cancelled() && startsWith(matrix.os, 'windows') &&
+          (steps.windows-dependencies.outcome == 'success' || steps.windows-dependencies.outcome == 'failure')
+        shell: pwsh
+        run: conan cache clean --source --build --download "*"
+
+      - name: Save completed Conan packages (Windows)
+        if: >-
+          !cancelled() && steps.clean-conan-cache.outcome == 'success' &&
+          steps.conan-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.conan-cache.outputs.cache-primary-key }}
+          path: ~/.conan2/
 
       - name: Build (Windows)
         if: startsWith(matrix.os, 'windows')
