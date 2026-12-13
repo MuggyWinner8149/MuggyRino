@@ -63,7 +63,7 @@ jobs:
             ] | map(select($target == "all" or .platform == $target) + {"qt-version":"6.9.3", "force-lto":true})
             | {include: .}')
           echo "native=$native" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         if: github.event_name == 'push'
         with:
           persist-credentials: false
@@ -116,7 +116,7 @@ jobs:
       C2_ENABLE_LTO: ${{ matrix.force-lto }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0 # allows for tags access
@@ -208,7 +208,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: minimal
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0
@@ -276,7 +276,7 @@ jobs:
       C2_ENABLE_LTO: ${{ matrix.force-lto }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
           fetch-depth: 0 # allows for tags access
@@ -723,7 +723,7 @@ jobs:
     outputs:
       assets: ${{ steps.publish.outputs.assets }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v7
