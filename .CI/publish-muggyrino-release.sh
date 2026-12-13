@@ -135,3 +135,6 @@ fi
 verify_latest_version <<< "$releases"
 verify_tag
 gh release edit "$tag" --repo "$repo" --draft=false --latest
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'assets=%s\n' "$expected_assets" >> "$GITHUB_OUTPUT"
+fi

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Require every bundled Mach-O to support both Macs at the package baseline."""
+"""Check native launch settings and both Mach-O slices at the package baseline."""
 
+import plistlib
 import re
 import subprocess
 import sys
@@ -8,7 +9,10 @@ from pathlib import Path
 
 MACH_O_MAGIC = {
     bytes.fromhex(magic)
-    for magic in ("feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")
+    for magic in (
+        "feedface", "cefaedfe", "feedfacf", "cffaedfe",
+        "cafebabe", "bebafeca", "cafebabf", "bfbafeca",
+    )
 }
 ARCHITECTURES = {"arm64", "x86_64"}
 SYSTEM_PREFIXES = ("/System/Library/", "/usr/lib/")
@@ -46,12 +50,17 @@ def verify_binary(path: Path, deployment_target: tuple[int, ...]) -> list[str]:
 def main() -> None:
     bundle = Path(sys.argv[1])
     target = version_parts(sys.argv[2])
-    main_binary = bundle / "Contents" / "MacOS" / "MuggyRino"
+    contents = bundle / "Contents"
+    main_binary = contents / "MacOS" / "MuggyRino"
     if not main_binary.is_file():
         raise SystemExit(f"Missing executable {main_binary}")
+    with (contents / "Info.plist").open("rb") as file:
+        if plistlib.load(file).get("LSRequiresNativeExecution") is not True:
+            raise SystemExit("MuggyRino must require native macOS launches.")
+
     checked = 0
     errors = []
-    for path in sorted((bundle / "Contents").rglob("*")):
+    for path in sorted(contents.rglob("*")):
         if path.is_symlink() or not path.is_file():
             continue
         with path.open("rb") as file:

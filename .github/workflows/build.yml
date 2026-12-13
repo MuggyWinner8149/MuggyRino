@@ -79,6 +79,18 @@ jobs:
             exit 1
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check Apple signing configuration before building
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          HAS_SIGN_IDENTITY: ${{ vars.MUGGYRINO_MAC_SIGN_IDENTITY != '' }}
+          HAS_CERTIFICATE: ${{ secrets.MUGGYRINO_MAC_CERTIFICATE_BASE64 != '' && secrets.MUGGYRINO_MAC_CERTIFICATE_PASSWORD != '' }}
+          HAS_NOTARY_KEY: ${{ secrets.MUGGYRINO_MAC_NOTARY_KEY_BASE64 != '' && secrets.MUGGYRINO_MAC_NOTARY_KEY_ID != '' && secrets.MUGGYRINO_MAC_NOTARY_ISSUER != '' }}
+        run: |
+          if [[ "$HAS_SIGN_IDENTITY" != true || "$HAS_CERTIFICATE" != true || "$HAS_NOTARY_KEY" != true ]]; then
+            echo '::error::Configure the Developer ID Application certificate and Apple notarization key listed in docs/muggyrino-release-and-backend.md before publishing.'
+            exit 1
+          fi
 
   build-ubuntu-docker:
     # Our Ubuntu builds are built using Docker images that have been pre-published.
@@ -708,6 +720,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+    outputs:
+      assets: ${{ steps.publish.outputs.assets }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -717,8 +731,43 @@ jobs:
           pattern: 'MuggyRino-{linux-x86_64,linux-aarch64,macos-universal,windows-x64,windows-arm64}'
           path: packages
       - name: Publish verified platform assets as the latest stable release
+        id: publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           MUGGYRINO_RELEASE_COMMIT: ${{ needs.release-preflight.outputs.commit }}
         run: bash .CI/publish-muggyrino-release.sh packages
+
+  verify-public-update:
+    name: Verify Check for updates can see the release
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the same public feed as MuggyRino
+        env:
+          RELEASE_ASSETS: ${{ needs.publish.outputs.assets }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_matches() {
+            curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+              --header 'Accept: application/vnd.github+json' \
+              --header 'X-GitHub-Api-Version: 2026-03-10' \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" |
+              jq -e --arg tag "$GITHUB_REF_NAME" --argjson expected "$RELEASE_ASSETS" '
+                .tag_name == $tag and .draft == false and .prerelease == false
+                and ([.assets[] | {name, digest, size, state}] | sort_by(.name))
+                    == ($expected | sort_by(.name))
+              ' >/dev/null
+          }
+          for attempt in {1..6}; do
+            if release_matches; then
+              echo "The public updater can see $GITHUB_REF_NAME and all verified platform downloads."
+              exit 0
+            fi
+            if [[ "$attempt" -lt 6 ]]; then
+              sleep 10
+            fi
+          done
+          echo '::error::The public update feed did not return the expected stable release and packages.'
+          exit 1

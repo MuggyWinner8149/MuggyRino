@@ -14,6 +14,8 @@
 
 The rows describe the build targets. The workflow requires both Windows installer smoke tests, both Linux AppImage launches, and launches of the notarized macOS package on Intel and Apple Silicon before it publishes. It checks the downloaded workflow artifacts against the platform builds' SHA-256 checksums, then prepares a draft release. A retry of the publish job preserves matching assets and uploads the missing files. The workflow makes the release public after the draft contains exactly the seven expected assets with matching sizes and digests. A draft with unexpected or mismatched assets stays private and needs review before a retry.
 
+After publishing, the workflow checks the public GitHub endpoint used by **Check for updates** and confirms that the latest stable release has every verified package. For each public update, push the source and a matching version tag. GitHub Actions handles the packages and release publication from that tag.
+
 On Windows, Setup adds a Start menu shortcut. The portable ZIP stores the profile in the extracted folder. On Linux, make the AppImage executable before opening it. If the desktop cannot mount the AppImage, run it with `--appimage-extract-and-run`.
 
 Clients built with the correct public MuggyRino feed can discover a newer release and download the matching asset. The workflow's `updateRepository` input lets a manual build target that feed for testing. Users of a build without a feed need to install a feed-enabled package once. Test upgrades and profile retention on all supported platforms against an earlier feed-enabled build. Windows Authenticode signing uses a separate publisher certificate or signing service. Until that is set up, Windows can show an unknown-publisher prompt for the generated installer.
@@ -29,6 +31,8 @@ For tagged publication, set the GitHub repository variable `MUGGYRINO_MAC_SIGN_I
 | `MUGGYRINO_MAC_NOTARY_ISSUER` | App Store Connect issuer ID |
 
 The workflow imports these into a temporary keychain and passes the identity and notarization profile to the [macOS packaging script](../.CI/package-muggyrino-macos.sh). Manual workflow builds still produce an ad hoc signed DMG for local testing.
+
+The Mac bundle requires native launches and the package verifier checks both CPU slices in the app, media helpers, plugins, and frameworks. Run local startup checks on the Mac's native architecture. The CI smoke tests run on both Intel and Apple Silicon hosts.
 
 ## Backend changes worth making
 
