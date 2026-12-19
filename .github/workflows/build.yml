@@ -337,7 +337,7 @@ jobs:
       - name: Cache conan packages (Windows)
         id: conan-cache
         if: startsWith(matrix.os, 'windows')
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           key: ${{ runner.os }}-${{ runner.arch }}-muggy-conan-${{ hashFiles('conanfile.py', '.CI/conan/**', '.github/workflows/build.yml') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-muggy-conan-
@@ -513,7 +513,7 @@ jobs:
         if: >-
           !cancelled() && steps.clean-conan-cache.outcome == 'success' &&
           steps.conan-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@v6
         with:
           key: ${{ steps.conan-cache.outputs.cache-primary-key }}
           path: ~/.conan2/
