@@ -6,8 +6,10 @@
 #include <gtest/gtest.h>
 #include <QApplication>
 #include <QDialog>
+#include <QEvent>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 
@@ -28,6 +30,14 @@ struct MuggyRinoUpdatesUiFixture {
         };
         updater.setStatus(MuggyRinoUpdater::Status::Available,
                           QStringLiteral("MuggyRino 1.42.3 is available."));
+    }
+
+    static void setProgress(MuggyRinoUpdater &updater,
+                            MuggyRinoUpdater::PackageStatus status, int percent)
+    {
+        updater.packageStatus_ = status;
+        updater.downloadPercent_ = percent;
+        updater.changed.invoke();
     }
 };
 
@@ -69,6 +79,60 @@ TEST(MuggyRinoUpdatesUi, AvailableUpdateFitsNarrowDialog)
 
     MuggyRinoUpdatesUiFixture::offer(updater, {});
     EXPECT_EQ((*download)->text(), QStringLiteral("View release"));
+}
+
+TEST(MuggyRinoUpdatesUi, DownloadContinuesWhenTheCardIsClosed)
+{
+    using Status = MuggyRinoUpdater::PackageStatus;
+    MuggyRinoUpdater updater;
+    QWidget parent;
+    MuggyRinoUpdatesUiFixture::offer(
+        updater, QUrl(QStringLiteral(
+                     "https://github.com/example/MuggyRino/releases/download/"
+                     "v1.42.3/MuggyRino-macos-universal-preview.dmg")));
+    MuggyRinoUpdatesUiFixture::setProgress(updater, Status::Downloading, 21);
+    EXPECT_EQ(updater.indicatorText(), QStringLiteral("21%"));
+    EXPECT_EQ(updater.indicatorTooltip(),
+              QStringLiteral("Downloading update: 21%\nTarget version: 1.42.3"));
+
+    updater.showDialog(&parent, false);
+    auto *card = parent.findChild<QDialog *>();
+    ASSERT_NE(card, nullptr);
+    auto *progress = card->findChild<QProgressBar *>();
+    ASSERT_NE(progress, nullptr);
+    EXPECT_EQ(progress->value(), 21);
+    card->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_EQ(updater.packageStatus(), Status::Downloading);
+    EXPECT_EQ(updater.downloadPercent(), 21);
+
+    MuggyRinoUpdatesUiFixture::setProgress(updater, Status::Downloading, 76);
+    updater.showDialog(&parent, false);
+    card = parent.findChild<QDialog *>();
+    ASSERT_NE(card, nullptr);
+    progress = card->findChild<QProgressBar *>();
+    ASSERT_NE(progress, nullptr);
+    EXPECT_EQ(progress->value(), 76);
+
+    const auto buttons = card->findChildren<QPushButton *>();
+    const auto cancel = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->text() == QStringLiteral("Cancel download");
+    });
+    ASSERT_NE(cancel, buttons.end());
+    (*cancel)->click();
+    EXPECT_EQ(updater.packageStatus(), Status::Idle);
+    EXPECT_FALSE(progress->isVisible());
+
+    MuggyRinoUpdatesUiFixture::setProgress(updater, Status::Ready, 100);
+    card->resize(350, card->height());
+    QApplication::processEvents();
+    const auto open = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->text() == QStringLiteral("Open disk image");
+    });
+    ASSERT_NE(open, buttons.end());
+    EXPECT_TRUE((*open)->isVisible());
+    EXPECT_TRUE(card->rect().contains((*open)->geometry()));
+    EXPECT_FALSE(card->findChild<QPlainTextEdit *>()->isVisible());
 }
 
 }  // namespace chatterino

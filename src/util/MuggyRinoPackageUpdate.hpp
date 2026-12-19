@@ -12,24 +12,25 @@
 
 namespace chatterino {
 
-class MuggyRinoAppImageUpdate : public QObject
+class MuggyRinoPackageUpdate : public QObject
 {
 public:
     using Progress = std::function<void(qint64 received, qint64 total)>;
     using Finished = std::function<void(const QString &error)>;
+    enum class RestartResult { Failed, Installed, Scheduled };
 
-    explicit MuggyRinoAppImageUpdate(QObject *parent = nullptr);
-    ~MuggyRinoAppImageUpdate() override;
-
-    static QString installerPath();
+    explicit MuggyRinoPackageUpdate(QObject *parent = nullptr);
+    ~MuggyRinoPackageUpdate() override;
 
     bool start(const QUrl &url, QByteArray sha256Hex, qint64 expectedSize,
                Progress progress, Finished finished);
     void cancel();
 
-    // The caller can quit after a successful restart. If relaunch fails after
-    // installation, errorString() tells the user how to open the updated copy.
-    bool restart();
+    bool replacesAppImage() const;
+    QString downloadedPath() const;
+    void keepDownload();
+
+    RestartResult restart();
     const QString &errorString() const;
 
 private:

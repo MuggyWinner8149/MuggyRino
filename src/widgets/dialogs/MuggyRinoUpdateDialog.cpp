@@ -5,13 +5,11 @@
 #include "common/Version.hpp"
 #include "singletons/MuggyRinoUpdater.hpp"
 #include "singletons/WindowManager.hpp"
-#include "util/MuggyRinoAppImageUpdate.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitInput.hpp"
 #include "widgets/Window.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
-#include <QApplication>
 #include <QDesktopServices>
 #include <QDialog>
 #include <QFormLayout>
@@ -19,7 +17,6 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPlainTextEdit>
-#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
@@ -27,6 +24,8 @@
 
 namespace chatterino {
 namespace {
+
+using PackageStatus = MuggyRinoUpdater::PackageStatus;
 
 QString downloadInstructions(const QUrl &url)
 {
@@ -73,7 +72,6 @@ public:
     UpdateWindow(QWidget *parent, MuggyRinoUpdater &updater)
         : QDialog(parent)
         , updater_(updater)
-        , installer_(new MuggyRinoAppImageUpdate(this))
     {
         this->setWindowTitle(QStringLiteral("MuggyRino updates"));
         this->setAttribute(Qt::WA_DeleteOnClose);
@@ -105,11 +103,11 @@ public:
         this->heading_->setWordWrap(true);
         detailsLayout->addWidget(this->heading_);
 
-        auto *installed = new QLabel(QStringLiteral("Installed version %1")
-                                         .arg(Version::instance().version()),
-                                     details);
-        installed->setWordWrap(true);
-        detailsLayout->addWidget(installed);
+        this->installed_ = new QLabel(QStringLiteral("Installed version %1")
+                                          .arg(Version::instance().version()),
+                                      details);
+        this->installed_->setWordWrap(true);
+        detailsLayout->addWidget(this->installed_);
 
         this->status_ = new QLabel(details);
         this->status_->setTextFormat(Qt::PlainText);
@@ -133,29 +131,37 @@ public:
 
         this->primary_ = new QPushButton(this);
         this->primary_->setAutoDefault(false);
-        layout->addWidget(this->primary_, 0, Qt::AlignRight);
+        this->primary_->setMinimumHeight(this->primary_->fontMetrics().height() +
+                                         14);
+        layout->addWidget(this->primary_);
 
         auto *actions = new QFormLayout;
         actions->setRowWrapPolicy(QFormLayout::WrapLongRows);
         actions->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         actions->setLabelAlignment(Qt::AlignLeft);
         actions->setContentsMargins(0, 0, 0, 0);
-        this->check_ =
-            new QPushButton(QStringLiteral("Check for updates"), this);
-        this->check_->setAutoDefault(false);
+        this->secondary_ = new QPushButton(this);
+        this->secondary_->setAutoDefault(false);
         this->close_ = new QPushButton(QStringLiteral("Close"), this);
         this->close_->setDefault(true);
         auto *closeRow = new QHBoxLayout;
         closeRow->addStretch();
         closeRow->addWidget(this->close_);
-        actions->addRow(this->check_, closeRow);
+        actions->addRow(this->secondary_, closeRow);
         layout->addLayout(actions);
 
         QObject::connect(this->close_, &QPushButton::clicked, this,
                          &QDialog::reject);
-        QObject::connect(this->check_, &QPushButton::clicked, this, [this] {
+        QObject::connect(this->secondary_, &QPushButton::clicked, this, [this] {
             this->actionError_.clear();
-            this->updater_.check();
+            if (this->updater_.hasActivePackage())
+            {
+                this->updater_.cancelPackage();
+            }
+            else
+            {
+                this->updater_.check();
+            }
         });
         QObject::connect(this->primary_, &QPushButton::clicked, this, [this] {
             this->performUpdateAction();
@@ -164,58 +170,64 @@ public:
             this->refresh();
         });
         this->refresh();
-        this->resize(450, this->updater_.availableVersion().isEmpty() ? 190 : 330);
-    }
-
-    void reject() override
-    {
-        if (this->downloading_ &&
-            QMessageBox::question(
-                this, QStringLiteral("Cancel update download?"),
-                QStringLiteral(
-                    "You can download the update again at any time."),
-                QMessageBox::Yes | QMessageBox::No,
-                QMessageBox::No) != QMessageBox::Yes)
-        {
-            return;
-        }
-        this->installer_->cancel();
-        QDialog::reject();
+        this->resize(450, this->preferredHeight());
     }
 
 private:
-    bool canPrepareUpdate() const
+    int preferredHeight() const
     {
-        return !this->updater_.downloadSha256().isEmpty() &&
-               this->updater_.downloadSize() > 0 &&
-               !MuggyRinoAppImageUpdate::installerPath().isEmpty();
+        if (this->updater_.hasActivePackage())
+        {
+            return 225;
+        }
+        return this->updater_.availableVersion().isEmpty() ? 190 : 330;
     }
 
     void refresh()
     {
         const auto version = this->updater_.availableVersion();
         const auto download = this->updater_.downloadUrl();
+        const auto stage = this->updater_.packageStatus();
+        const auto compact = this->updater_.hasActivePackage();
+        const bool ready = stage == PackageStatus::Ready;
+        const bool downloading = stage == PackageStatus::Downloading;
+        const bool restarting = stage == PackageStatus::Restarting;
+        const bool needsRelaunch = stage == PackageStatus::NeedsRelaunch;
         QString heading = QStringLiteral("MuggyRino updates");
         QString status = this->updater_.statusSummary();
-        if (this->ready_)
+        if (ready)
         {
-            heading = QStringLiteral("MuggyRino %1 is ready")
-                          .arg(this->preparedVersion_);
-            status = QStringLiteral(
-                "Restart when you’re ready. MuggyRino will save your layout "
-                "and reopen with the update.");
+            heading = QStringLiteral("MuggyRino %1 is ready").arg(version);
+            status = this->updater_.canRestartToApply()
+                         ? QStringLiteral("MuggyRino will save your layout, "
+                                          "close, and reopen with the update.")
+                         : downloadInstructions(download);
+            if (this->updater_.isMacPreview())
+            {
+                status += QStringLiteral(
+                    "\nThis preview has no Apple notarization.");
+            }
         }
-        else if (this->downloading_)
+        else if (downloading)
         {
             heading = QStringLiteral("Downloading MuggyRino %1")
-                          .arg(this->preparedVersion_);
-            status = QStringLiteral(
-                "You can keep using chat while the download finishes.");
+                          .arg(version);
+            status = QStringLiteral("Hide this window to keep using chat. "
+                                    "Quitting MuggyRino stops the download.");
+        }
+        else if (restarting)
+        {
+            heading = QStringLiteral("Restarting MuggyRino");
+            status = QStringLiteral("MuggyRino will reopen after it closes.");
+        }
+        else if (needsRelaunch)
+        {
+            heading = QStringLiteral("MuggyRino %1 is installed").arg(version);
         }
         else if (!version.isEmpty())
         {
             heading = QStringLiteral("MuggyRino %1 is available").arg(version);
-            if (!download.isEmpty() && !this->canPrepareUpdate())
+            if (!download.isEmpty() && !this->updater_.canDownloadPackage())
             {
                 status += u'\n' + downloadInstructions(download);
             }
@@ -223,6 +235,10 @@ private:
         else if (this->updater_.isChecking())
         {
             heading = QStringLiteral("Checking for updates");
+        }
+        if (!this->updater_.packageMessage().isEmpty())
+        {
+            status = this->updater_.packageMessage();
         }
         if (!this->actionError_.isEmpty())
         {
@@ -232,41 +248,82 @@ private:
         this->status_->setText(status);
 
         const auto notes = this->updater_.releaseNotes();
-        if (this->displayedNotes_ != notes)
+        const bool notesChanged = this->displayedNotes_ != notes;
+        if (notesChanged)
         {
-            if (this->isVisible() && this->displayedNotes_.isEmpty() &&
-                !notes.isEmpty() && this->height() < 330)
-            {
-                this->resize(this->width(), 330);
-            }
             this->displayedNotes_ = notes;
             this->notes_->setPlainText(notes);
         }
-        this->notes_->setVisible(!notes.isEmpty());
-        this->progress_->setVisible(this->downloading_);
+        this->installed_->setVisible(!compact);
+        this->notes_->setVisible(!compact && !notes.isEmpty());
+        this->progress_->setValue(this->updater_.downloadPercent());
+        this->progress_->setVisible(downloading);
 
-        this->primary_->setText(
-            this->ready_         ? QStringLiteral("Update and restart")
-            : download.isEmpty() ? QStringLiteral("View release")
-                                 : QStringLiteral("Download update"));
+        this->primary_->setText(this->primaryLabel(download, stage));
         this->primary_->setVisible(
-            !this->downloading_ &&
-            (this->ready_ || !this->updater_.releasePage().isEmpty()));
-        this->check_->setVisible(this->updater_.isConfigured() &&
-                                 !this->ready_);
-        this->check_->setEnabled(!this->downloading_ &&
-                                 !this->updater_.isChecking());
-        this->close_->setText(this->downloading_
-                                  ? QStringLiteral("Cancel download")
+            !downloading && !restarting && !needsRelaunch &&
+            !this->updater_.releasePage().isEmpty());
+        this->primary_->setEnabled(!this->updater_.isChecking());
+        this->secondary_->setText(
+            downloading ? QStringLiteral("Cancel download")
+            : ready     ? QStringLiteral("Discard download")
+                        : QStringLiteral("Check for updates"));
+        this->secondary_->setVisible(!restarting && !needsRelaunch &&
+                                     this->updater_.isConfigured());
+        this->secondary_->setEnabled(!this->updater_.isChecking());
+        this->close_->setText(downloading        ? QStringLiteral("Hide")
                               : version.isEmpty() ? QStringLiteral("Close")
                                                   : QStringLiteral("Later"));
+        if (this->isVisible() &&
+            (compact != this->compact_ ||
+             (!compact && notesChanged && this->height() < 330)))
+        {
+            this->resize(this->width(), this->preferredHeight());
+        }
+        this->compact_ = compact;
+    }
+
+    QString primaryLabel(const QUrl &download, PackageStatus stage) const
+    {
+        if (stage == PackageStatus::Ready)
+        {
+            if (this->updater_.canRestartToApply())
+            {
+                return QStringLiteral("Restart now");
+            }
+            const auto path = download.path();
+            if (path.endsWith(QLatin1StringView(".dmg")))
+            {
+                return QStringLiteral("Open disk image");
+            }
+            if (path.endsWith(QLatin1StringView(".exe")))
+            {
+                return QStringLiteral("Open setup");
+            }
+            return QStringLiteral("Show download");
+        }
+        if (download.isEmpty())
+        {
+            return QStringLiteral("View release");
+        }
+        if (stage == PackageStatus::Failed)
+        {
+            return QStringLiteral("Retry download");
+        }
+        return this->updater_.isMacPreview() ? QStringLiteral("Download preview")
+                                            : QStringLiteral("Download update");
     }
 
     void performUpdateAction()
     {
         this->actionError_.clear();
-        if (this->ready_)
+        if (this->updater_.packageStatus() == PackageStatus::Ready)
         {
+            if (!this->updater_.canRestartToApply())
+            {
+                this->updater_.openDownloadedPackage();
+                return;
+            }
             if (hasComposerDraft() &&
                 QMessageBox::question(
                     this, QStringLiteral("Unsent chat drafts"),
@@ -277,38 +334,16 @@ private:
             {
                 return;
             }
-            if (this->installer_->restart())
+            if (this->updater_.restartToApply())
             {
-                QApplication::quit();
+                getApp()->getWindows()->save();
+                requestApplicationQuit();
                 return;
             }
-            this->ready_ = false;
-            this->actionError_ = this->installer_->errorString();
         }
-        else if (this->canPrepareUpdate())
+        else if (this->updater_.canDownloadPackage())
         {
-            this->preparedVersion_ = this->updater_.availableVersion();
-            this->progress_->setRange(0, 100);
-            this->progress_->setValue(0);
-            this->downloading_ = this->installer_->start(
-                this->updater_.downloadUrl(), this->updater_.downloadSha256(),
-                this->updater_.downloadSize(),
-                [this](qint64 bytes, qint64 total) {
-                    if (total > 0)
-                    {
-                        this->progress_->setValue(int(bytes * 100 / total));
-                    }
-                },
-                [this](const QString &error) {
-                    this->downloading_ = false;
-                    this->ready_ = error.isEmpty();
-                    this->actionError_ = error;
-                    this->refresh();
-                });
-            if (!this->downloading_)
-            {
-                this->actionError_ = this->installer_->errorString();
-            }
+            this->updater_.downloadPackage();
         }
         else
         {
@@ -327,19 +362,17 @@ private:
     }
 
     MuggyRinoUpdater &updater_;
-    MuggyRinoAppImageUpdate *installer_;
     QLabel *heading_ = nullptr;
+    QLabel *installed_ = nullptr;
     QLabel *status_ = nullptr;
     QPlainTextEdit *notes_ = nullptr;
     QProgressBar *progress_ = nullptr;
     QPushButton *primary_ = nullptr;
-    QPushButton *check_ = nullptr;
+    QPushButton *secondary_ = nullptr;
     QPushButton *close_ = nullptr;
     QString displayedNotes_;
-    QString preparedVersion_;
     QString actionError_;
-    bool downloading_ = false;
-    bool ready_ = false;
+    bool compact_ = false;
     pajlada::Signals::SignalHolder connections_;
 };
 
@@ -347,14 +380,13 @@ private:
 
 void MuggyRinoUpdater::showDialog(QWidget *parent, bool checkNow)
 {
-    static QPointer<UpdateWindow> dialog;
-    if (!dialog)
+    if (!this->dialog_)
     {
-        dialog = new UpdateWindow(parent, *this);
+        this->dialog_ = new UpdateWindow(parent, *this);
     }
-    dialog->show();
-    dialog->raise();
-    dialog->activateWindow();
+    this->dialog_->show();
+    this->dialog_->raise();
+    this->dialog_->activateWindow();
     if (checkNow)
     {
         this->check();

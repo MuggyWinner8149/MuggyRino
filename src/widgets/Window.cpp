@@ -22,7 +22,6 @@
 #include "util/RapidJsonSerializeQSize.hpp"
 #include "util/CustomMessageActions.hpp"
 #include "widgets/AccountSwitchPopup.hpp"
-#include "widgets/buttons/InitMoltorinoUpdateButton.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/PixmapButton.hpp"
 #include "widgets/buttons/TitlebarButton.hpp"
@@ -49,13 +48,10 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
-#include <QFrame>
 #include <QHeaderView>
-#include <QLabel>
 #include <QMenuBar>
 #include <QObject>
 #include <QPalette>
-#include <QPushButton>
 #include <QStandardItemModel>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -239,38 +235,40 @@ void Window::addLayout()
         static QStringSetting dismissedVersion{
             "/muggyrino/updates/dismissedVersion", {}};
 
-        auto *banner = new QFrame(this);
-        banner->setObjectName(QStringLiteral("muggyUpdateBanner"));
-        banner->setFrameShape(QFrame::StyledPanel);
-        banner->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-        auto *bannerLayout = new QHBoxLayout(banner);
-        bannerLayout->setContentsMargins(10, 6, 8, 6);
-        bannerLayout->setSpacing(8);
-        auto *text = new QLabel(banner);
-        text->setTextFormat(Qt::PlainText);
-        text->setWordWrap(true);
-        auto font = text->font();
-        font.setBold(true);
-        text->setFont(font);
-        bannerLayout->addWidget(text, 1);
-        auto *view = new QPushButton(QStringLiteral("View update…"), banner);
-        bannerLayout->addWidget(view);
-        auto *dismiss = new QToolButton(banner);
+        auto *updateRow = new QWidget(this);
+        updateRow->setObjectName(QStringLiteral("muggyUpdateIndicator"));
+        auto *rowLayout = new QHBoxLayout(updateRow);
+        rowLayout->setContentsMargins(6, 3, 6, 3);
+        rowLayout->setSpacing(4);
+        rowLayout->addStretch();
+        auto *view = new QToolButton(updateRow);
+        view->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        view->setIcon(QIcon(QStringLiteral(":/buttons/update.png")));
+        view->setFocusPolicy(Qt::StrongFocus);
+        rowLayout->addWidget(view);
+        auto *dismiss = new QToolButton(updateRow);
         dismiss->setText(QStringLiteral("×"));
         dismiss->setToolTip(QStringLiteral("Dismiss this update"));
         dismiss->setAccessibleName(dismiss->toolTip());
         dismiss->setFocusPolicy(Qt::StrongFocus);
-        bannerLayout->addWidget(dismiss);
-        layout->addWidget(banner);
+        rowLayout->addWidget(dismiss);
+        layout->addWidget(updateRow);
 
-        const auto refresh = [banner, text, &updater, &notifications] {
+        const auto refresh = [updateRow, view, dismiss, &updater, &notifications] {
             const auto version = updater.availableVersion();
-            text->setText(QStringLiteral("MuggyRino %1 is available").arg(version));
-            banner->setVisible(notifications.getValue() &&
-                               updater.hasCompatibleDownload() &&
-                               dismissedVersion.getValue() != version);
+            const auto active = updater.hasActivePackage();
+            const auto failed = updater.packageStatus() ==
+                                MuggyRinoUpdater::PackageStatus::Failed;
+            view->setText(updater.indicatorText());
+            view->setToolTip(updater.indicatorTooltip());
+            view->setAccessibleName(updater.indicatorTooltip());
+            dismiss->setVisible(!active);
+            updateRow->setVisible(
+                active || (updater.hasCompatibleDownload() &&
+                           (failed || (notifications.getValue() &&
+                                       dismissedVersion.getValue() != version))));
         };
-        QObject::connect(view, &QPushButton::clicked, this, [this, &updater] {
+        QObject::connect(view, &QToolButton::clicked, this, [this, &updater] {
             updater.showDialog(this, false);
         });
         QObject::connect(dismiss, &QToolButton::clicked, this, [&updater] {
@@ -316,9 +314,6 @@ void Window::addCustomTitlebarButtons()
                 this->userLabel_->rect().bottomLeft()));
     });
     this->userLabel_->setMinimumWidth(20 * this->scale());
-
-    auto *update = this->addTitleBarButton<PixmapButton>([] {});
-    initMoltorinoUpdateButton(*update, [] {}, this->signalHolder_);
 
     this->streamerModeTitlebarIcon_ =
         this->addTitleBarButton<PixmapButton>([this] {

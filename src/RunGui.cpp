@@ -430,6 +430,7 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
     chatterino::NetworkManager::init();
 
     QObject::connect(qApp, &QApplication::aboutToQuit, [] {
+        MuggyRinoUpdater::instance().cancelPackage();
         auto *app = dynamic_cast<Application *>(tryGetApp());
         assert(app != nullptr);
         app->aboutToQuit();

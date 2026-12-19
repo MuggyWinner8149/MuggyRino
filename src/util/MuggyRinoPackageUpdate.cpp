@@ -1,39 +1,39 @@
 // SPDX-License-Identifier: MIT
 
-#include "util/MuggyRinoAppImageUpdate.hpp"
+#include "util/MuggyRinoPackageUpdate.hpp"
+
+#include "singletons/MuggyRinoUpdater.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFileInfo>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPointer>
+#include <QSaveFile>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <utility>
 
 #ifdef Q_OS_LINUX
 #    include <fcntl.h>
 #    include <QCoreApplication>
-#    include <QCryptographicHash>
-#    include <QDir>
 #    include <QFile>
-#    include <QFileInfo>
-#    include <QNetworkAccessManager>
-#    include <QNetworkReply>
-#    include <QNetworkRequest>
-#    include <QPointer>
 #    include <QProcess>
 #    include <QProcessEnvironment>
-#    include <QSaveFile>
 #    include <QStringList>
-#    include <QTimer>
 #    include <sys/stat.h>
 #    include <unistd.h>
-
-#    include <utility>
-#endif
-
-#ifndef MUGGYRINO_UPDATE_REPOSITORY
-#    define MUGGYRINO_UPDATE_REPOSITORY ""
 #endif
 
 namespace chatterino {
-
-#ifdef Q_OS_LINUX
 namespace {
 
-constexpr qint64 MAX_APPIMAGE_BYTES = 1024 * 1024 * 1024;
+constexpr qint64 MAX_PACKAGE_BYTES = 1024 * 1024 * 1024;
+
+#ifdef Q_OS_LINUX
 constexpr qsizetype APPIMAGE_HEADER_BYTES = 20;
 
 bool isAppImageHeader(QByteArrayView bytes)
@@ -171,6 +171,8 @@ bool sameOrigin(const Origin &original)
            sameObject(now.directory, original.directory);
 }
 
+#endif
+
 bool allowedUrl(const QUrl &url, bool initial)
 {
     using namespace Qt::StringLiterals;
@@ -181,8 +183,7 @@ bool allowedUrl(const QUrl &url, bool initial)
     }
     if (url.host() == u"github.com"_s)
     {
-        const auto repository =
-            QString::fromLatin1(MUGGYRINO_UPDATE_REPOSITORY);
+        const auto &repository = muggyRinoReleaseRepository();
         return !repository.isEmpty() &&
                url.path().startsWith(
                    u'/' + repository + u"/releases/download/"_s,
@@ -210,6 +211,7 @@ bool validDigest(QByteArrayView digest)
     return true;
 }
 
+#ifdef Q_OS_LINUX
 QProcessEnvironment restartEnvironment(const QString &mount)
 {
     auto environment = QProcessEnvironment::systemEnvironment();
@@ -325,15 +327,19 @@ exec "$@"
     return helper.startDetached();
 }
 
-}  // namespace
 #endif
 
-struct MuggyRinoAppImageUpdate::State {
+}  // namespace
+
+struct MuggyRinoPackageUpdate::State {
 #ifdef Q_OS_LINUX
     Origin origin;
+#endif
     QNetworkAccessManager network;
     QTimer deadline;
     QPointer<QNetworkReply> reply;
+    std::unique_ptr<QTemporaryDir> downloadDirectory;
+    QString downloadPath;
     std::unique_ptr<QSaveFile> file;
     QCryptographicHash hash{QCryptographicHash::Sha256};
     QByteArray digest;
@@ -341,75 +347,104 @@ struct MuggyRinoAppImageUpdate::State {
     qint64 expected = 0;
     qint64 received = 0;
     int redirects = 0;
+    bool replaceAppImage = false;
     bool ready = false;
     Progress progress;
     Finished finished;
-#endif
 };
 
-MuggyRinoAppImageUpdate::MuggyRinoAppImageUpdate(QObject *parent)
+MuggyRinoPackageUpdate::MuggyRinoPackageUpdate(QObject *parent)
     : QObject(parent)
     , state_(std::make_unique<State>())
 {
-#ifdef Q_OS_LINUX
     this->state_->deadline.setSingleShot(true);
     connect(&this->state_->deadline, &QTimer::timeout, this, [this] {
         this->stop(tr("The update download timed out."));
     });
-#endif
 }
 
-MuggyRinoAppImageUpdate::~MuggyRinoAppImageUpdate()
+MuggyRinoPackageUpdate::~MuggyRinoPackageUpdate()
 {
     this->cancel();
 }
 
-QString MuggyRinoAppImageUpdate::installerPath()
+bool MuggyRinoPackageUpdate::replacesAppImage() const
 {
-#ifdef Q_OS_LINUX
-    return currentOrigin().path;
-#else
-    return {};
-#endif
+    return this->state_->replaceAppImage;
 }
 
-bool MuggyRinoAppImageUpdate::start(const QUrl &url, QByteArray sha256Hex,
-                                    qint64 expectedSize, Progress progress,
-                                    Finished finished)
+QString MuggyRinoPackageUpdate::downloadedPath() const
 {
-#ifdef Q_OS_LINUX
+    return this->state_->ready ? this->state_->downloadPath : QString{};
+}
+
+void MuggyRinoPackageUpdate::keepDownload()
+{
+    if (this->state_->downloadDirectory)
+    {
+        this->state_->downloadDirectory->setAutoRemove(false);
+    }
+}
+
+bool MuggyRinoPackageUpdate::start(const QUrl &url, QByteArray sha256Hex,
+                                  qint64 expectedSize, Progress progress,
+                                  Finished finished)
+{
     if (this->state_->reply || this->state_->ready)
     {
         this->error_ = tr("An update is already prepared or downloading.");
         return false;
     }
-    if (!allowedUrl(url, true) || !validDigest(sha256Hex) ||
-        expectedSize < APPIMAGE_HEADER_BYTES ||
-        expectedSize > MAX_APPIMAGE_BYTES)
+    const auto name = url.fileName();
+    if (!allowedUrl(url, true) || !validDigest(sha256Hex) || expectedSize <= 0 ||
+        expectedSize > MAX_PACKAGE_BYTES ||
+        !name.startsWith(QLatin1StringView("MuggyRino-")) ||
+        name.contains(u'/') || name.contains(u'\\'))
     {
-        this->error_ = tr("This release is missing verified AppImage details.");
+        this->error_ = tr("This release is missing verified package details.");
         return false;
     }
-    auto origin = currentOrigin();
-    if (origin.path.isEmpty())
+
+    QString destination;
+#ifdef Q_OS_LINUX
+    auto origin = name.endsWith(QLatin1StringView(".AppImage"))
+                      ? currentOrigin()
+                      : Origin{};
+    destination = origin.path;
+#endif
+    const bool replaceAppImage = !destination.isEmpty();
+    std::unique_ptr<QTemporaryDir> directory;
+    if (!replaceAppImage)
     {
-        this->error_ =
-            tr("This AppImage cannot be replaced from inside the app.");
-        return false;
+        directory = std::make_unique<QTemporaryDir>(
+            QDir::tempPath() + QStringLiteral("/MuggyRino-update-XXXXXX"));
+        if (!directory->isValid())
+        {
+            this->error_ = tr("MuggyRino could not create a download folder.");
+            return false;
+        }
+        destination = directory->filePath(name);
     }
-    auto output = std::make_unique<QSaveFile>(origin.path);
+
+    auto output = std::make_unique<QSaveFile>(destination);
     output->setDirectWriteFallback(false);
     if (!output->open(QIODevice::WriteOnly) ||
-        !output->setPermissions(QFileInfo(origin.path).permissions()))
+        (replaceAppImage &&
+         !output->setPermissions(QFileInfo(destination).permissions())))
     {
-        this->error_ = tr("Could not prepare the AppImage update. %1")
+        this->error_ = tr("Could not prepare the update download. %1")
                            .arg(output->errorString());
         return false;
     }
 
     auto &state = *this->state_;
     this->error_.clear();
+#ifdef Q_OS_LINUX
     state.origin = std::move(origin);
+#endif
+    state.replaceAppImage = replaceAppImage;
+    state.downloadDirectory = std::move(directory);
+    state.downloadPath = replaceAppImage ? QString{} : destination;
     state.file = std::move(output);
     state.digest = QByteArray::fromHex(sha256Hex);
     state.hash.reset();
@@ -430,14 +465,15 @@ bool MuggyRinoAppImageUpdate::start(const QUrl &url, QByteArray sha256Hex,
                          QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
                          QNetworkRequest::AlwaysNetwork);
+    request.setRawHeader("User-Agent", "MuggyRino");
     request.setRawHeader("Accept-Encoding", "identity");
     request.setTransferTimeout(30000);
     state.reply = state.network.get(request);
     state.reply->setReadBufferSize(256 * 1024);
     connect(state.reply, &QNetworkReply::readyRead, this,
-            &MuggyRinoAppImageUpdate::readAvailable);
+            &MuggyRinoPackageUpdate::readAvailable);
     connect(state.reply, &QNetworkReply::finished, this,
-            &MuggyRinoAppImageUpdate::downloadFinished);
+            &MuggyRinoPackageUpdate::downloadFinished);
     connect(state.reply, &QNetworkReply::redirected, this,
             [this](const QUrl &destination) {
                 auto &state = *this->state_;
@@ -451,20 +487,10 @@ bool MuggyRinoAppImageUpdate::start(const QUrl &url, QByteArray sha256Hex,
             });
     state.deadline.start(15 * 60 * 1000);
     return true;
-#else
-    Q_UNUSED(url);
-    Q_UNUSED(sha256Hex);
-    Q_UNUSED(expectedSize);
-    Q_UNUSED(progress);
-    Q_UNUSED(finished);
-    this->error_ = tr("In-app AppImage installation is available on Linux.");
-    return false;
-#endif
 }
 
-void MuggyRinoAppImageUpdate::readAvailable()
+void MuggyRinoPackageUpdate::readAvailable()
 {
-#ifdef Q_OS_LINUX
     auto &state = *this->state_;
     if (!state.reply)
     {
@@ -492,15 +518,20 @@ void MuggyRinoAppImageUpdate::readAvailable()
             this->stop(tr("The download exceeded the expected package size."));
             return;
         }
-        state.prefix.append(bytes.first(qMin<qsizetype>(
-            bytes.size(), APPIMAGE_HEADER_BYTES - state.prefix.size())));
-        if (state.prefix.size() == APPIMAGE_HEADER_BYTES &&
-            !isAppImageHeader(state.prefix))
+#ifdef Q_OS_LINUX
+        if (state.replaceAppImage && state.prefix.size() < APPIMAGE_HEADER_BYTES)
         {
-            this->stop(
-                tr("The download is not an AppImage for this computer."));
-            return;
+            state.prefix.append(bytes.first(qMin<qsizetype>(
+                bytes.size(), APPIMAGE_HEADER_BYTES - state.prefix.size())));
+            if (state.prefix.size() == APPIMAGE_HEADER_BYTES &&
+                !isAppImageHeader(state.prefix))
+            {
+                this->stop(
+                    tr("The download is not an AppImage for this computer."));
+                return;
+            }
         }
+#endif
         if (state.file->write(bytes) != bytes.size())
         {
             this->stop(tr("Could not write the update. %1")
@@ -515,13 +546,11 @@ void MuggyRinoAppImageUpdate::readAvailable()
         auto progress = state.progress;
         progress(state.received, state.expected);
     }
-#endif
 }
 
-void MuggyRinoAppImageUpdate::downloadFinished()
+void MuggyRinoPackageUpdate::downloadFinished()
 {
-#ifdef Q_OS_LINUX
-    QPointer<MuggyRinoAppImageUpdate> guard(this);
+    QPointer<MuggyRinoPackageUpdate> guard(this);
     const auto reply = this->state_->reply;
     this->readAvailable();
     if (!guard || !reply || this->state_->reply != reply)
@@ -543,19 +572,33 @@ void MuggyRinoAppImageUpdate::downloadFinished()
             tr("The download did not match the release checksum and size."));
         return;
     }
-    if (!sameOrigin(state.origin))
+#ifdef Q_OS_LINUX
+    if (state.replaceAppImage &&
+        (state.prefix.size() != APPIMAGE_HEADER_BYTES ||
+         !sameOrigin(state.origin)))
     {
-        this->stop(tr("The AppImage changed while the update downloaded."));
+        this->stop(tr("The AppImage could not be verified for replacement."));
         return;
+    }
+#endif
+    if (!state.replaceAppImage)
+    {
+        const bool saved = state.file->commit();
+        const auto error = state.file->errorString();
+        state.file.reset();
+        if (!saved)
+        {
+            this->stop(
+                tr("Could not save the downloaded package. %1").arg(error));
+            return;
+        }
     }
     state.ready = true;
     this->stop({});
-#endif
 }
 
-void MuggyRinoAppImageUpdate::stop(QString error)
+void MuggyRinoPackageUpdate::stop(QString error)
 {
-#ifdef Q_OS_LINUX
     auto &state = *this->state_;
     state.deadline.stop();
     if (state.reply)
@@ -565,10 +608,15 @@ void MuggyRinoAppImageUpdate::stop(QString error)
         state.reply->deleteLater();
         state.reply = nullptr;
     }
-    if (!state.ready && state.file)
+    if (!state.ready)
     {
-        state.file->cancelWriting();
-        state.file.reset();
+        if (state.file)
+        {
+            state.file->cancelWriting();
+            state.file.reset();
+        }
+        state.downloadDirectory.reset();
+        state.downloadPath.clear();
     }
     this->error_ = error;
     state.progress = nullptr;
@@ -577,35 +625,30 @@ void MuggyRinoAppImageUpdate::stop(QString error)
     {
         finished(error);
     }
-#else
-    Q_UNUSED(error);
-#endif
 }
 
-void MuggyRinoAppImageUpdate::cancel()
+void MuggyRinoPackageUpdate::cancel()
 {
-#ifdef Q_OS_LINUX
     this->state_->finished = nullptr;
     this->state_->ready = false;
     this->stop({});
-#endif
 }
 
-bool MuggyRinoAppImageUpdate::restart()
+MuggyRinoPackageUpdate::RestartResult MuggyRinoPackageUpdate::restart()
 {
 #ifdef Q_OS_LINUX
     auto &state = *this->state_;
-    if (!state.ready || !state.file)
+    if (!state.ready || !state.file || !state.replaceAppImage)
     {
         this->error_ = tr("Download the update before restarting.");
-        return false;
+        return RestartResult::Failed;
     }
     if (!sameOrigin(state.origin))
     {
         this->cancel();
         this->error_ =
             tr("The AppImage changed before the update could be applied.");
-        return false;
+        return RestartResult::Failed;
     }
     const bool committed = state.file->commit();
     const auto fileError = state.file->errorString();
@@ -614,23 +657,23 @@ bool MuggyRinoAppImageUpdate::restart()
     if (!committed)
     {
         this->error_ = tr("Could not install the update. %1").arg(fileError);
-        return false;
+        return RestartResult::Failed;
     }
     if (!launchReplacement(state.origin))
     {
         this->error_ = tr(
             "The update is installed. Quit MuggyRino and reopen the AppImage.");
-        return false;
+        return RestartResult::Installed;
     }
     this->error_.clear();
-    return true;
+    return RestartResult::Scheduled;
 #else
     this->error_ = tr("In-app AppImage installation is available on Linux.");
-    return false;
+    return RestartResult::Failed;
 #endif
 }
 
-const QString &MuggyRinoAppImageUpdate::errorString() const
+const QString &MuggyRinoPackageUpdate::errorString() const
 {
     return this->error_;
 }

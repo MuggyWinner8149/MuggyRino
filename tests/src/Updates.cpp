@@ -146,6 +146,33 @@ TEST(Updates, SelectsExactMuggyRinoPackageForBuild)
     EXPECT_EQ(managedLinux->version, QVersionNumber(1, 10, 2));
 }
 
+TEST(Updates, SelectsAnExplicitMacPreviewOnlyAsAFallback)
+{
+    const auto preview = releaseAsset(u"MuggyRino-macos-universal-preview.dmg"_s);
+    auto result = parseMuggyRinoRelease(
+        RELEASE_REPOSITORY, releaseResponse({preview}),
+        MuggyRinoPackageTarget::MacUniversal);
+    ASSERT_TRUE(result);
+    EXPECT_TRUE(result->isMacPreview);
+    EXPECT_EQ(result->downloadUrl.fileName(),
+              u"MuggyRino-macos-universal-preview.dmg"_s);
+
+    result = parseMuggyRinoRelease(
+        RELEASE_REPOSITORY,
+        releaseResponse({preview, releaseAsset(u"MuggyRino-macos-universal.dmg"_s)}),
+        MuggyRinoPackageTarget::MacUniversal);
+    ASSERT_TRUE(result);
+    EXPECT_FALSE(result->isMacPreview);
+    EXPECT_EQ(result->downloadUrl.fileName(), u"MuggyRino-macos-universal.dmg"_s);
+
+    result = parseMuggyRinoRelease(
+        RELEASE_REPOSITORY, releaseResponse({preview}),
+        MuggyRinoPackageTarget::WindowsX64);
+    ASSERT_TRUE(result);
+    EXPECT_FALSE(result->isMacPreview);
+    EXPECT_TRUE(result->downloadUrl.isEmpty());
+}
+
 TEST(Updates, KeepsTheInstallationTypeAndRejectsUnavailablePackages)
 {
     auto installer = releaseAsset(u"MuggyRino-windows-x64-setup.exe"_s);

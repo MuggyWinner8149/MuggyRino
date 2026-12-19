@@ -1072,8 +1072,8 @@ set(SOURCE_FILES
         widgets/dialogs/UnbanRequestsDialog.hpp
         widgets/dialogs/UpdateDialog.cpp
         widgets/dialogs/MuggyRinoUpdateDialog.cpp
-        util/MuggyRinoAppImageUpdate.cpp
-        util/MuggyRinoAppImageUpdate.hpp
+        util/MuggyRinoPackageUpdate.cpp
+        util/MuggyRinoPackageUpdate.hpp
         widgets/dialogs/UpdateDialog.hpp
         widgets/dialogs/UsercardAppearance.cpp
         widgets/dialogs/UsercardAppearance.hpp

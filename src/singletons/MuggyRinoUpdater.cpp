@@ -6,8 +6,10 @@
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
 #include "common/Version.hpp"
+#include "util/MuggyRinoPackageUpdate.hpp"
 
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -32,7 +34,11 @@ bool isReleaseRepository(const QString &repository)
     return repositoryName.match(repository).hasMatch();
 }
 
-const QString &releaseRepository()
+}  // namespace
+
+namespace chatterino {
+
+const QString &muggyRinoReleaseRepository()
 {
     static const auto repository = [] {
         const auto configured =
@@ -47,6 +53,10 @@ const QString &releaseRepository()
     }();
     return repository;
 }
+
+}  // namespace chatterino
+
+namespace {
 
 QVersionNumber stableVersion(const QString &tag)
 {
@@ -165,27 +175,37 @@ std::optional<MuggyRinoRelease> parseMuggyRinoRelease(
     }
 
     const auto assets = response.value(u"assets"_s).toArray();
-    for (const auto &value : assets)
-    {
-        const auto asset = value.toObject();
-        const auto size = asset.value(u"size"_s).toInteger();
-        if (asset.value(u"name"_s).toString() != name ||
-            asset.value(u"state"_s).toString() != u"uploaded"_s || size <= 0)
+    const auto selectAsset = [&](const QString &expected) {
+        for (const auto &value : assets)
         {
-            continue;
-        }
+            const auto asset = value.toObject();
+            const auto size = asset.value(u"size"_s).toInteger();
+            if (asset.value(u"name"_s).toString() != expected ||
+                asset.value(u"state"_s).toString() != u"uploaded"_s || size <= 0)
+            {
+                continue;
+            }
 
-        // Ignore payload URLs. Every destination is constructed from the
-        // configured repository, a stable tag and an allowed package name.
-        release.downloadUrl =
-            QUrl(u"https://github.com/%1/releases/download/%2/%3"_s.arg(
-                repository, tag, name));
-        release.downloadSha256 = checksumFromAsset(asset);
-        release.downloadSize = size;
-        break;
+            // Build the URL from the trusted repository, version and asset name.
+            release.downloadUrl =
+                QUrl(u"https://github.com/%1/releases/download/%2/%3"_s.arg(
+                    repository, tag, expected));
+            release.downloadSha256 = checksumFromAsset(asset);
+            release.downloadSize = size;
+            return true;
+        }
+        return false;
+    };
+    if (!selectAsset(name) && target == MuggyRinoPackageTarget::MacUniversal)
+    {
+        release.isMacPreview =
+            selectAsset(u"MuggyRino-macos-universal-preview.dmg"_s);
     }
     return release;
 }
+
+MuggyRinoUpdater::MuggyRinoUpdater() = default;
+MuggyRinoUpdater::~MuggyRinoUpdater() = default;
 
 MuggyRinoUpdater &MuggyRinoUpdater::instance()
 {
@@ -195,7 +215,7 @@ MuggyRinoUpdater &MuggyRinoUpdater::instance()
 
 bool MuggyRinoUpdater::isConfigured() const
 {
-    return !releaseRepository().isEmpty();
+    return !muggyRinoReleaseRepository().isEmpty();
 }
 
 bool MuggyRinoUpdater::isChecking() const
@@ -238,6 +258,184 @@ qint64 MuggyRinoUpdater::downloadSize() const
     return this->release_ ? this->release_->downloadSize : 0;
 }
 
+bool MuggyRinoUpdater::isMacPreview() const
+{
+    return this->release_ && this->release_->isMacPreview;
+}
+
+bool MuggyRinoUpdater::canDownloadPackage() const
+{
+    return this->hasCompatibleDownload() && !this->downloadSha256().isEmpty() &&
+           this->downloadSize() > 0;
+}
+
+bool MuggyRinoUpdater::hasActivePackage() const
+{
+    return this->packageStatus_ == PackageStatus::Downloading ||
+           this->packageStatus_ == PackageStatus::Ready ||
+           this->packageStatus_ == PackageStatus::Restarting ||
+           this->packageStatus_ == PackageStatus::NeedsRelaunch;
+}
+
+bool MuggyRinoUpdater::canRestartToApply() const
+{
+    return this->package_ && this->package_->replacesAppImage();
+}
+
+MuggyRinoUpdater::PackageStatus MuggyRinoUpdater::packageStatus() const
+{
+    return this->packageStatus_;
+}
+
+int MuggyRinoUpdater::downloadPercent() const
+{
+    return this->downloadPercent_;
+}
+
+QString MuggyRinoUpdater::packageMessage() const
+{
+    return this->packageMessage_;
+}
+
+QString MuggyRinoUpdater::indicatorText() const
+{
+    switch (this->packageStatus_)
+    {
+        case PackageStatus::Downloading:
+            return u"%1%"_s.arg(this->downloadPercent_);
+        case PackageStatus::Ready:
+            return this->canRestartToApply() ? u"Restart"_s : u"Update ready"_s;
+        case PackageStatus::Restarting:
+            return u"Restarting…"_s;
+        case PackageStatus::NeedsRelaunch:
+            return u"Reopen MuggyRino"_s;
+        case PackageStatus::Failed:
+            return u"Retry update"_s;
+        case PackageStatus::Idle:
+            return this->isMacPreview() ? u"Mac preview"_s : u"Update"_s;
+    }
+    return {};
+}
+
+QString MuggyRinoUpdater::indicatorTooltip() const
+{
+    auto text = this->indicatorText();
+    if (this->packageStatus_ == PackageStatus::Downloading)
+    {
+        text = u"Downloading update: %1%"_s.arg(this->downloadPercent_);
+    }
+    return u"%1\nTarget version: %2"_s.arg(text, this->availableVersion());
+}
+
+void MuggyRinoUpdater::downloadPackage()
+{
+    if (this->hasActivePackage() || this->isChecking() ||
+        !this->canDownloadPackage())
+    {
+        return;
+    }
+    if (!this->package_)
+    {
+        this->package_ = std::make_unique<MuggyRinoPackageUpdate>();
+    }
+    this->downloadPercent_ = 0;
+    this->packageMessage_.clear();
+    this->packageStatus_ = PackageStatus::Downloading;
+    const bool started = this->package_->start(
+        this->downloadUrl(), this->downloadSha256(), this->downloadSize(),
+        [this](qint64 received, qint64 total) {
+            // The last percent is reserved for checksum and size verification.
+            const auto percent = qMin(99, int(received * 100 / total));
+            if (percent != this->downloadPercent_)
+            {
+                this->downloadPercent_ = percent;
+                this->changed.invoke();
+            }
+        },
+        [this](const QString &error) {
+            this->packageMessage_ = error;
+            this->packageStatus_ =
+                error.isEmpty() ? PackageStatus::Ready : PackageStatus::Failed;
+            if (error.isEmpty())
+            {
+                this->downloadPercent_ = 100;
+            }
+            this->changed.invoke();
+        });
+    if (!started)
+    {
+        this->packageStatus_ = PackageStatus::Failed;
+        this->packageMessage_ = this->package_->errorString();
+    }
+    this->changed.invoke();
+}
+
+void MuggyRinoUpdater::cancelPackage()
+{
+    this->package_.reset();
+    this->packageStatus_ = PackageStatus::Idle;
+    this->downloadPercent_ = 0;
+    this->packageMessage_.clear();
+    this->changed.invoke();
+}
+
+void MuggyRinoUpdater::openDownloadedPackage()
+{
+    if (this->packageStatus_ != PackageStatus::Ready || !this->package_ ||
+        this->canRestartToApply())
+    {
+        return;
+    }
+    const QFileInfo package(this->package_->downloadedPath());
+    if (!package.isFile())
+    {
+        this->package_.reset();
+        this->packageStatus_ = PackageStatus::Failed;
+        this->packageMessage_ = u"The downloaded file is missing. Download the update again."_s;
+        this->changed.invoke();
+        return;
+    }
+    const auto extension = package.suffix();
+    const auto path = extension == u"zip"_s || extension == u"AppImage"_s
+                          ? package.absolutePath()
+                          : package.absoluteFilePath();
+    if (QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
+    {
+        this->package_->keepDownload();
+        this->packageMessage_.clear();
+    }
+    else
+    {
+        this->packageMessage_ =
+            u"MuggyRino could not open the download. Find the file in %1."_s.arg(
+                package.absolutePath());
+    }
+    this->changed.invoke();
+}
+
+bool MuggyRinoUpdater::restartToApply()
+{
+    if (this->packageStatus_ != PackageStatus::Ready ||
+        !this->canRestartToApply())
+    {
+        return false;
+    }
+    using Result = MuggyRinoPackageUpdate::RestartResult;
+    const auto result = this->package_->restart();
+    if (result != Result::Scheduled)
+    {
+        this->packageStatus_ = result == Result::Installed
+                                   ? PackageStatus::NeedsRelaunch
+                                   : PackageStatus::Failed;
+        this->packageMessage_ = this->package_->errorString();
+        this->changed.invoke();
+        return false;
+    }
+    this->packageStatus_ = PackageStatus::Restarting;
+    this->changed.invoke();
+    return true;
+}
+
 QString MuggyRinoUpdater::statusSummary() const
 {
     if (!this->isConfigured())
@@ -258,15 +456,17 @@ void MuggyRinoUpdater::setStatus(Status status, QString detail)
 
 void MuggyRinoUpdater::check()
 {
-    if (!this->isConfigured() || this->isChecking())
+    if (!this->isConfigured() || this->isChecking() || this->hasActivePackage())
     {
         return;
     }
 
+    this->packageStatus_ = PackageStatus::Idle;
+    this->packageMessage_.clear();
     this->setStatus(Status::Checking, u"Checking for MuggyRino releases…"_s);
     const QUrl endpoint(
         u"https://api.github.com/repos/%1/releases/latest"_s.arg(
-            releaseRepository()));
+            muggyRinoReleaseRepository()));
     NetworkRequest(endpoint)
         .caller(QCoreApplication::instance())
         .followRedirects(false)
@@ -283,7 +483,7 @@ void MuggyRinoUpdater::check()
                    QNetworkRequest::Manual)
         .onSuccess([this](const NetworkResult &result) {
             const auto target = installedPackageTarget();
-            auto release = parseMuggyRinoRelease(releaseRepository(),
+            auto release = parseMuggyRinoRelease(muggyRinoReleaseRepository(),
                                                  result.parseJson(), target);
             const auto current = stableVersion(Version::instance().version());
             if (result.status() != 200 || !release || current.isNull())
@@ -306,6 +506,10 @@ void MuggyRinoUpdater::check()
             if (target == MuggyRinoPackageTarget::LinuxManaged)
             {
                 summary += u" Check your package manager for updates."_s;
+            }
+            else if (this->isMacPreview())
+            {
+                summary += u" The Mac download is a preview and installs manually."_s;
             }
             else if (!this->hasCompatibleDownload())
             {

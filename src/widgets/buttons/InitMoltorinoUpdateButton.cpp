@@ -1,6 +1,7 @@
 #include "widgets/buttons/InitMoltorinoUpdateButton.hpp"
 
 #include "singletons/MuggyRinoUpdater.hpp"
+#include "widgets/Window.hpp"
 #include "widgets/buttons/PixmapButton.hpp"
 
 namespace chatterino {
@@ -20,11 +21,13 @@ void initMoltorinoUpdateButton(PixmapButton &button,
     });
 
     auto updateButton = [&button, relayout, &updater] {
-        const bool shouldShow = updater.hasCompatibleDownload();
+        auto *window = qobject_cast<Window *>(button.window());
+        const bool shouldShow =
+            window && window->getType() == WindowType::Popup &&
+            (updater.hasActivePackage() || updater.hasCompatibleDownload());
         if (shouldShow)
         {
-            const auto label = QStringLiteral("MuggyRino %1 is available")
-                                   .arg(updater.availableVersion());
+            const auto label = updater.indicatorTooltip();
             button.setToolTip(label);
             button.setAccessibleName(label);
         }
