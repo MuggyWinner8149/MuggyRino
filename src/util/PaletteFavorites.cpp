@@ -97,15 +97,9 @@ ExpectedStr<QStringList> readFavorites(const QString &path)
     return favorites;
 }
 
-}  // namespace
-
-ExpectedStr<QStringList> loadPaletteFavorites(const QString &directory)
-{
-    return readFavorites(storePath(directory));
-}
-
-ExpectedStr<void> setPaletteFavorite(const QString &directory,
-                                     const QString &id, bool pinned)
+template <typename Edit>
+ExpectedStr<void> editFavorites(const QString &directory, const QString &id,
+                                Edit edit)
 {
     const auto path = storePath(directory);
     if (path.isEmpty() || !validId(id))
@@ -123,21 +117,14 @@ ExpectedStr<void> setPaletteFavorite(const QString &directory,
     {
         return makeUnexpected(favorites.error());
     }
-    if (favorites->contains(id) == pinned)
+    const auto original = *favorites;
+    if (auto result = edit(*favorites); !result)
+    {
+        return result;
+    }
+    if (*favorites == original)
     {
         return {};
-    }
-    if (pinned)
-    {
-        if (favorites->size() >= MAX_FAVORITES)
-        {
-            return makeUnexpected(u"Unpin a command before pinning another."_s);
-        }
-        favorites->append(id);
-    }
-    else
-    {
-        favorites->removeAll(id);
     }
     const auto bytes =
         QJsonDocument(
@@ -153,6 +140,51 @@ ExpectedStr<void> setPaletteFavorite(const QString &directory,
         return makeUnexpected(u"Could not save pinned commands."_s);
     }
     return {};
+}
+
+}  // namespace
+
+ExpectedStr<QStringList> loadPaletteFavorites(const QString &directory)
+{
+    return readFavorites(storePath(directory));
+}
+
+ExpectedStr<void> setPaletteFavorite(const QString &directory,
+                                     const QString &id, bool pinned)
+{
+    return editFavorites(directory, id, [&](QStringList &favorites) -> ExpectedStr<void> {
+        if (!pinned)
+        {
+            favorites.removeAll(id);
+        }
+        else if (!favorites.contains(id))
+        {
+            if (favorites.size() >= MAX_FAVORITES)
+            {
+                return makeUnexpected(u"Unpin a command before pinning another."_s);
+            }
+            favorites.append(id);
+        }
+        return {};
+    });
+}
+
+ExpectedStr<void> movePaletteFavorite(const QString &directory,
+                                     const QString &id, int direction)
+{
+    if (direction != -1 && direction != 1)
+    {
+        return makeUnexpected(u"Choose whether to move the tool up or down."_s);
+    }
+    return editFavorites(directory, id, [&](QStringList &favorites) -> ExpectedStr<void> {
+        const auto index = favorites.indexOf(id);
+        const auto next = index + direction;
+        if (index >= 0 && next >= 0 && next < favorites.size())
+        {
+            favorites.swapItemsAt(index, next);
+        }
+        return {};
+    });
 }
 
 }  // namespace chatterino

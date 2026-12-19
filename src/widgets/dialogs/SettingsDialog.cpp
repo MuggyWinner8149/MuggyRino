@@ -31,6 +31,7 @@
 #include "widgets/settingspages/NicknamesPage.hpp"
 #include "widgets/settingspages/NotificationPage.hpp"
 #include "widgets/settingspages/PluginsPage.hpp"
+#include "widgets/settingspages/SettingWidget.hpp"
 #include "widgets/Window.hpp"
 
 #include <QComboBox>
@@ -38,6 +39,8 @@
 #include <QFontMetrics>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QMenu>
 #include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -51,6 +54,119 @@
 namespace chatterino {
 
 namespace {
+
+constexpr auto FAVORITE_SETTING_KEY = "muggyFavoriteSettingKey";
+
+class FavoriteSettingsPage final : public SettingsPage
+{
+public:
+    using Open = std::function<bool(const QString &, const QString &)>;
+
+    explicit FavoriteSettingsPage(Open open)
+    {
+        auto *layout = new QVBoxLayout(this);
+        this->hint_ = new QLabel(this);
+        this->hint_->setWordWrap(true);
+        this->hint_->setTextFormat(Qt::PlainText);
+        layout->addWidget(this->hint_);
+        this->list_ = new QListWidget(this);
+        this->list_->setAccessibleName(QStringLiteral("Favorite settings"));
+        this->list_->setMinimumWidth(0);
+        this->list_->setTextElideMode(Qt::ElideRight);
+        layout->addWidget(this->list_, 1);
+        auto *row = new QHBoxLayout;
+        this->open_ = new QPushButton(QStringLiteral("Open"), this);
+        this->open_->setAccessibleName(QStringLiteral("Open favorite setting"));
+        this->remove_ = new QPushButton(QStringLiteral("Remove"), this);
+        this->remove_->setAccessibleName(QStringLiteral("Remove favorite setting"));
+        row->addWidget(this->open_);
+        row->addWidget(this->remove_);
+        row->addStretch(1);
+        layout->addLayout(row);
+
+        const auto openSelected = [this, open = std::move(open)] {
+            if (const auto *item = this->list_->currentItem();
+                item && !open(item->data(Qt::UserRole).toString(),
+                              item->data(Qt::UserRole + 1).toString()))
+            {
+                this->hint_->setText(QStringLiteral(
+                    "That setting is unavailable. You can remove its favorite."));
+            }
+        };
+        connect(this->open_, &QPushButton::clicked, this, openSelected);
+        connect(this->list_, &QListWidget::itemActivated, this, openSelected);
+        connect(this->remove_, &QPushButton::clicked, this, [this] {
+            const auto *item = this->list_->currentItem();
+            if (!item || !getSettings()->isSaveEnabled())
+            {
+                return;
+            }
+            auto favorites = getSettings()->favoriteSettings.getValueCopy();
+            favorites.erase(item->data(Qt::UserRole).toString().toStdString());
+            getSettings()->favoriteSettings.setValue(favorites);
+            getSettings()->requestSave();
+        });
+        connect(this->list_, &QListWidget::currentItemChanged, this, [this] {
+            this->updateButtons();
+        });
+        getSettings()->favoriteSettings.connect(
+            [this] { this->reload(); }, this->managedConnections_);
+    }
+
+    bool filterElements(const QString &query) override
+    {
+        this->query_ = query;
+        this->reload();
+        return query.isEmpty() || this->list_->count() > 0;
+    }
+
+private:
+    void updateButtons()
+    {
+        this->open_->setEnabled(this->list_->currentItem() != nullptr);
+        this->remove_->setEnabled(this->open_->isEnabled() &&
+                                  getSettings()->isSaveEnabled());
+    }
+
+    void reload()
+    {
+        const QSignalBlocker block(this->list_);
+        const auto *selected = this->list_->currentItem();
+        const auto selectedKey =
+            selected ? selected->data(Qt::UserRole).toString() : QString{};
+        this->list_->clear();
+        for (const auto &[key, favorite] : getSettings()->favoriteSettings.getValue())
+        {
+            const auto label = QStringLiteral("%1 · %2")
+                                   .arg(favorite.title, favorite.section);
+            if (!label.contains(this->query_, Qt::CaseInsensitive))
+            {
+                continue;
+            }
+            auto *item = new QListWidgetItem(label, this->list_);
+            item->setData(Qt::UserRole, QString::fromStdString(key));
+            item->setData(Qt::UserRole + 1, favorite.section);
+            if (item->data(Qt::UserRole).toString() == selectedKey)
+            {
+                this->list_->setCurrentItem(item);
+            }
+        }
+        this->list_->sortItems();
+        if (!this->list_->currentItem() && this->list_->count() > 0)
+        {
+            this->list_->setCurrentRow(0);
+        }
+        this->hint_->setText(QStringLiteral(
+            "Right-click a setting in another section and choose Add to Favorites."));
+        this->updateButtons();
+    }
+
+    QLabel *hint_{};
+    QListWidget *list_{};
+    QPushButton *open_{};
+    QPushButton *remove_{};
+    QString query_;
+};
 
 class SettingsPageStack : public QStackedWidget
 {
@@ -105,6 +221,67 @@ void revealScrollbarOnScroll(QScrollBar *bar)
     });
 }
 
+}
+
+void offerSettingFavorite(QWidget *control, const std::string &key,
+                          const QString &title, QWidget *label)
+{
+    if (!control || key.empty() || title.isEmpty())
+    {
+        return;
+    }
+    control->setProperty(FAVORITE_SETTING_KEY, QString::fromStdString(key));
+    auto *target = label ? label : control;
+    if (target->contextMenuPolicy() != Qt::DefaultContextMenu)
+    {
+        return;
+    }
+    target->setContextMenuPolicy(Qt::CustomContextMenu);
+    auto tooltip = target->toolTip();
+    if (!tooltip.isEmpty())
+    {
+        tooltip += u'\n';
+    }
+    target->setToolTip(tooltip + QStringLiteral("Right-click to manage this favorite."));
+    QObject::connect(
+        target, &QWidget::customContextMenuRequested, target,
+        [target, key, title, field = QPointer<QWidget>(control)](QPoint point) {
+            if (!getSettings()->isSaveEnabled())
+            {
+                return;
+            }
+            auto *parent = target->parentWidget();
+            while (parent && !qobject_cast<SettingsPage *>(parent))
+            {
+                parent = parent->parentWidget();
+            }
+            auto *page = qobject_cast<SettingsPage *>(parent);
+            if (!page || !page->tab())
+            {
+                return;
+            }
+            const auto section = page->tab()->name();
+            QMenu menu;
+            const bool pinned = getSettings()->favoriteSettings.getValue().contains(key);
+            auto *toggle = menu.addAction(
+                pinned ? QStringLiteral("Remove from Favorites")
+                       : QStringLiteral("Add to Favorites"));
+            if (menu.exec(target->mapToGlobal(point)) != toggle || !field)
+            {
+                return;
+            }
+            auto favorites = getSettings()->favoriteSettings.getValueCopy();
+            if (pinned)
+            {
+                favorites.erase(key);
+            }
+            else
+            {
+                favorites.insert_or_assign(key, SettingFavorite{title, section});
+            }
+            getSettings()->favoriteSettings.setValue(favorites);
+            getSettings()->requestSave();
+        });
 }
 
 SettingsDialog::SettingsDialog(QWidget *parent)
@@ -354,6 +531,11 @@ void SettingsDialog::addTabs()
     // clang-format off
     this->addTab([]{return new GeneralPage;},          "General",        ":/settings/about.svg", SettingsTabId::General);
     this->addTab([]{return new CustomizationPage;},    "Customization",  ":/settings/customization.svg", SettingsTabId::Customization);
+    this->addTab([this]{
+        return new FavoriteSettingsPage([this](const QString &key, const QString &section) {
+            return this->openFavorite(key, section);
+        });
+    }, "Favorites", ":/settings/highlights.svg", SettingsTabId::Favorites);
     this->addTab([]{return new MoltorinoPage;},        "MuggyRino",      ":/icon.png",          SettingsTabId::Moltorino);
     this->ui_.tabContainer->addSpacing(8);
     this->addTab([]{return new AccountsPage;},         "Accounts",       ":/settings/accounts.svg", SettingsTabId::Accounts);
@@ -436,6 +618,53 @@ void SettingsDialog::selectTab(SettingsTabId id)
     this->selectTab(t);
 }
 
+bool SettingsDialog::openFavorite(const QString &key, const QString &section)
+{
+    const auto tab = std::ranges::find_if(this->tabs_, [&](const auto *item) {
+        return item->name() == section;
+    });
+    if (tab == this->tabs_.end())
+    {
+        return false;
+    }
+    const auto widgets = (*tab)->page()->findChildren<QWidget *>();
+    const auto found = std::ranges::find_if(widgets, [&](auto *widget) {
+        return widget->property(FAVORITE_SETTING_KEY).toString() == key;
+    });
+    if (found == widgets.end())
+    {
+        return false;
+    }
+
+    this->setElementFilter({});
+    this->selectTab(*tab);
+    for (auto *child = *found; child != this && child->parentWidget();
+         child = child->parentWidget())
+    {
+        if (auto *stack = qobject_cast<QStackedWidget *>(child->parentWidget());
+            stack && stack->indexOf(child) >= 0)
+        {
+            stack->setCurrentWidget(child);
+        }
+    }
+    QTimer::singleShot(0, this, [field = QPointer<QWidget>(*found)] {
+        if (!field || !field->isVisible())
+        {
+            return;
+        }
+        for (auto *parent = field->parentWidget(); parent;
+             parent = parent->parentWidget())
+        {
+            if (auto *scroll = qobject_cast<QScrollArea *>(parent))
+            {
+                scroll->ensureWidgetVisible(field, 12, 12);
+            }
+        }
+        field->setFocus(Qt::OtherFocusReason);
+    });
+    return true;
+}
+
 SettingsDialogTab *SettingsDialog::tab(SettingsTabId id)
 {
     for (auto &&tab : this->tabs_)
@@ -468,6 +697,10 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
 
     switch (preferredTab)
     {
+        case SettingsDialogPreference::Favorites:
+            instance->selectTab(SettingsTabId::Favorites);
+            break;
+
         case SettingsDialogPreference::Accounts:
             instance->selectTab(SettingsTabId::Accounts);
             break;

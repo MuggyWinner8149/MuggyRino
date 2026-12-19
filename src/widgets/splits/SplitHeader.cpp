@@ -273,6 +273,7 @@ public:
         , split_(split)
         , scope_(new QComboBox(this))
         , reset_(new QPushButton(this))
+        , undo_(new QPushButton(QStringLiteral("Undo last change"), this))
         , limited_(!controlLabel.isEmpty() || pinnedOnly)
     {
         auto *layout = new QFormLayout(this);
@@ -297,7 +298,10 @@ public:
             }
             this->addControl(*layout, control);
         }
-        layout->addRow(this->reset_);
+        auto *actions = new QHBoxLayout;
+        actions->addWidget(this->undo_);
+        actions->addWidget(this->reset_);
+        layout->addRow(actions);
         connect(this->scope_, &QComboBox::currentIndexChanged, this,
                 &ChatAppearanceEditor::sync);
         this->connections_.managedConnect(split->channelChanged, [this] {
@@ -318,6 +322,15 @@ public:
             this->split_->setAppearanceAtScope(scope, appearance);
             this->sync();
         });
+        connect(this->undo_, &QPushButton::clicked, this, [this] {
+            if (this->split_)
+            {
+                this->split_->undoChatAppearance();
+                this->sync();
+            }
+        });
+        getSettings()->chatAppearance.connect(
+            [this] { this->sync(); }, this->connections_, false);
         this->sync();
     }
 
@@ -353,10 +366,13 @@ public:
             row.combo->setCurrentIndex(
                 std::max(0, row.combo->findData(appearance.*field)));
             const auto effectiveIndex = row.combo->findData(effective.*field);
-            row.combo->setToolTip(
+            const auto source =
                 QStringLiteral("Current in this split: %1 (%2)")
                     .arg(row.combo->itemText(std::max(0, effectiveIndex)),
-                         this->split_->appearanceSource(field)));
+                         this->split_->appearanceSource(field));
+            row.combo->setToolTip(source);
+            row.combo->setAccessibleDescription(source);
+            row.caption->setToolTip(source);
 
             const QSignalBlocker pinBlocker(row.pin);
             const bool pinned = pins.contains(QLatin1String(row.control->id));
@@ -367,6 +383,7 @@ public:
                 row.pin->text(), QLatin1String(row.control->label)));
         }
         this->reset_->setEnabled(canReset);
+        this->undo_->setEnabled(this->split_->canUndoChatAppearance());
         this->reset_->setText(
             this->limited_ ? QStringLiteral("Reset shown controls")
             : scope == ChatAppearanceScope::Channel
@@ -381,6 +398,7 @@ private:
         const AppearanceControl *control;
         QComboBox *combo;
         QToolButton *pin;
+        QLabel *caption;
     };
 
     ChatAppearanceScope selectedScope() const
@@ -432,7 +450,7 @@ private:
         auto *caption = new QLabel(QLatin1String(control.label), this);
         caption->setBuddy(combo);
         layout.addRow(caption, field);
-        this->rows_.push_back({&control, combo, pin});
+        this->rows_.push_back({&control, combo, pin, caption});
 
         connect(combo, &QComboBox::activated, this,
                 [this, combo, field = control.field](int index) {
@@ -464,6 +482,7 @@ private:
     QPointer<Split> split_;
     QComboBox *scope_;
     QPushButton *reset_;
+    QPushButton *undo_;
     bool limited_;
     std::vector<Row> rows_;
     pajlada::Signals::SignalHolder connections_;
@@ -1291,6 +1310,7 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     const auto &h = getApp()->getHotkeys();
     auto menu = std::make_unique<QMenu>();
     menu->setToolTipsVisible(true);
+    addFeaturedToolsMenu(*menu, this->split_);
     if (auto *recordings = getApp()->getChatRecordings())
     {
         auto *tab = recordingTabFor(this->split_);

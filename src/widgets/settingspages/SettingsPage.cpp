@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/settingspages/SettingsPage.hpp"
+#include "widgets/settingspages/SettingWidget.hpp"
 
 #include "Application.hpp"
 #include "singletons/WindowManager.hpp"
@@ -97,6 +98,7 @@ QCheckBox *SettingsPage::createCheckBox(
 {
     QCheckBox *checkbox = new SCheckBox(text);
     checkbox->setToolTip(toolTipText);
+    offerSettingFavorite(checkbox, setting.getPath(), text);
 
     setting.connect(
         [checkbox](const bool &value, auto) {

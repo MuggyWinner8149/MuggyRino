@@ -177,7 +177,7 @@ SubtitleLabel *GeneralPageView::addSubtitle(const QString &title)
 
 ComboBox *GeneralPageView::addDropdown(const QString &text,
                                        const QStringList &list,
-                                       QString toolTipText)
+                                       QString toolTipText, QLabel **settingLabel)
 {
     auto *layout = new QHBoxLayout;
     auto *combo = new ComboBox;
@@ -185,6 +185,11 @@ ComboBox *GeneralPageView::addDropdown(const QString &text,
     combo->addItems(list);
 
     auto *label = new QLabel(text + ":");
+    label->setBuddy(combo);
+    if (settingLabel)
+    {
+        *settingLabel = label;
+    }
     layout->addWidget(label);
     layout->addStretch(1);
     layout->addWidget(combo);

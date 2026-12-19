@@ -29,6 +29,7 @@ set(SOURCE_FILES
         common/ChannelChatters.hpp
         common/Channel.cpp
         common/ChatAppearance.hpp
+        common/SettingFavorite.hpp
         common/Channel.hpp
         common/ChatterinoSetting.cpp
         common/ChatterinoSetting.hpp

@@ -20,6 +20,7 @@
 
 #include <functional>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -31,11 +32,15 @@ namespace chatterino {
 
 class GeneralPageView;
 
+void offerSettingFavorite(QWidget *control, const std::string &key,
+                          const QString &title, QWidget *label = nullptr);
+
 class SettingWidget : public QWidget
 {
     Q_OBJECT
 
-    explicit SettingWidget(const QString &mainKeyword);
+    explicit SettingWidget(const QString &mainKeyword,
+                           const std::string &favoriteKey = {});
 
 public:
     struct IntInputParams {
@@ -128,6 +133,7 @@ private:
     pajlada::Signals::SignalHolder managedConnections;
 
     QStringList keywords;
+    std::string favoriteKey_;
 };
 
 }

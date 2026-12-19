@@ -36,10 +36,12 @@ const QRegularExpression MAX_TOOLTIP_LINE_LENGTH_REGEX(
 
 namespace chatterino {
 
-SettingWidget::SettingWidget(const QString &mainKeyword)
+SettingWidget::SettingWidget(const QString &mainKeyword,
+                             const std::string &favoriteKey)
     : tooltipIcon(new QSvgWidget(this))
     , vLayout(new QVBoxLayout(this))
     , hLayout(new QHBoxLayout)
+    , favoriteKey_(favoriteKey)
 {
     this->vLayout->setContentsMargins(0, 0, 0, 0);
 
@@ -53,7 +55,7 @@ SettingWidget::SettingWidget(const QString &mainKeyword)
 SettingWidget *SettingWidget::checkbox(const QString &label,
                                        BoolSetting &setting)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *check = new SCheckBox(label);
 
@@ -81,7 +83,7 @@ SettingWidget *SettingWidget::checkbox(const QString &label,
 SettingWidget *SettingWidget::inverseCheckbox(const QString &label,
                                               BoolSetting &setting)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *check = new SCheckBox(label);
 
@@ -132,7 +134,7 @@ SettingWidget *SettingWidget::intInput(const QString &label,
                                        IntSetting &setting,
                                        IntInputParams params)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *lbl = new QLabel(label + ":");
 
@@ -180,7 +182,7 @@ template <typename T>
 SettingWidget *SettingWidget::dropdown(const QString &label,
                                        EnumStringSetting<T> &setting)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *lbl = new QLabel(label % ":");
     auto *combo = new ComboBox;
@@ -258,7 +260,7 @@ template <typename T>
 SettingWidget *SettingWidget::dropdown(const QString &label,
                                        EnumSetting<T> &setting)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *lbl = new QLabel(label % ":");
     auto *combo = new ComboBox;
@@ -337,7 +339,7 @@ SettingWidget *SettingWidget::dropdown(
     const QString &label, QStringSetting &setting,
     const std::vector<std::pair<QString, QVariant>> &items)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *lbl = new QLabel(label % ":");
     auto *combo = new ComboBox;
@@ -422,7 +424,7 @@ SettingWidget *SettingWidget::colorButton(const QString &label,
                                           QStringSetting &setting)
 {
     QColor color(setting.getValue());
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *lbl = new QLabel(label + ":");
 
@@ -463,7 +465,7 @@ SettingWidget *SettingWidget::lineEdit(const QString &label,
                                        QStringSetting &setting,
                                        const QString &placeholderText)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, setting.getPath());
 
     auto *lbl = new QLabel(label + ":");
 
@@ -503,7 +505,7 @@ SettingWidget *SettingWidget::fontButton(const QString &label,
                                          std::function<QFont()> currentFont,
                                          std::function<void(QFont)> onChange)
 {
-    auto *widget = new SettingWidget(label);
+    auto *widget = new SettingWidget(label, familySetting.getPath());
 
     auto *lbl = new QLabel(label + ":");
 
@@ -632,6 +634,8 @@ void SettingWidget::addTo(GeneralPageView &view, QFormLayout *formLayout)
     view.registerWidget(this->actionWidget, this->keywords, nullptr);
 
     formLayout->addRow(this->label, this->actionWidget);
+    offerSettingFavorite(this->actionWidget, this->favoriteKey_,
+                          this->keywords.front(), this->label);
 }
 
 void SettingWidget::addToLayout(QLayout *layout)
@@ -652,6 +656,8 @@ void SettingWidget::registerWidget(GeneralPageView &view)
         view.registerWidget(this->label, this->keywords, this);
     }
     view.registerWidget(this->actionWidget, this->keywords, this);
+    offerSettingFavorite(this->actionWidget, this->favoriteKey_,
+                          this->keywords.front(), this->label);
 }
 
 }

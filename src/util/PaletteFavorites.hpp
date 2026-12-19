@@ -12,5 +12,7 @@ namespace chatterino {
 ExpectedStr<QStringList> loadPaletteFavorites(const QString &directory);
 ExpectedStr<void> setPaletteFavorite(const QString &directory,
                                      const QString &id, bool pinned);
+ExpectedStr<void> movePaletteFavorite(const QString &directory,
+                                     const QString &id, int direction);
 
 }  // namespace chatterino

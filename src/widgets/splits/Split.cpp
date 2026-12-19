@@ -35,6 +35,7 @@
 #include "singletons/ThemeCustomization.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/CustomPlayer.hpp"
+#include "singletons/Paths.hpp"
 #include "util/IncognitoBrowser.hpp"
 #include "util/MultiChannel.hpp"
 #include "util/QMagicEnum.hpp"
@@ -50,6 +51,7 @@
 #include "widgets/helper/PollBanner.hpp"
 #include "widgets/helper/ResizingTextEdit.hpp"
 #include "widgets/helper/SearchPopup.hpp"
+#include "widgets/Label.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/OverlayWindow.hpp"
 #include "widgets/Scrollbar.hpp"
@@ -67,15 +69,20 @@
 #include <QDesktopServices>
 #include <QDrag>
 #include <QElapsedTimer>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QMovie>
 #include <QPainter>
 #include <QSet>
 #include <QStringList>
+#include <QToolButton>
+#include <QToolTip>
 #include <QVector>
 #include <QVBoxLayout>
 
@@ -239,6 +246,17 @@ Split::Split(QWidget *parent)
     this->themeChangedEvent();
 
     this->vbox_->addWidget(this->view_, 1);
+
+    this->signalHolder_.managedConnect(this->channelChanged, [this] {
+        this->updateFeaturedMessage();
+    });
+    this->signalHolder_.managedConnect(
+        featuredChatMessageChanged(), [this](const QString &chat) {
+            if (chat == QString::fromStdString(this->appearanceChannelKey_))
+            {
+                this->updateFeaturedMessage();
+            }
+        });
 
     getSettings()->chatAppearance.connect(
         [this] {
@@ -1231,6 +1249,10 @@ void Split::themeChangedEvent()
                                                                           : 0;
     this->vbox_->setContentsMargins(frameWidth, frameWidth, frameWidth,
                                     frameWidth);
+    if (this->featuredBar_)
+    {
+        this->featuredBar_->setPalette(this->theme->palette);
+    }
     this->update();
 }
 
@@ -2684,6 +2706,7 @@ void Split::setChannel(IndirectChannel newChannel)
     {
         this->splitAppearance_ = {};
         this->readingView_ = false;
+        this->appearanceUndo_.reset();
         this->appearanceChannelKey_ = std::move(key);
     }
 
@@ -2869,6 +2892,111 @@ bool Split::canCustomizeChat() const
     return !this->appearanceChannelKey_.empty();
 }
 
+void Split::featureMessageForMe(SavedMessage message)
+{
+    if (!this->canCustomizeChat() || !getSettings()->isSaveEnabled())
+    {
+        return;
+    }
+    const auto result = featureChatMessage(
+        getApp()->getPaths().miscDirectory,
+        QString::fromStdString(this->appearanceChannelKey_), std::move(message));
+    if (!result)
+    {
+        QMessageBox::warning(this, QStringLiteral("Couldn’t feature message"),
+                             result.error());
+    }
+}
+
+void Split::updateFeaturedMessage()
+{
+    this->featuredMessage_ = featuredChatMessage(
+        getApp()->getPaths().miscDirectory,
+        QString::fromStdString(this->appearanceChannelKey_));
+    if (!this->featuredMessage_)
+    {
+        if (this->featuredBar_)
+        {
+            this->featuredBar_->hide();
+        }
+        return;
+    }
+    if (!this->featuredBar_)
+    {
+        this->featuredBar_ = new QFrame(this);
+        this->featuredBar_->setObjectName("featuredMessageBar");
+        this->featuredBar_->setAccessibleName(QStringLiteral("Featured for me"));
+        this->featuredBar_->setPalette(this->theme->palette);
+        this->featuredBar_->setBackgroundRole(QPalette::AlternateBase);
+        this->featuredBar_->setAutoFillBackground(true);
+        auto *row = new QHBoxLayout(this->featuredBar_);
+        row->setContentsMargins(6, 2, 4, 2);
+        row->setSpacing(4);
+        this->featuredLabel_ = new Label({}, FontStyle::ChatMediumSmall);
+        this->featuredLabel_->setShouldElide(true);
+        this->featuredLabel_->setSizePolicy(QSizePolicy::Ignored,
+                                             QSizePolicy::Preferred);
+        row->addWidget(this->featuredLabel_, 1);
+
+        this->featuredJump_ = new QToolButton(this->featuredBar_);
+        this->featuredJump_->setText(QStringLiteral("Jump"));
+        this->featuredJump_->setFocusPolicy(Qt::StrongFocus);
+        this->featuredJump_->setMinimumHeight(24);
+        this->featuredJump_->setAccessibleName(
+            QStringLiteral("Jump to featured message"));
+        this->featuredJump_->setToolTip(this->featuredJump_->accessibleName());
+        row->addWidget(this->featuredJump_);
+        connect(this->featuredJump_, &QToolButton::clicked, this, [this] {
+            if (this->featuredMessage_ &&
+                !this->view_->scrollToMessageId(this->featuredMessage_->messageId,
+                                                &*this->featuredMessage_))
+            {
+                QToolTip::showText(
+                    this->featuredJump_->mapToGlobal(
+                        this->featuredJump_->rect().bottomLeft()),
+                    QStringLiteral("This message is outside the loaded chat history."),
+                    this->featuredJump_);
+            }
+        });
+
+        auto *remove = new QToolButton(this->featuredBar_);
+        remove->setText(QStringLiteral("×"));
+        remove->setFocusPolicy(Qt::StrongFocus);
+        remove->setMinimumSize(24, 24);
+        remove->setAccessibleName(QStringLiteral("Unfeature message"));
+        remove->setToolTip(remove->accessibleName());
+        remove->setEnabled(getSettings()->isSaveEnabled());
+        row->addWidget(remove);
+        connect(remove, &QToolButton::clicked, this, [this] {
+            if (!this->featuredMessage_ || !getSettings()->isSaveEnabled())
+            {
+                return;
+            }
+            const auto result = unfeatureChatMessage(
+                getApp()->getPaths().miscDirectory,
+                QString::fromStdString(this->appearanceChannelKey_),
+                this->featuredMessage_->key);
+            if (!result)
+            {
+                QMessageBox::warning(this, QStringLiteral("Couldn’t unfeature message"),
+                                     result.error());
+            }
+        });
+        this->vbox_->insertWidget(this->vbox_->indexOf(this->view_),
+                                  this->featuredBar_);
+    }
+
+    const auto text = QStringLiteral("Featured for me · %1: %2")
+                          .arg(this->featuredMessage_->author,
+                               this->featuredMessage_->text.simplified());
+    this->featuredLabel_->setText(text);
+    this->featuredLabel_->setAccessibleName(text);
+    this->featuredLabel_->setToolTip(
+        QStringLiteral("<p>%1</p>").arg(text.toHtmlEscaped()));
+    this->featuredJump_->setEnabled(!this->featuredMessage_->messageId.isEmpty());
+    this->featuredBar_->show();
+}
+
 QString Split::roomPresetKey() const
 {
     return this->appearanceChannelKey_.empty()
@@ -2906,14 +3034,48 @@ const ChatAppearance &Split::effectiveChatAppearance() const
 }
 
 void Split::setAppearanceAtScope(ChatAppearanceScope scope,
-                                 ChatAppearance appearance)
+                                 ChatAppearance appearance, bool rememberUndo)
 {
     appearance = appearance.normalized();
+    const auto before = this->appearanceAtScope(scope);
     if ((scope == ChatAppearanceScope::Channel && !this->canCustomizeChat()) ||
-        appearance == this->appearanceAtScope(scope))
+        appearance == before)
     {
         return;
     }
+    if (rememberUndo)
+    {
+        this->appearanceUndo_ = AppearanceUndo{scope, before, appearance};
+    }
+    else
+    {
+        this->appearanceUndo_.reset();
+    }
+    this->applyAppearanceAtScope(scope, appearance);
+}
+
+bool Split::canUndoChatAppearance() const
+{
+    return this->appearanceUndo_ &&
+           this->appearanceAtScope(this->appearanceUndo_->scope) ==
+               this->appearanceUndo_->after;
+}
+
+void Split::undoChatAppearance()
+{
+    if (!this->canUndoChatAppearance())
+    {
+        this->appearanceUndo_.reset();
+        return;
+    }
+    const auto undo = *this->appearanceUndo_;
+    this->appearanceUndo_.reset();
+    this->applyAppearanceAtScope(undo.scope, undo.before);
+}
+
+void Split::applyAppearanceAtScope(ChatAppearanceScope scope,
+                                  const ChatAppearance &appearance)
+{
     if (scope == ChatAppearanceScope::Split)
     {
         this->splitAppearance_ = appearance;

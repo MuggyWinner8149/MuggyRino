@@ -2521,7 +2521,7 @@ void CustomizationPage::buildUi()
         this->wallpaperCancellation_.request_stop();
         this->transferCancellation_.request_stop();
     });
-    this->resetButton_ = new QPushButton(u"Undo theme edits"_s);
+    this->resetButton_ = new QPushButton(u"Undo last theme edit"_s);
     footer->addWidget(this->resetButton_);
     outer->addLayout(footer);
 
@@ -4207,7 +4207,7 @@ bool CustomizationPage::saveCustomProfile(bool rememberUndo)
         this->setStatus(u"MuggyRino couldn’t save that theme file."_s, true);
         return false;
     }
-    if (rememberUndo && !this->undoProfile_)
+    if (rememberUndo)
     {
         this->undoProfile_ = this->savedProfile_;
         this->undoProfile_->name = profile.name;
@@ -4232,8 +4232,20 @@ void CustomizationPage::resetDraft()
     this->themeSaveTimer_->stop();
     ++this->profileGeneration_;
     this->editedColorRoles_.clear();
+    if (this->profile_ != this->savedProfile_)
+    {
+        this->profile_ = this->savedProfile_;
+        const QScopedValueRollback switching(this->switchingTheme_, true);
+        this->loadProfileIntoControls();
+        this->setStatus(u"Pending theme edit discarded."_s);
+        return;
+    }
+    if (!this->undoProfile_)
+    {
+        return;
+    }
     const auto beforeUndo = this->profile_;
-    this->profile_ = this->undoProfile_.value_or(this->savedProfile_);
+    this->profile_ = *this->undoProfile_;
     if (!this->saveCustomProfile(false))
     {
         this->profile_ = beforeUndo;
@@ -4244,7 +4256,7 @@ void CustomizationPage::resetDraft()
     this->undoProfile_.reset();
     const QScopedValueRollback switching(this->switchingTheme_, true);
     this->loadProfileIntoControls();
-    this->setStatus(u"Theme edits undone."_s);
+    this->setStatus(u"Last theme edit undone."_s);
 }
 
 void CustomizationPage::markColorEdited(const QString &role)

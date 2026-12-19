@@ -68,3 +68,36 @@ TEST(SavedMessages, AFailedReadDoesNotReplaceTheStoredFile)
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
     EXPECT_EQ(file.readAll(), unparseable);
 }
+
+TEST(SavedMessages, PrivateFeaturesArePerChatAndPersistAcrossLoads)
+{
+    QTemporaryDir profile;
+    QTemporaryDir otherProfile;
+    ASSERT_TRUE(profile.isValid());
+    ASSERT_TRUE(otherProfile.isValid());
+    const auto chat = QStringLiteral("Twitch:preview_channel");
+    const auto combined = QStringLiteral("Multi:preview_and_another");
+    ASSERT_TRUE(featureChatMessage(profile.path(), chat, sampleMessage()));
+    auto first = featuredChatMessage(profile.path(), chat);
+    ASSERT_TRUE(first);
+    EXPECT_FALSE(featuredChatMessage(profile.path(), combined));
+    EXPECT_FALSE(featuredChatMessage(otherProfile.path(), chat));
+    EXPECT_EQ(featuredChatMessage(profile.path(), chat)->key, first->key);
+
+    auto replacement = sampleMessage();
+    replacement.messageId = QStringLiteral("replacement-id");
+    replacement.text = QStringLiteral("A different local feature.");
+    ASSERT_TRUE(featureChatMessage(profile.path(), chat, replacement));
+    ASSERT_TRUE(featureChatMessage(profile.path(), combined, sampleMessage()));
+    EXPECT_FALSE(unfeatureChatMessage(profile.path(), chat, first->key));
+    auto current = featuredChatMessage(profile.path(), chat);
+    ASSERT_TRUE(current);
+    EXPECT_EQ(current->text, replacement.text);
+    ASSERT_TRUE(unfeatureChatMessage(profile.path(), chat, current->key));
+    EXPECT_FALSE(featuredChatMessage(profile.path(), chat));
+    EXPECT_TRUE(featuredChatMessage(profile.path(), combined));
+
+    const auto saved = loadSavedMessages(profile.path());
+    ASSERT_TRUE(saved);
+    EXPECT_TRUE(saved->empty());
+}

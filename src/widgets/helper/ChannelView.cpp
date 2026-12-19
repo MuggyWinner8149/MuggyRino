@@ -5942,14 +5942,26 @@ bool ChannelView::scrollToMessage(const MessagePtr &message)
     return true;
 }
 
-bool ChannelView::scrollToMessageId(const QString &messageId)
+bool ChannelView::scrollToMessageId(const QString &messageId,
+                                    const SavedMessage *source)
 {
+    const auto matches = [&](const MessagePtr &message) {
+        if (!message || message->id != messageId)
+        {
+            return false;
+        }
+        if (!source)
+        {
+            return true;
+        }
+        const auto candidate = this->publicMessageForTools(*message);
+        return candidate && source->platform == candidate->platform &&
+               source->channel == candidate->channel;
+    };
     if (!this->messageLayoutsMaterialized_)
     {
         const auto messages = this->channel_->getMessageSnapshot();
-        if (std::ranges::none_of(messages, [&messageId](const auto &message) {
-                return message != nullptr && message->id == messageId;
-            }))
+        if (std::ranges::none_of(messages, matches))
         {
             return false;
         }
@@ -5966,7 +5978,7 @@ bool ChannelView::scrollToMessageId(const QString &messageId)
     size_t messageIdx = messagesSnapshot.size() - 1;
     for (; messageIdx < SIZE_MAX; messageIdx--)
     {
-        if (messagesSnapshot[messageIdx]->getMessagePtr()->id == messageId)
+        if (matches(messagesSnapshot[messageIdx]->getMessagePtr()))
         {
             break;
         }
@@ -7888,6 +7900,19 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                 QToolTip::showText(QCursor::pos(),
                                    "Saved to Saved messages", this);
             });
+            if (this->context_ == Context::None && this->split_ &&
+                this->split_->canCustomizeChat())
+            {
+                auto *feature = menu->addAction(
+                    "Feature for me", this,
+                    [this, candidate = *candidate, channel = this->split_->getChannel()] {
+                        if (this->split_ && this->split_->getChannel() == channel)
+                        {
+                            this->split_->featureMessageForMe(candidate);
+                        }
+                    });
+                feature->setToolTip("Keep this message at the top of your chat.");
+            }
             addCustomMessageActions(*menu, this, *candidate, profileDirectory);
         }
         if (auto *split = this->findParentSplit())

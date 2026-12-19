@@ -41,13 +41,19 @@ constexpr auto STRING_FIELDS = std::array{
     std::pair{"note"_L1, &SavedMessage::note},
 };
 
-QString storePath(const QString &directory)
+QString storePath(const QString &directory, bool featured = false)
 {
     if (directory.isEmpty() || !QDir(directory).exists())
     {
         return {};
     }
-    return QDir(directory).filePath(u"saved-messages.json"_s);
+    return QDir(directory).filePath(featured ? u"featured-messages.json"_s
+                                            : u"saved-messages.json"_s);
+}
+
+bool isValidChat(const QString &chat)
+{
+    return !chat.trimmed().isEmpty() && chat.size() <= 2048;
 }
 
 bool isValidMessage(const SavedMessage &message)
@@ -96,7 +102,8 @@ std::optional<SavedMessage> decodeMessage(const QJsonObject &object)
     return message;
 }
 
-ExpectedStr<std::vector<SavedMessage>> readMessages(const QString &path)
+ExpectedStr<std::vector<SavedMessage>> readMessages(const QString &path,
+                                                    bool featured = false)
 {
     const QFileInfo info(path);
     if (info.isSymLink() || (info.exists() && !info.isFile()))
@@ -150,6 +157,7 @@ ExpectedStr<std::vector<SavedMessage>> readMessages(const QString &path)
     std::vector<SavedMessage> result;
     result.reserve(static_cast<size_t>(entries.size()));
     QSet<QUuid> seen;
+    QSet<QString> featuredChats;
     for (const auto &entry : entries)
     {
         auto message = decodeMessage(entry.toObject());
@@ -159,6 +167,16 @@ ExpectedStr<std::vector<SavedMessage>> readMessages(const QString &path)
                 u"The Saved Messages file contains an invalid entry."_s);
         }
         seen.insert(QUuid(message->key));
+        if (featured)
+        {
+            message->featuredIn = entry.toObject().value("featuredIn"_L1).toString();
+            if (!isValidChat(message->featuredIn) ||
+                featuredChats.contains(message->featuredIn))
+            {
+                return makeUnexpected(u"The Featured Messages file has an invalid chat."_s);
+            }
+            featuredChats.insert(message->featuredIn);
+        }
         result.push_back(std::move(*message));
     }
     return result;
@@ -177,6 +195,10 @@ ExpectedStr<void> writeMessages(const QString &path,
         }
         entry.insert("sentAt"_L1,
                      message.sentAt.toUTC().toString(Qt::ISODateWithMs));
+        if (!message.featuredIn.isEmpty())
+        {
+            entry.insert("featuredIn"_L1, message.featuredIn);
+        }
         entries.push_back(entry);
     }
     const auto bytes = QJsonDocument(QJsonObject{{"version"_L1, FORMAT_VERSION},
@@ -200,10 +222,10 @@ ExpectedStr<void> writeMessages(const QString &path,
 }
 
 template <typename Edit>
-auto updateMessages(const QString &directory, Edit edit)
+auto updateMessages(const QString &directory, Edit edit, bool featured = false)
     -> std::invoke_result_t<Edit, std::vector<SavedMessage> &, bool &>
 {
-    const auto path = storePath(directory);
+    const auto path = storePath(directory, featured);
     if (path.isEmpty())
     {
         return makeUnexpected(
@@ -217,7 +239,7 @@ auto updateMessages(const QString &directory, Edit edit)
                 ? u"Saved Messages is busy. Try again."_s
                 : u"Could not lock Saved Messages for writing."_s);
     }
-    auto messages = readMessages(path);
+    auto messages = readMessages(path, featured);
     if (!messages)
     {
         return makeUnexpected(messages.error());
@@ -249,6 +271,70 @@ bool isSameMessage(const SavedMessage &saved, const SavedMessage &candidate)
            saved.author == candidate.author && saved.text == candidate.text;
 }
 
+struct FeaturedMessagesCache {
+    QString directory;
+    std::vector<SavedMessage> messages;
+};
+
+FeaturedMessagesCache &featuredMessagesCache(const QString &directory)
+{
+    static FeaturedMessagesCache cache;
+    if (cache.directory != directory)
+    {
+        cache.directory = directory;
+        const auto path = storePath(directory, true);
+        auto messages = readMessages(path, true);
+        cache.messages = messages ? std::move(*messages)
+                                  : std::vector<SavedMessage>{};
+    }
+    return cache;
+}
+
+ExpectedStr<void> changeFeaturedMessage(
+    const QString &directory, const QString &chat,
+    std::optional<SavedMessage> message, const QString &expectedKey)
+{
+    if (!isValidChat(chat) || (message && !isValidMessage(*message)))
+    {
+        return makeUnexpected(u"This message cannot be featured in this chat."_s);
+    }
+    auto result = updateMessages(
+        directory,
+        [&](auto &messages, bool &changed) -> ExpectedStr<std::vector<SavedMessage>> {
+            const auto current = std::ranges::find(messages, chat, &SavedMessage::featuredIn);
+            if (current != messages.end())
+            {
+                if (!message && current->key != expectedKey)
+                {
+                    return makeUnexpected(u"The featured message has changed."_s);
+                }
+                messages.erase(current);
+                changed = true;
+            }
+            if (message)
+            {
+                if (messages.size() >= MAX_ENTRIES)
+                {
+                    return makeUnexpected(u"Unfeature a message before adding another."_s);
+                }
+                message->key = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                message->featuredIn = chat;
+                message->note.clear();
+                messages.push_back(std::move(*message));
+                changed = true;
+            }
+            return messages;
+        },
+        true);
+    if (!result)
+    {
+        return makeUnexpected(result.error());
+    }
+    featuredMessagesCache(directory).messages = std::move(*result);
+    featuredChatMessageChanged().invoke(chat);
+    return {};
+}
+
 }  // namespace
 
 ExpectedStr<std::vector<SavedMessage>> loadSavedMessages(
@@ -272,6 +358,7 @@ ExpectedStr<SavedMessage> saveChatMessage(const QString &profileDirectory,
             u"The message has missing details or exceeds the allowed length."_s);
     }
     message.sentAt = message.sentAt.toUTC();
+    message.featuredIn.clear();
     return updateMessages(
         profileDirectory,
         [&](auto &messages, bool &changed) -> ExpectedStr<SavedMessage> {
@@ -336,6 +423,39 @@ ExpectedStr<void> removeSavedMessage(const QString &profileDirectory,
             changed = true;
             return {};
         });
+}
+
+std::optional<SavedMessage> featuredChatMessage(const QString &profileDirectory,
+                                               const QString &chat)
+{
+    if (!isValidChat(chat))
+    {
+        return std::nullopt;
+    }
+    const auto &messages = featuredMessagesCache(profileDirectory).messages;
+    const auto match = std::ranges::find(messages, chat, &SavedMessage::featuredIn);
+    return match == messages.end() ? std::nullopt
+                                   : std::optional<SavedMessage>(*match);
+}
+
+ExpectedStr<void> featureChatMessage(const QString &profileDirectory,
+                                    const QString &chat, SavedMessage message)
+{
+    return changeFeaturedMessage(profileDirectory, chat, std::move(message), {});
+}
+
+ExpectedStr<void> unfeatureChatMessage(const QString &profileDirectory,
+                                      const QString &chat,
+                                      const QString &expectedKey)
+{
+    return changeFeaturedMessage(profileDirectory, chat, std::nullopt,
+                                  expectedKey);
+}
+
+pajlada::Signals::Signal<const QString &> &featuredChatMessageChanged()
+{
+    static pajlada::Signals::Signal<const QString &> signal;
+    return signal;
 }
 
 }  // namespace chatterino

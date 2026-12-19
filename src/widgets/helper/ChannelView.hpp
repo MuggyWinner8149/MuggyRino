@@ -157,7 +157,8 @@ public:
      * Attempts to scroll to a message id in this channel.
      * @return <code>true</code> if the message was found and highlighted.
      */
-    bool scrollToMessageId(const QString &id);
+    bool scrollToMessageId(const QString &id,
+                           const SavedMessage *source = nullptr);
 
     struct ReadingAnchor {
         MessagePtr message;

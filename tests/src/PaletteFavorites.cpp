@@ -30,6 +30,11 @@ TEST(PaletteFavorites, PreservesPinOrderAndIsolatesProfiles)
     EXPECT_EQ(*favorites, (QStringList{command, builtin}));
     EXPECT_TRUE(other->isEmpty());
 
+    ASSERT_TRUE(movePaletteFavorite(first.path(), builtin, -1));
+    const auto reordered = loadPaletteFavorites(first.path());
+    ASSERT_TRUE(reordered);
+    EXPECT_EQ(*reordered, (QStringList{builtin, command}));
+
     ASSERT_TRUE(setPaletteFavorite(first.path(), command, false));
     const auto remaining = loadPaletteFavorites(first.path());
     ASSERT_TRUE(remaining);

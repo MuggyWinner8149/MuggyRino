@@ -638,7 +638,8 @@ void restoreSplitAppearance(SplitContainer &tab, const QJsonObject &source)
         auto *split = splits.at(index);
         const auto settings =
             decodeAppearance(node.value("sceneAppearance"_L1).toObject());
-        split->setAppearanceAtScope(ChatAppearanceScope::Split, settings);
+        split->setAppearanceAtScope(ChatAppearanceScope::Split, settings,
+                                    false);
         if (node.value("readingView"_L1).toBool())
         {
             split->toggleReadingView();

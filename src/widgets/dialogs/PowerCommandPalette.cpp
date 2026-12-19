@@ -20,12 +20,14 @@
 #include "widgets/dialogs/RoomToolsDialog.hpp"
 #include "widgets/dialogs/HistoryPowerTools.hpp"
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
+#include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/SetupPackDialog.hpp"
 #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
 #include "widgets/dialogs/WorkspaceScenesDialog.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitHeader.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 #include "widgets/Window.hpp"
 
@@ -35,6 +37,7 @@
 
 #include <QAbstractItemModel>
 #include <QComboBox>
+#include <QCursor>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -44,6 +47,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -52,6 +56,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QToolButton>
 #include <QToolTip>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -88,6 +93,167 @@ Split *activeSplit(Window *window)
 QString commandDirectory()
 {
     return getApp()->getPaths().miscDirectory;
+}
+
+struct PaletteEntry {
+    QString id;
+    QString label;
+    QString description;
+    std::function<void()> action;
+    std::optional<PowerCommand> command;
+    bool needsSplit = false;
+};
+std::vector<PaletteEntry> builtInTools(const CommandContext &context)
+{
+    return {
+        {u"builtin:quick-switcher"_s, u"Quick Switcher"_s,
+         u"Find a channel or tab you already have open."_s,
+         [context] {
+             (new QuickSwitcherPopup(context.window))->show();
+         }},
+        {u"builtin:search-open-chat"_s,
+         u"Search open chat"_s,
+         u"Find a message still loaded in your tabs."_s,
+         [context] {
+             context.split->showSearch(false);
+         },
+         {},
+         true},
+        {u"builtin:search-local-chat-history"_s, u"Search local chat history"_s,
+         u"Search recorded days across channels and open the lines around a match."_s,
+         [context] {
+             showGlobalLocalHistory(context.window);
+         }},
+        {u"builtin:preview-local-rule"_s,
+         u"Preview a rule against local chat"_s,
+         u"Try a proposed highlight or filter against recorded messages."_s,
+         [context] {
+             showLocalRulePreview(context.window);
+         }},
+        {u"builtin:workspace-scenes"_s, u"Workspace Scenes"_s,
+         u"Save or open a named set of tabs, filters, and appearance settings."_s,
+         [context] {
+             showWorkspaceScenes(context.window);
+         }},
+        {u"builtin:undo-workspace-scene"_s, u"Undo workspace scene"_s,
+         u"Return to the workspace you used before opening a scene."_s,
+         [context] {
+             undoWorkspaceScene(context.window);
+         }},
+        {u"builtin:chat-catch-up"_s,
+         u"Chat Catch-up"_s,
+         u"Find important messages that arrived while you were reading."_s,
+         [context] {
+             showChatCatchUp(context.split);
+         },
+         {},
+         true},
+        {u"builtin:personal-inbox"_s, u"Personal Inbox"_s,
+         u"Review chat events matched by your local rules."_s,
+         [context] {
+             showPersonalInbox(context.window);
+         }},
+        {u"builtin:compare-chat-moments"_s, u"Compare chat moments"_s,
+         u"Compare different channels around the same time in your local logs."_s,
+         [context] {
+             showCompareChatMoments(context.window);
+         }},
+        {u"builtin:personal-chatter-labels"_s, u"Personal Chatter Labels"_s,
+         u"Label individual accounts so you can find them together across platforms."_s,
+         [context] {
+             showChatterLabels(context.window, commandDirectory());
+         }},
+        {u"builtin:share-setup-pack"_s, u"Share setup pack"_s,
+         u"Export selected themes, workspace scenes, and user commands, or preview a pack to import."_s,
+         [context] {
+             showSetupPack(context.window);
+         }},
+        {u"builtin:action-availability"_s,
+         u"Action Availability"_s,
+         u"See what the current platform and send destination support."_s,
+         [context] {
+             showActionAvailability(context.split);
+         },
+         {},
+         true},
+        {u"builtin:catch-up-across-rooms"_s, u"Catch up across rooms"_s,
+         u"Review unread chat in an open creator group."_s,
+         [context] {
+             showGroupCatchUp(context.window);
+         }},
+        {u"builtin:room-role-preset"_s,
+         u"Room role preset"_s,
+         u"Choose an appearance and shortcut for the current room."_s,
+         [context] {
+             showRoomPreset(context.split);
+         },
+         {},
+         true},
+        {u"builtin:quick-replies"_s,
+         u"Quick replies"_s,
+         u"Save or insert a reply into this room's draft."_s,
+         [context] {
+             showRoomReplies(context.split);
+         },
+         {},
+         true},
+        {u"builtin:cross-room-review-queue"_s, u"Cross-room review queue"_s,
+         u"Review saved cases and confirm channel-specific moderation actions."_s,
+         [context] {
+             showRoomReviewQueue(context.window);
+         }},
+        {u"builtin:saved-messages"_s, u"Saved Messages"_s,
+         u"Open the messages and private notes you saved."_s,
+         [context] {
+             SavedMessagesDialog::showFor(context.window);
+         }},
+        {u"builtin:my-message-actions"_s, u"My Message Actions"_s,
+         u"Configure actions for the right-click message menu."_s,
+         [context] {
+             showCustomMessageActionsEditor(context.window, commandDirectory());
+         }},
+        {u"builtin:toggle-reading-view"_s,
+         u"Toggle Reading View"_s,
+         u"Adjust text and motion temporarily in the active split."_s,
+         [context] {
+             context.split->toggleReadingView();
+         },
+         {},
+         true},
+        {u"builtin:pop-out-on-top"_s, u"Pop out and keep on top"_s,
+         u"Open a small floating window for this split."_s,
+         [context] {
+             context.split->popup(true);
+         },
+         {},
+         true},
+        {u"builtin:chat-text-size"_s, u"Chat text size…"_s,
+         u"Adjust the text size for this chat and see the change live."_s,
+         [context] {
+             showChatAppearanceEditor(context.split, u"Chat text size"_s);
+         },
+         {},
+         true},
+        {u"builtin:chat-badge-size"_s, u"Chat badge size…"_s,
+         u"Adjust badge size for the current chat."_s,
+         [context] {
+             showChatAppearanceEditor(context.split, u"Chat badge size"_s);
+         },
+         {},
+         true},
+        {u"builtin:chat-line-spacing"_s, u"Chat line spacing…"_s,
+         u"Adjust spacing between messages in the current chat."_s,
+         [context] {
+             showChatAppearanceEditor(context.split, u"Line spacing"_s);
+         },
+         {},
+         true},
+        {u"builtin:favorite-settings"_s, u"Favorite settings"_s,
+         u"Open the settings you marked as favorites."_s,
+         [] {
+             SettingsDialog::showDialog(SettingsDialogPreference::Favorites);
+         }},
+    };
 }
 
 QString operationPreview(const PowerCommand &command,
@@ -525,6 +691,93 @@ QString runPowerCommandHotkey(Window *window, const QString &id)
     return result;
 }
 
+void addFeaturedToolsMenu(QMenu &parent, Split *split)
+{
+    auto *window = qobject_cast<Window *>(split->window());
+    if (!window)
+    {
+        return;
+    }
+    auto *menu = parent.addMenu(u"Featured Tools"_s);
+    menu->setToolTipsVisible(true);
+    const CommandContext context{window, split,
+                                 split->getChannelView().selectedMessageForCommand()};
+    auto pins = loadPaletteFavorites(commandDirectory());
+    auto entries = builtInTools(context);
+    if (pins)
+    {
+        if (pins->isEmpty())
+        {
+            *pins = QStringList{u"builtin:pop-out-on-top"_s,
+                                u"builtin:saved-messages"_s,
+                                u"builtin:chat-text-size"_s};
+        }
+        if (std::ranges::any_of(*pins, [](const QString &id) {
+                return id.startsWith("command:"_L1);
+            }))
+        {
+            if (const auto recipes = loadPowerCommands(commandDirectory()))
+            {
+                for (const auto &recipe : *recipes)
+                {
+                    entries.push_back({u"command:"_s + recipe.id, recipe.name,
+                                       u"User command"_s, {}, recipe});
+                }
+            }
+        }
+        for (const auto &id : *pins)
+        {
+            // Leave room for the management action on short screens.
+            if (menu->actions().size() >= 8)
+            {
+                break;
+            }
+            const auto entry = std::ranges::find(entries, id, &PaletteEntry::id);
+            if (entry == entries.end())
+            {
+                continue;
+            }
+            const auto error = entry->command ? checkContext(*entry->command, context)
+                                              : QString{};
+            auto *action = menu->addAction(
+                entry->label, split, [context, tool = *entry] {
+                    if (!context.window || (tool.needsSplit && !context.split))
+                    {
+                        return;
+                    }
+                    if (tool.command)
+                    {
+                        const auto result = runRecipe(*tool.command, context);
+                        QToolTip::showText(
+                            QCursor::pos(),
+                            result.isEmpty() ? u"Command complete"_s : result,
+                            context.window);
+                        return;
+                    }
+                    tool.action();
+                });
+            action->setEnabled(error.isEmpty());
+            action->setToolTip(error.isEmpty() ? entry->description : error);
+        }
+    }
+    else
+    {
+        menu->addAction(u"Featured tools unavailable"_s)->setEnabled(false);
+    }
+    if (!menu->actions().isEmpty())
+    {
+        menu->addSeparator();
+    }
+    auto *manage = menu->addAction(u"Manage featured tools…"_s, split, [context] {
+        if (context.window && context.split)
+        {
+            showPowerCommandPalette(context.window, context.message, context.split);
+        }
+    });
+    manage->setToolTip(u"Pin tools in the Command Palette and move them up or down."_s);
+    parent.addSeparator();
+}
+
 void showPowerCommandPalette(Window *window,
                              std::optional<SavedMessage> message,
                              Split *contextSplit, QWidget *dialogParent)
@@ -555,6 +808,18 @@ void showPowerCommandPalette(Window *window,
     auto *pin = new QPushButton(u"Pin"_s, dialog);
     pin->setAutoDefault(false);
     searchRow->addWidget(pin);
+    auto *moveUp = new QToolButton(dialog);
+    moveUp->setText(u"↑"_s);
+    moveUp->setFocusPolicy(Qt::StrongFocus);
+    moveUp->setAccessibleName(u"Move featured tool up"_s);
+    moveUp->setToolTip(moveUp->accessibleName());
+    searchRow->addWidget(moveUp);
+    auto *moveDown = new QToolButton(dialog);
+    moveDown->setText(u"↓"_s);
+    moveDown->setFocusPolicy(Qt::StrongFocus);
+    moveDown->setAccessibleName(u"Move featured tool down"_s);
+    moveDown->setToolTip(moveDown->accessibleName());
+    searchRow->addWidget(moveDown);
     layout->addLayout(searchRow);
     auto *commandsView = new QListWidget(dialog);
     commandsView->setAccessibleName(u"Available commands"_s);
@@ -579,136 +844,13 @@ void showPowerCommandPalette(Window *window,
     auto *run = buttons->addButton(u"Run"_s, QDialogButtonBox::ActionRole);
     layout->addWidget(buttons);
 
-    struct Entry {
-        QString id;
-        QString label;
-        QString description;
-        std::function<void()> action;
-        std::optional<PowerCommand> command;
-        bool needsSplit = false;
-    };
-    const std::vector<Entry> builtins{
-        {u"builtin:quick-switcher"_s, u"Quick Switcher"_s,
-         u"Find a channel or tab you already have open."_s,
-         [context] {
-             (new QuickSwitcherPopup(context.window))->show();
-         }},
-        {u"builtin:search-open-chat"_s,
-         u"Search open chat"_s,
-         u"Find a message still loaded in your tabs."_s,
-         [context] {
-             context.split->showSearch(false);
-         },
-         {},
-         true},
-        {u"builtin:search-local-chat-history"_s, u"Search local chat history"_s,
-         u"Search recorded days across channels and open the lines around a match."_s,
-         [context] {
-             showGlobalLocalHistory(context.window);
-         }},
-        {u"builtin:preview-local-rule"_s,
-         u"Preview a rule against local chat"_s,
-         u"Try a proposed highlight or filter against recorded messages."_s,
-         [context] {
-             showLocalRulePreview(context.window);
-         }},
-        {u"builtin:workspace-scenes"_s, u"Workspace Scenes"_s,
-         u"Save or open a named set of tabs, filters, and appearance settings."_s,
-         [context] {
-             showWorkspaceScenes(context.window);
-         }},
-        {u"builtin:undo-workspace-scene"_s, u"Undo workspace scene"_s,
-         u"Return to the workspace you used before opening a scene."_s,
-         [context] {
-             undoWorkspaceScene(context.window);
-         }},
-        {u"builtin:chat-catch-up"_s,
-         u"Chat Catch-up"_s,
-         u"Find important messages that arrived while you were reading."_s,
-         [context] {
-             showChatCatchUp(context.split);
-         },
-         {},
-         true},
-        {u"builtin:personal-inbox"_s, u"Personal Inbox"_s,
-         u"Review chat events matched by your local rules."_s,
-         [context] {
-             showPersonalInbox(context.window);
-         }},
-        {u"builtin:compare-chat-moments"_s, u"Compare chat moments"_s,
-         u"Compare different channels around the same time in your local logs."_s,
-         [context] {
-             showCompareChatMoments(context.window);
-         }},
-        {u"builtin:personal-chatter-labels"_s, u"Personal Chatter Labels"_s,
-         u"Label individual accounts so you can find them together across platforms."_s,
-         [context] {
-             showChatterLabels(context.window, commandDirectory());
-         }},
-        {u"builtin:share-setup-pack"_s, u"Share setup pack"_s,
-         u"Export selected themes, workspace scenes, and user commands, or preview a pack to import."_s,
-         [context] {
-             showSetupPack(context.window);
-         }},
-        {u"builtin:action-availability"_s,
-         u"Action Availability"_s,
-         u"See what the current platform and send destination support."_s,
-         [context] {
-             showActionAvailability(context.split);
-         },
-         {},
-         true},
-        {u"builtin:catch-up-across-rooms"_s, u"Catch up across rooms"_s,
-         u"Review unread chat in an open creator group."_s,
-         [context] {
-             showGroupCatchUp(context.window);
-         }},
-        {u"builtin:room-role-preset"_s,
-         u"Room role preset"_s,
-         u"Choose an appearance and shortcut for the current room."_s,
-         [context] {
-             showRoomPreset(context.split);
-         },
-         {},
-         true},
-        {u"builtin:quick-replies"_s,
-         u"Quick replies"_s,
-         u"Save or insert a reply into this room's draft."_s,
-         [context] {
-             showRoomReplies(context.split);
-         },
-         {},
-         true},
-        {u"builtin:cross-room-review-queue"_s, u"Cross-room review queue"_s,
-         u"Review saved cases and confirm channel-specific moderation actions."_s,
-         [context] {
-             showRoomReviewQueue(context.window);
-         }},
-        {u"builtin:saved-messages"_s, u"Saved Messages"_s,
-         u"Open the messages and private notes you saved."_s,
-         [context] {
-             SavedMessagesDialog::showFor(context.window);
-         }},
-        {u"builtin:my-message-actions"_s, u"My Message Actions"_s,
-         u"Configure actions for the right-click message menu."_s,
-         [context] {
-             showCustomMessageActionsEditor(context.window, commandDirectory());
-         }},
-        {u"builtin:toggle-reading-view"_s,
-         u"Toggle Reading View"_s,
-         u"Adjust text and motion temporarily in the active split."_s,
-         [context] {
-             context.split->toggleReadingView();
-         },
-         {},
-         true},
-    };
-    auto entries = std::make_shared<std::vector<Entry>>();
+    const auto builtins = builtInTools(context);
+    auto entries = std::make_shared<std::vector<PaletteEntry>>();
     auto favorites = std::make_shared<ExpectedStr<QStringList>>(QStringList{});
     const auto isPinned = [favorites](const QString &id) {
         return *favorites && (*favorites)->contains(id);
     };
-    const auto selected = [entries, commandsView]() -> const Entry * {
+    const auto selected = [entries, commandsView]() -> const PaletteEntry * {
         auto *item = commandsView->currentItem();
         if (!item || item->isHidden())
         {
@@ -724,10 +866,14 @@ void showPowerCommandPalette(Window *window,
         pin->setText(pinned ? u"Unpin"_s : u"Pin"_s);
         pin->setAccessibleName(pinned ? u"Unpin selected command"_s
                                       : u"Pin selected command"_s);
-        pin->setToolTip(pinned ? u"Unpin from the top of the command list"_s
-                               : u"Keep this command at the top of the list"_s);
+        pin->setToolTip(pinned ? u"Remove from the top of the list and Featured Tools"_s
+                               : u"Show in Featured Tools and at the top of this list"_s);
         pin->setEnabled(entry && favorites->has_value() &&
                         getSettings()->isSaveEnabled());
+        const auto position = pinned ? (*favorites)->indexOf(entry->id) : -1;
+        moveUp->setEnabled(pin->isEnabled() && position > 0);
+        moveDown->setEnabled(pin->isEnabled() && position >= 0 &&
+                             position + 1 < (*favorites)->size());
         edit->setEnabled(custom);
         bind->setEnabled(custom);
         remove->setEnabled(custom);
@@ -815,12 +961,12 @@ void showPowerCommandPalette(Window *window,
         }
         if (*favorites && !(*favorites)->isEmpty())
         {
-            const auto rank = [&](const Entry &entry) {
+            const auto rank = [&](const PaletteEntry &entry) {
                 const auto index = (*favorites)->indexOf(entry.id);
                 return index >= 0 ? index : (*favorites)->size();
             };
             std::stable_sort(entries->begin(), entries->end(),
-                             [&](const Entry &left, const Entry &right) {
+                             [&](const PaletteEntry &left, const PaletteEntry &right) {
                                  return rank(left) < rank(right);
                              });
         }
@@ -928,6 +1074,27 @@ void showPowerCommandPalette(Window *window,
             return;
         }
         reload();
+    });
+    const auto movePin = [=](int direction) {
+        const auto *entry = selected();
+        if (!entry || !getSettings()->isSaveEnabled())
+        {
+            return;
+        }
+        const auto result = movePaletteFavorite(commandDirectory(), entry->id,
+                                                direction);
+        if (!result)
+        {
+            status->setText(result.error());
+            return;
+        }
+        reload();
+    };
+    QObject::connect(moveUp, &QToolButton::clicked, dialog, [movePin] {
+        movePin(-1);
+    });
+    QObject::connect(moveDown, &QToolButton::clicked, dialog, [movePin] {
+        movePin(1);
     });
     QObject::connect(add, &QPushButton::clicked, dialog, [=] {
         if (editRecipe(dialog, std::nullopt))

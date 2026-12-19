@@ -41,6 +41,7 @@ enum class SettingsDialogPreference {
     Highlights,
     MoltorinoAccounts,
     BotBadge,
+    Favorites,
 };
 
 struct HighlightMatch;
@@ -70,6 +71,7 @@ private:
                 Qt::Alignment alignment = Qt::AlignTop);
     void selectTab(SettingsDialogTab *tab, const bool byUser = true);
     void selectTab(SettingsTabId id);
+    bool openFavorite(const QString &key, const QString &section);
     void filterElements(const QString &query);
     void setElementFilter(const QString &query);
     bool eventFilter(QObject *object, QEvent *event) override;

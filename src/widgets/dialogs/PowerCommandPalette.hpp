@@ -8,6 +8,7 @@
 #include <optional>
 
 class QWidget;
+class QMenu;
 
 namespace chatterino {
 
@@ -19,5 +20,6 @@ void showPowerCommandPalette(Window *window,
                              Split *contextSplit = nullptr,
                              QWidget *dialogParent = nullptr);
 QString runPowerCommandHotkey(Window *window, const QString &id);
+void addFeaturedToolsMenu(QMenu &menu, Split *split);
 
 }  // namespace chatterino

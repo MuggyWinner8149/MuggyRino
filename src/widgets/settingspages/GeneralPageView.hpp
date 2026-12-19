@@ -8,6 +8,7 @@
 #include "common/ChatterinoSetting.hpp"
 #include "singletons/WindowManager.hpp"
 #include "widgets/buttons/SignalLabel.hpp"
+#include "widgets/settingspages/SettingWidget.hpp"
 
 #include <boost/variant.hpp>
 #include <pajlada/signals/signalholder.hpp>
@@ -136,7 +137,7 @@ public:
     SubtitleLabel *addSubtitle(const QString &text);
 
     ComboBox *addDropdown(const QString &text, const QStringList &items,
-                          QString toolTipText = {});
+                          QString toolTipText = {}, QLabel **label = nullptr);
     void addNavigationSpacing();
 
     template <typename OnClick>
@@ -179,11 +180,13 @@ public:
             }
         }
 
-        auto *combo = this->addDropdown(text, items2, toolTipText);
+        QLabel *label = nullptr;
+        auto *combo = this->addDropdown(text, items2, toolTipText, &label);
         if (editable)
         {
             combo->setEditable(true);
         }
+        offerSettingFavorite(combo, setting.getPath(), text, label);
 
         if (selected.which() == 0)
         {

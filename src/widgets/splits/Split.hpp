@@ -7,6 +7,7 @@
 #include "common/Aliases.hpp"
 #include "common/Channel.hpp"
 #include "common/ChatAppearance.hpp"
+#include "util/SavedMessages.hpp"
 #include "widgets/BaseWidget.hpp"
 #include "widgets/splits/SplitCommon.hpp"
 
@@ -23,7 +24,11 @@
 #include <QWidget>
 
 #include <memory>
+#include <optional>
 #include <string>
+
+class QFrame;
+class QToolButton;
 
 namespace chatterino {
 
@@ -39,6 +44,7 @@ class SplitOverlay;
 class SelectChannelDialog;
 class OverlayWindow;
 class TwitchChannel;
+class Label;
 
 // Each ChatWidget consists of three sub-elements that handle their own part of
 // the chat widget: ChatWidgetHeader
@@ -82,10 +88,14 @@ public:
     ChatAppearance appearanceAtScope(ChatAppearanceScope scope) const;
     const ChatAppearance &effectiveChatAppearance() const;
     void setAppearanceAtScope(ChatAppearanceScope scope,
-                             ChatAppearance appearance);
+                             ChatAppearance appearance,
+                             bool rememberUndo = true);
+    bool canUndoChatAppearance() const;
+    void undoChatAppearance();
     QString appearanceSource(int ChatAppearance::*field) const;
     void toggleReadingView();
     bool readingViewEnabled() const;
+    void featureMessageForMe(SavedMessage message);
 
     void setFilters(const QList<QUuid> ids);
     QList<QUuid> getFilters() const;
@@ -211,6 +221,9 @@ private:
     void clearBannerAttention();
     void runDeferredTwitchRefresh();
     void updateChannelConnections();
+    void applyAppearanceAtScope(ChatAppearanceScope scope,
+                                const ChatAppearance &appearance);
+    void updateFeaturedMessage();
     std::shared_ptr<TwitchChannel> getTwitchFeatureChannel() const;
     void updateTwitchFeatureChannel();
     void bindTwitchFeatureChannel(
@@ -222,6 +235,12 @@ private:
     ChatAppearance chatAppearance_;
     ChatAppearance splitAppearance_;
     ChatAppearance effectiveAppearance_;
+    struct AppearanceUndo {
+        ChatAppearanceScope scope;
+        ChatAppearance before;
+        ChatAppearance after;
+    };
+    std::optional<AppearanceUndo> appearanceUndo_;
     bool readingView_ = false;
 
     bool moderationMode_{};
@@ -240,6 +259,10 @@ private:
 
     QVBoxLayout *const vbox_;
     SplitHeader *header_{};
+    QFrame *featuredBar_{};
+    Label *featuredLabel_{};
+    QToolButton *featuredJump_{};
+    std::optional<SavedMessage> featuredMessage_;
     PinnedMessageBanner *pinnedBanner_{};
     PredictionBanner *predictionBanner_{};
     PollBanner *pollBanner_{};

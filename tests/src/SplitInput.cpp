@@ -19,26 +19,36 @@
 #include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
+#include "util/PaletteFavorites.hpp"
 #include "widgets/buttons/DrawnButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
+#include "widgets/dialogs/PowerCommandPalette.hpp"
 #include "widgets/helper/ResizingTextEdit.hpp"
+#include "widgets/helper/SettingsDialogTab.hpp"
 #include "widgets/Notebook.hpp"
+#include "widgets/settingspages/SettingsPage.hpp"
+#include "widgets/settingspages/SettingWidget.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitHeader.hpp"
+#include "widgets/Window.hpp"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QDialog>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QPushButton>
 #include <QString>
+#include <QToolButton>
+#include <QTimer>
 #include <QWidgetAction>
 
 #include <algorithm>
@@ -453,9 +463,23 @@ TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)
     EXPECT_EQ(overrides.begin().value()[u"iconSize"].toInt(), 80);
     saved.close();
 
-    auto *reset = editor->findChild<QPushButton *>();
-    ASSERT_NE(reset, nullptr);
-    reset->click();
+    const auto editorActions = editor->findChildren<QPushButton *>();
+    const auto undo = std::ranges::find_if(editorActions, [](const auto *button) {
+        return button->text() == "Undo last change";
+    });
+    ASSERT_NE(undo, editorActions.end());
+    ASSERT_TRUE((*undo)->isEnabled());
+    (*undo)->click();
+    EXPECT_EQ(split.chatAppearance().textSize, 130);
+    EXPECT_EQ(split.chatAppearance().iconSize, 0);
+    EXPECT_EQ(sameChat.chatAppearance(), split.chatAppearance());
+    EXPECT_FALSE((*undo)->isEnabled());
+
+    const auto reset = std::ranges::find_if(editorActions, [](const auto *button) {
+        return button->text() == "Reset this chat";
+    });
+    ASSERT_NE(reset, editorActions.end());
+    (*reset)->click();
     EXPECT_EQ(split.chatAppearance(), ChatAppearance{});
     EXPECT_EQ(sameChat.chatAppearance(), ChatAppearance{});
     EXPECT_TRUE(mockApplication.settings.chatAppearance.getValue().empty());
@@ -494,6 +518,118 @@ TEST(SplitAppearanceTest, LayersScopesAndKeepsReadingViewTemporary)
     EXPECT_FALSE(first.readingViewEnabled());
     EXPECT_EQ(first.appearanceAtScope(ChatAppearanceScope::Split), ChatAppearance{});
     EXPECT_EQ(first.effectiveChatAppearance().textSize, 115);
+}
+
+TEST(SplitAppearanceTest, FeaturedToolsUseThePaletteOrderAndOpenTheControl)
+{
+    MockApplication app;
+    const auto &profile = app.getPaths().miscDirectory;
+    ASSERT_TRUE(setPaletteFavorite(profile, u"builtin:chat-text-size"_s, true));
+    ASSERT_TRUE(setPaletteFavorite(profile, u"builtin:saved-messages"_s, true));
+    ASSERT_TRUE(movePaletteFavorite(profile, u"builtin:saved-messages"_s, -1));
+    Window window(WindowType::Popup, nullptr);
+    Split split(&window);
+    QMenu top;
+    addFeaturedToolsMenu(top, &split);
+    ASSERT_FALSE(top.actions().isEmpty());
+    auto *featured = top.actions().front()->menu();
+    ASSERT_NE(featured, nullptr);
+    ASSERT_GE(featured->actions().size(), 2);
+    EXPECT_EQ(featured->actions().at(0)->text(), u"Saved Messages"_s);
+    EXPECT_EQ(featured->actions().at(1)->text(), u"Chat text size…"_s);
+    featured->actions().at(1)->trigger();
+    auto *editor = window.findChild<QDialog *>();
+    ASSERT_NE(editor, nullptr);
+    EXPECT_EQ(editor->windowTitle(), u"Chat text size"_s);
+    EXPECT_EQ(editor->findChildren<QComboBox *>().size(), 2);
+    editor->close();
+}
+
+TEST(SplitAppearanceTest, PrivateFeatureFitsNarrowChatAndUnfeatures)
+{
+    MockApplication app;
+    Split first(nullptr);
+    Split second(nullptr);
+    const auto chat = std::make_shared<Channel>("featured", Channel::Type::Direct);
+    const auto other = std::make_shared<Channel>("other", Channel::Type::Direct);
+    first.setChannel(IndirectChannel(chat));
+    second.setChannel(IndirectChannel(other));
+    first.featureMessageForMe(SavedMessage{
+        .messageId = u"preview-id"_s,
+        .platform = u"Twitch"_s,
+        .channel = u"featured"_s,
+        .author = u"example"_s,
+        .text = QString(300, u'a'),
+    });
+    auto *bar = first.findChild<QWidget *>(u"featuredMessageBar"_s);
+    ASSERT_NE(bar, nullptr);
+    EXPECT_EQ(second.findChild<QWidget *>(u"featuredMessageBar"_s), nullptr);
+    first.resize(240, 340);
+    first.layout()->setGeometry(first.rect());
+    bar->layout()->setGeometry(bar->rect());
+    ASSERT_FALSE(bar->isHidden());
+    EXPECT_LE(bar->width(), 240);
+    const auto buttons = bar->findChildren<QToolButton *>();
+    ASSERT_EQ(buttons.size(), 2);
+    for (const auto *button : buttons)
+    {
+        EXPECT_TRUE(bar->rect().contains(button->geometry()));
+    }
+    const auto remove = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->accessibleName() == u"Unfeature message"_s;
+    });
+    ASSERT_NE(remove, buttons.end());
+    (*remove)->click();
+    EXPECT_TRUE(bar->isHidden());
+}
+
+TEST(FavoriteSettings, ContextActionPinsAndUnpinsWithoutChangingTheSetting)
+{
+    MockApplication app;
+    SettingsPage page;
+    SettingsDialogTab tab(nullptr, {}, u"General"_s, {}, SettingsTabId::General);
+    page.setTab(&tab);
+    QCheckBox field(u"Show something"_s, &page);
+    const std::string key = "/test/favorite";
+    offerSettingFavorite(&field, key, field.text());
+
+    const auto toggle = [&field](const QString &expectedAction) {
+        QTimer::singleShot(0, &field, [expectedAction] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu)
+            {
+                for (auto *widget : QApplication::topLevelWidgets())
+                {
+                    if (widget->isVisible() && qobject_cast<QMenu *>(widget))
+                    {
+                        menu = qobject_cast<QMenu *>(widget);
+                        break;
+                    }
+                }
+            }
+            ASSERT_NE(menu, nullptr);
+            if (menu->actions().isEmpty())
+            {
+                menu->close();
+                ADD_FAILURE() << "Favorite menu has no actions";
+                return;
+            }
+            auto *action = menu->actions().front();
+            EXPECT_EQ(action->text(), expectedAction);
+            menu->setActiveAction(action);
+            QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QCoreApplication::sendEvent(menu, &activate);
+        });
+        field.customContextMenuRequested(QPoint{4, 4});
+    };
+    toggle(u"Add to Favorites"_s);
+    const auto &favorites = app.settings.favoriteSettings.getValue();
+    ASSERT_TRUE(favorites.contains(key));
+    EXPECT_EQ(favorites.at(key).section, u"General"_s);
+    EXPECT_FALSE(field.isChecked());
+    toggle(u"Remove from Favorites"_s);
+    EXPECT_FALSE(app.settings.favoriteSettings.getValue().contains(key));
+    EXPECT_FALSE(field.isChecked());
 }
 
 TEST(OpenChannelDialog, RecallsAndPinsAnonymousChannel)

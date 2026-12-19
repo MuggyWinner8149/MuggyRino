@@ -8,6 +8,7 @@
 #include "common/ChatterinoSetting.hpp"
 #include "common/enums/MessageOverflow.hpp"
 #include "common/LastMessageLineStyle.hpp"
+#include "common/SettingFavorite.hpp"
 #include "common/SignalVector.hpp"
 #include "common/StreamerModeSetting.hpp"
 #include "common/ThumbnailPreviewMode.hpp"
@@ -307,6 +308,8 @@ public:
                                       DEFAULT_CHAT_ICON_SIZE};
     ChatterinoSetting<std::map<std::string, ChatAppearance>> chatAppearance = {
         "/muggyrino/appearance/channels", {}};
+    ChatterinoSetting<std::map<std::string, SettingFavorite>> favoriteSettings = {
+        "/muggyrino/settings/favorites", {}};
     BoolSetting hideReplyContext = {"/appearance/hideReplyContext", false};
     BoolSetting showReplyButton = {"/appearance/showReplyButton", false};
     BoolSetting stripReplyMention = {"/appearance/stripReplyMention", true};
