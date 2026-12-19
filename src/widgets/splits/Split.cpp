@@ -3245,10 +3245,17 @@ void Split::explainSplitting()
                       "Hold <Ctrl+Alt> to add new splits.\n\nExample:");
 }
 
-void Split::popup()
+void Split::popup(bool keepOnTop)
 {
     auto *app = getApp();
     Window &window = app->getWindows()->createWindow(WindowType::Popup);
+    if (keepOnTop && window.parentWidget())
+    {
+        // A floating chat stays independent of the main window's minimize state.
+        const auto size = window.size();
+        window.setParent(nullptr, window.windowFlags());
+        window.resize(size);
+    }
 
     auto *split = new Split(window.getNotebook().getOrAddSelectedPage());
 
@@ -3265,6 +3272,10 @@ void Split::popup()
     split->setFilters(this->getFilters());
 
     window.getNotebook().getOrAddSelectedPage()->insertSplit(split);
+    if (keepOnTop)
+    {
+        window.setTopMost(true);
+    }
     window.show();
 }
 

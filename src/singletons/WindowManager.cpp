@@ -568,11 +568,9 @@ Window &WindowManager::createWindow(WindowType type, bool show, QWidget *parent)
             return parent;
         }
 
-        // FIXME: On Windows, parenting popup windows causes unwanted behavior (see
-        //        https://github.com/Chatterino/chatterino2/issues/4179 for discussion). Ideally, we
-        //        would use a different solution rather than relying on OS-specific code but this is
-        //        the low-effort fix for now.
-#ifndef Q_OS_WIN
+        // Windows and macOS pop-outs are independent. On macOS, an owned
+        // window can disappear when its parent is minimized.
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
         if (type == WindowType::Popup)
         {
             // On some window managers, popup windows require a parent to behave correctly. See

@@ -821,7 +821,7 @@ void Window::addShortcuts()
 
 void Window::addMenuBar()
 {
-    QMenuBar *mainMenu = new QMenuBar();
+    auto *mainMenu = new QMenuBar(this);
     mainMenu->setNativeMenuBar(true);
 
     QMenu *menu = mainMenu->addMenu(QString());
@@ -845,6 +845,27 @@ void Window::addMenuBar()
     connect(minimizeWindow, &QAction::triggered, this, [this] {
         this->setWindowState(Qt::WindowMinimized);
     });
+
+    if (this->type_ == WindowType::Popup)
+    {
+        auto *keepOnTop = windowMenu->addAction(QStringLiteral("Keep on top"),
+                                               this, &BaseWindow::setTopMost);
+        keepOnTop->setCheckable(true);
+        keepOnTop->setChecked(this->isTopMost());
+        connect(this, &BaseWindow::topMostChanged, keepOnTop,
+                &QAction::setChecked);
+    }
+    else
+    {
+        windowMenu->addAction(
+            QStringLiteral("Pop out and keep on top"), this, [this] {
+                auto *page = this->notebook_->getSelectedPage();
+                if (auto *split = page ? page->getSelectedSplit() : nullptr)
+                {
+                    split->popup(true);
+                }
+            });
+    }
 
     QAction *nextTab = windowMenu->addAction(QString("Select next tab"));
     nextTab->setShortcuts({QKeySequence("Meta+Tab")});

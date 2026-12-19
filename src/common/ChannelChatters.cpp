@@ -8,7 +8,6 @@
 #include "controllers/ignores/IgnoreController.hpp"
 #include "debug/AssertInGuiThread.hpp"
 #include "messages/MessageBuilder.hpp"
-#include "providers/twitch/TwitchAccount.hpp"
 
 #include <QColor>
 
@@ -32,49 +31,27 @@ void ChannelChatters::addRecentChatter(const QString &user)
 }
 
 void ChannelChatters::addJoinedUser(const QString &user, bool isMod,
-                                    bool isBroadcaster)
+                                   bool isBroadcaster)
 {
-    assertInGuiThread();
-
-    if (isIgnoredMessage(IgnoredMessageParameters{
-            .message = {},
-            .twitchUserID = {},
-            .twitchUserLogin = user,
-            .isMod = isMod,
-            .isBroadcaster = isBroadcaster,
-        }))
-    {
-        return;
-    }
-
-    this->joinedUsers_.access()->append(user);
-
-    if (!this->joinedUsersMergeQueued_)
-    {
-        this->joinedUsersMergeQueued_ = true;
-
-        QTimer::singleShot(500, &this->lifetimeGuard_, [this] {
-            auto joinedUsers = this->joinedUsers_.access();
-            joinedUsers->sort();
-
-            this->channel_.addMessage(
-                MessageBuilder::makeListOfUsersMessage(
-                    "Users joined:", *joinedUsers, &this->channel_,
-                    {MessageFlag::Collapsed}),
-                MessageContext::Original);
-
-            joinedUsers->clear();
-            this->joinedUsersMergeQueued_ = false;
-        });
-    }
+    this->addPresenceNotice(QStringLiteral("User joined chat: "), user, isMod,
+                            isBroadcaster);
 }
 
 void ChannelChatters::addPartedUser(const QString &user, bool isMod,
-                                    bool isBroadcaster)
+                                   bool isBroadcaster)
+{
+    this->addPresenceNotice(QStringLiteral("User left chat: "), user, isMod,
+                            isBroadcaster);
+}
+
+void ChannelChatters::addPresenceNotice(const QString &prefix,
+                                       const QString &user, bool isMod,
+                                       bool isBroadcaster)
 {
     assertInGuiThread();
 
-    if (isIgnoredMessage(IgnoredMessageParameters{
+    if (user.isEmpty() ||
+        isIgnoredMessage(IgnoredMessageParameters{
             .message = {},
             .twitchUserID = {},
             .twitchUserLogin = user,
@@ -85,26 +62,11 @@ void ChannelChatters::addPartedUser(const QString &user, bool isMod,
         return;
     }
 
-    this->partedUsers_.access()->append(user);
-
-    if (!this->partedUsersMergeQueued_)
-    {
-        this->partedUsersMergeQueued_ = true;
-
-        QTimer::singleShot(500, &this->lifetimeGuard_, [this] {
-            auto partedUsers = this->partedUsers_.access();
-            partedUsers->sort();
-
-            this->channel_.addMessage(
-                MessageBuilder::makeListOfUsersMessage(
-                    "Users parted:", *partedUsers, &this->channel_,
-                    {MessageFlag::Collapsed}),
-                MessageContext::Original);
-
-            partedUsers->clear();
-            this->partedUsersMergeQueued_ = false;
-        });
-    }
+    this->channel_.addMessage(
+        MessageBuilder::makeListOfUsersMessage(prefix, QStringList{user},
+                                               &this->channel_,
+                                               {MessageFlag::Collapsed}),
+        MessageContext::Original);
 }
 
 void ChannelChatters::updateOnlineChatters(

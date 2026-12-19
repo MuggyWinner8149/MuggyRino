@@ -1282,20 +1282,18 @@ void IrcMessageHandler::handlePartMessage(Communi::IrcMessage *message)
         message->connection()
             ? message->connection()->nickName()
             : getApp()->getAccounts()->twitch.getCurrent()->getUserName();
-    if (message->nick() != selfAccountName &&
-        getSettings()->showParts.getValue())
-    {
-        twitchChannel->addPartedUser(message->nick(), twitchChannel->isMod(),
-                                     twitchChannel->isBroadcaster());
-    }
-
-    if (message->nick() == selfAccountName)
+    if (message->nick().compare(selfAccountName, Qt::CaseInsensitive) == 0)
     {
         if (!twitchChannel->consumeExpectedReconnectPart())
         {
             channel->addMessage(generateBannedMessage(false),
                                 MessageContext::Original);
         }
+    }
+    else if (getSettings()->showParts.getValue())
+    {
+        twitchChannel->addPartedUser(message->nick(), twitchChannel->isMod(),
+                                     twitchChannel->isBroadcaster());
     }
 }
 

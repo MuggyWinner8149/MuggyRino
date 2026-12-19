@@ -1538,16 +1538,16 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                      "name.\ne.g. pajl -> pajlada,")
         ->addTo(layout);
 
-    SettingWidget::checkbox("Show joined users (< 1000 chatters)", s.showJoins)
+    SettingWidget::checkbox("Show when someone joins Twitch chat", s.showJoins)
         ->setTooltip(
-            "Show a Twitch system message stating what users have joined the "
-            "chat, only available when the chat has less than 1000 users")
+            "Show the notice as soon as Twitch reports a chat join. "
+            "Twitch may delay notices and limits them to smaller chat rooms.")
         ->addTo(layout);
 
-    SettingWidget::checkbox("Show parted users (< 1000 chatters)", s.showParts)
+    SettingWidget::checkbox("Show when someone leaves Twitch chat", s.showParts)
         ->setTooltip(
-            "Show a Twitch system message stating what users have left the "
-            "chat, only available when chat has less than 1000 users")
+            "Show the notice as soon as Twitch reports a chat departure. "
+            "Twitch may delay notices and limits them to smaller chat rooms.")
         ->addTo(layout);
 
     SettingWidget::checkbox(

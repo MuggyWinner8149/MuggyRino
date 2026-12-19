@@ -1315,9 +1315,26 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
                     this->split_, &Split::deleteFromContainer);
     menu->addSeparator();
     menu->addAction(
-        "Popup",
+        "Pop out chat",
         h->getDisplaySequence(HotkeyCategory::Window, "popup", {{"split"}}),
-        this->split_, &Split::popup);
+        this->split_, [split = this->split_] {
+            split->popup();
+        });
+    if (auto *window = qobject_cast<Window *>(this->window());
+        window && window->getType() == WindowType::Popup)
+    {
+        auto *keepOnTop = menu->addAction("Keep on top", window,
+                                         &BaseWindow::setTopMost);
+        keepOnTop->setCheckable(true);
+        keepOnTop->setChecked(window->isTopMost());
+    }
+    else
+    {
+        menu->addAction("Pop out and keep on top", this->split_,
+                        [split = this->split_] {
+                            split->popup(true);
+                        });
+    }
     menu->addAction(
         "Popup overlay",
         h->getDisplaySequence(HotkeyCategory::Split, "popupOverlay"),

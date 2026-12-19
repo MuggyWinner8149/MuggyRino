@@ -11,7 +11,6 @@
 #include "util/QStringHash.hpp"
 
 #include <QColor>
-#include <QObject>
 #include <QRgb>
 
 namespace chatterino {
@@ -45,19 +44,15 @@ public:
     static constexpr int maxChatterColorCount = 5000;
 
 private:
+    void addPresenceNotice(const QString &prefix, const QString &user,
+                           bool isMod, bool isBroadcaster);
+
     Channel &channel_;
 
     UniqueAccess<ChatterSet> chatters_;
     UniqueAccess<cache::lru_cache<QString, QRgb>> chatterColors_;
 
-    UniqueAccess<QStringList> joinedUsers_;
-    bool joinedUsersMergeQueued_ = false;
-    UniqueAccess<QStringList> partedUsers_;
-    bool partedUsersMergeQueued_ = false;
-
     MessageElementFlag mentionFlags_ = MessageElementFlag::None;
-
-    QObject lifetimeGuard_;
 };
 
 }

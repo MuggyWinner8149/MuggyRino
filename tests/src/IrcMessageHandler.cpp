@@ -660,6 +660,46 @@ TEST(TestIrcMessageHandlerP, Integrity)
     ASSERT_FALSE(UPDATE_SNAPSHOTS);  // make sure fixtures are actually tested
 }
 
+TEST(IrcMessageHandler, PresenceNoticesAreImmediateAndRespectSettings)
+{
+    MockApplication app;
+    auto channel = std::make_shared<TwitchChannel>("testchannel");
+    app.twitch.mockChannels.emplace(channel->getName(), channel);
+
+    auto &handler = IrcMessageHandler::instance();
+    std::unique_ptr<Communi::IrcMessage> join(Communi::IrcMessage::fromData(
+        ":testchatter!testchatter@testchatter.tmi.twitch.tv JOIN #testchannel",
+        nullptr));
+    std::unique_ptr<Communi::IrcMessage> part(Communi::IrcMessage::fromData(
+        ":testchatter!testchatter@testchatter.tmi.twitch.tv PART #testchannel",
+        nullptr));
+    ASSERT_NE(join, nullptr);
+    ASSERT_NE(part, nullptr);
+
+    app.settings.showJoins.setValue(false);
+    app.settings.showParts.setValue(true);
+    handler.handleJoinMessage(join.get());
+    EXPECT_EQ(channel->countMessages(), 0);
+
+    app.settings.showJoins.setValue(true);
+    handler.handleJoinMessage(join.get());
+    ASSERT_EQ(channel->countMessages(), 1);
+    EXPECT_EQ(channel->getLastMessage()->messageText,
+              "User joined chat: testchatter");
+
+    app.settings.showParts.setValue(false);
+    handler.handlePartMessage(part.get());
+    EXPECT_EQ(channel->countMessages(), 1);
+
+    app.settings.showParts.setValue(true);
+    handler.handlePartMessage(part.get());
+    ASSERT_EQ(channel->countMessages(), 2);
+    EXPECT_EQ(channel->getLastMessage()->messageText,
+              "User left chat: testchatter");
+    EXPECT_TRUE(
+        channel->getLastMessage()->flags.has(MessageFlag::DoNotTriggerNotification));
+}
+
 TEST(IrcMessageHandler, DuplicateChannelPointRewardIrcMessageIgnored)
 {
     MockApplication app;

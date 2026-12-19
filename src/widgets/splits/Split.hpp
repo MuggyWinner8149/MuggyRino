@@ -282,7 +282,7 @@ public Q_SLOTS:
     void changeChannel();
     void explainMoving();
     void explainSplitting();
-    void popup();
+    void popup(bool keepOnTop = false);
     void showOverlayWindow();
     void clear();
     void openInBrowser();

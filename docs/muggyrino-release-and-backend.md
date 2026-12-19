@@ -12,7 +12,9 @@
 | Linux x86-64, Ubuntu 22.04 baseline (glibc 2.35) | `MuggyRino-linux-x86_64.AppImage` |
 | Linux ARM64, Ubuntu 24.04 baseline (glibc 2.39) | `MuggyRino-linux-aarch64.AppImage` |
 
-The rows describe the build targets. The workflow requires both Windows installer smoke tests, both Linux AppImage launches, and launches of the notarized macOS package on Intel and Apple Silicon before it publishes. It checks the downloaded workflow artifacts against the platform builds' SHA-256 checksums, then prepares a draft release. A retry of the publish job preserves matching assets and uploads the missing files. The workflow makes the release public after the draft contains exactly the seven expected assets with matching sizes and digests. A draft with unexpected or mismatched assets stays private and needs review before a retry.
+The workflow requires both Windows installer smoke tests, both Linux AppImage launches, and launches of the macOS package on Intel and Apple silicon before it publishes. It checks the downloaded workflow artifacts against the platform builds' SHA-256 checksums, then prepares a draft release. A retry preserves matching uploads. The release goes public after all seven packages match their expected sizes and digests.
+
+Set the repository variable `MUGGYRINO_MAC_PREVIEW=true` to publish the manual Mac preview alongside stable Windows and Linux packages. The preview uses the distinct name `MuggyRino-macos-universal-preview.dmg` and appears in the release notes. macOS may block a downloaded preview because it has no Apple notarization. Clear the variable and configure signing credentials to publish a notarized Mac DMG through a future version tag.
 
 After publishing, the workflow checks the public GitHub endpoint used by **Check for updates** and confirms that the latest stable release has every verified package. For each public update, push the source and a matching version tag. GitHub Actions handles the packages and release publication from that tag.
 

@@ -34,6 +34,7 @@ env:
   CHATTERINO_REQUIRE_CLEAN_GIT: On
   CHATTERINO_BUILD_TYPE: stable
   MUGGYRINO_UPDATE_REPOSITORY: ${{ github.event_name == 'push' && github.repository || inputs.updateRepository }}
+  MUGGYRINO_MAC_RELEASE_ASSET: ${{ github.event_name == 'push' && vars.MUGGYRINO_MAC_PREVIEW == 'true' && 'MuggyRino-macos-universal-preview.dmg' || 'MuggyRino-macos-universal.dmg' }}
   CONAN_VERSION: 2.28.1
   MACOSX_DEPLOYMENT_TARGET: "12.0"
 
@@ -80,7 +81,7 @@ jobs:
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Check Apple signing configuration before building
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && env.MUGGYRINO_MAC_RELEASE_ASSET == 'MuggyRino-macos-universal.dmg'
         shell: bash
         env:
           HAS_SIGN_IDENTITY: ${{ vars.MUGGYRINO_MAC_SIGN_IDENTITY != '' }}
@@ -616,14 +617,15 @@ jobs:
           cmake --build . --parallel 4
         shell: bash
 
-      - name: Package (macOS)
-        if: startsWith(matrix.os, 'macos') && github.event_name == 'workflow_dispatch'
+      - name: Package the macOS preview
+        if: startsWith(matrix.os, 'macos') && (github.event_name == 'workflow_dispatch' || env.MUGGYRINO_MAC_RELEASE_ASSET == 'MuggyRino-macos-universal-preview.dmg')
         shell: bash
         run: |
-          bash .CI/package-muggyrino-macos.sh build/bin/MuggyRino.app build/MuggyRino-macos-universal.dmg
+          bash .CI/package-muggyrino-macos.sh build/bin/MuggyRino.app "build/$MUGGYRINO_MAC_RELEASE_ASSET"
+          (cd build && shasum -a 256 "$MUGGYRINO_MAC_RELEASE_ASSET" > SHA256SUMS)
 
       - name: Sign, notarize, and package the macOS release
-        if: startsWith(matrix.os, 'macos') && github.event_name == 'push'
+        if: startsWith(matrix.os, 'macos') && github.event_name == 'push' && env.MUGGYRINO_MAC_RELEASE_ASSET == 'MuggyRino-macos-universal.dmg'
         shell: bash
         env:
           MUGGYRINO_MAC_SIGN_IDENTITY: ${{ vars.MUGGYRINO_MAC_SIGN_IDENTITY }}
@@ -671,7 +673,7 @@ jobs:
         with:
           name: MuggyRino-macos-universal
           path: |
-            build/MuggyRino-macos-universal.dmg
+            build/${{ env.MUGGYRINO_MAC_RELEASE_ASSET }}
             build/SHA256SUMS
           if-no-files-found: error
 
@@ -692,11 +694,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            shasum -a 256 -c SHA256SUMS
-          fi
+          shasum -a 256 -c SHA256SUMS
           mount_root="$(mktemp -d)"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_root" MuggyRino-macos-universal.dmg
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_root" "$MUGGYRINO_MAC_RELEASE_ASSET"
           trap 'hdiutil detach "$mount_root"' EXIT
           app="$mount_root/MuggyRino.app"
           codesign --verify --deep --strict "$app"
@@ -707,7 +707,9 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             read -r _ version _ < version.txt
             test "$version" = "$GITHUB_REF_NAME"
-            xcrun stapler validate MuggyRino-macos-universal.dmg
+            if [ "$MUGGYRINO_MAC_RELEASE_ASSET" = MuggyRino-macos-universal.dmg ]; then
+              xcrun stapler validate "$MUGGYRINO_MAC_RELEASE_ASSET"
+            fi
           fi
 
   publish:

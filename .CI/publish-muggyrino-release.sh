@@ -24,8 +24,17 @@ if ! gh api "repos/$repo" --jq '.private' | grep -qx false; then
     exit 1
 fi
 
+mac_asset=${MUGGYRINO_MAC_RELEASE_ASSET:-MuggyRino-macos-universal.dmg}
+case "$mac_asset" in
+    MuggyRino-macos-universal.dmg | MuggyRino-macos-universal-preview.dmg) ;;
+    *)
+        echo 'Invalid macOS release package name.' >&2
+        exit 1
+        ;;
+esac
+
 packages=(
-    "$1/MuggyRino-macos-universal/MuggyRino-macos-universal.dmg"
+    "$1/MuggyRino-macos-universal/$mac_asset"
     "$1/MuggyRino-windows-x64/MuggyRino-windows-x64-setup.exe"
     "$1/MuggyRino-windows-x64/MuggyRino-windows-x64-portable.zip"
     "$1/MuggyRino-windows-arm64/MuggyRino-windows-arm64-setup.exe"
@@ -105,8 +114,12 @@ verify_latest_version <<< "$releases"
 
 release=$(tag_release <<< "$releases")
 if [[ -z "$release" ]]; then
+    notes=(--generate-notes)
+    if [[ "$mac_asset" == MuggyRino-macos-universal-preview.dmg ]]; then
+        notes+=(--notes 'Windows and Linux can use **Check for updates**. The Mac DMG is a manual preview for Intel and Apple silicon. It has no Apple notarization, so macOS may block it.')
+    fi
     gh release create "$tag" --repo "$repo" --title "MuggyRino ${tag#v}" \
-        --verify-tag --generate-notes --draft
+        --verify-tag "${notes[@]}" --draft
     releases=$(load_releases)
     release=$(tag_release <<< "$releases")
 fi
