@@ -8,27 +8,27 @@ Made by **Marvin**. Idea by **MuggyWinner8149**.
 
 ## Downloads
 
-Pick the **1.0.12 preview** for your system. [Release notes and checksums](https://github.com/MuggyWinner8149/MuggyRino/releases/tag/preview-1.0.12) · [All releases](https://github.com/MuggyWinner8149/MuggyRino/releases)
+Pick a download for your system. [Latest release notes](https://github.com/MuggyWinner8149/MuggyRino/releases/latest) · [Older releases](https://github.com/MuggyWinner8149/MuggyRino/releases)
 
 | Platform | Download |
 | --- | --- |
-| **Mac** · Intel or Apple Silicon, macOS 12+ | [Universal DMG][mac-dmg] |
+| **Mac** · Intel or Apple silicon, macOS 12+ | [Universal DMG preview][mac-dmg] |
 | **Windows x64** · Windows 10 (1809+) or Windows 11 | [Setup][win-x64-setup] · [Portable ZIP][win-x64-zip] |
 | **Windows Arm64** · Windows 11 on Arm | [Setup][win-arm64-setup] · [Portable ZIP][win-arm64-zip] |
 | **Linux x86-64** · Ubuntu 22.04 baseline | [AppImage][linux-x64] |
 | **Linux Arm64** · Ubuntu 24.04 baseline | [AppImage][linux-arm64] |
 
-On Mac, open the DMG and drag MuggyRino to Applications. macOS may block the preview while Apple notarization is pending. On Windows, run **Setup** or extract the **Portable ZIP** and open `MuggyRino.exe`. Windows may show a publisher warning for the unsigned preview. On Linux, mark the AppImage executable and open it.
+On Mac, open the DMG and drag MuggyRino to Applications. macOS may block the preview because it has no Apple notarization. On Windows, run **Setup** or extract the **Portable ZIP** and open `MuggyRino.exe`. Windows may show a publisher warning. On Linux, mark the AppImage executable and open it.
 
-**Check for updates** in **Settings → MuggyRino → General** checks for stable releases. For preview downloads, use the links above.
+On Windows and Linux, use **Check for updates** in **Settings → MuggyRino → General**. The Mac preview is a manual download from the link above.
 
-[mac-dmg]: https://github.com/MuggyWinner8149/MuggyRino/releases/download/preview-1.0.12/MuggyRino-macos-universal.dmg
-[win-x64-setup]: https://github.com/MuggyWinner8149/MuggyRino/releases/download/preview-1.0.12/MuggyRino-windows-x64-setup.exe
-[win-x64-zip]: https://github.com/MuggyWinner8149/MuggyRino/releases/download/preview-1.0.12/MuggyRino-windows-x64-portable.zip
-[win-arm64-setup]: https://github.com/MuggyWinner8149/MuggyRino/releases/download/preview-1.0.12/MuggyRino-windows-arm64-setup.exe
-[win-arm64-zip]: https://github.com/MuggyWinner8149/MuggyRino/releases/download/preview-1.0.12/MuggyRino-windows-arm64-portable.zip
-[linux-x64]: https://github.com/MuggyWinner8149/MuggyRino/releases/download/preview-1.0.12/MuggyRino-linux-x86_64.AppImage
-[linux-arm64]: https://github.com/MuggyWinner8149/MuggyRino/releases/download/preview-1.0.12/MuggyRino-linux-aarch64.AppImage
+[mac-dmg]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-macos-universal-preview.dmg
+[win-x64-setup]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-windows-x64-setup.exe
+[win-x64-zip]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-windows-x64-portable.zip
+[win-arm64-setup]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-windows-arm64-setup.exe
+[win-arm64-zip]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-windows-arm64-portable.zip
+[linux-x64]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-linux-x86_64.AppImage
+[linux-arm64]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-linux-aarch64.AppImage
 
 ## A few favorite tools
 
@@ -40,3 +40,5 @@ On Mac, open the DMG and drag MuggyRino to Applications. macOS may block the pre
 See the [MuggyRino guide](README-MuggyRino.md) for setup and local builds or the [release guide](docs/muggyrino-release-and-backend.md) for package details.
 
 MuggyRino builds on [Moltorino by MoltoBenne](https://github.com/EEVA-inc/Moltorino), [Chatterino7](https://github.com/SevenTV/chatterino7), and [Chatterino](https://github.com/Chatterino/chatterino2). See the [MIT license](LICENSE).
+
+The MuggyRino repository opened on December 11, 2026 (Pacific time). Older dates beside files and folders come from the upstream commit history.
