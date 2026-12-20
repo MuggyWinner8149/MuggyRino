@@ -5,10 +5,12 @@
 #include "widgets/helper/ChannelView.hpp"
 
 #include "common/Channel.hpp"
+#include "controllers/sound/ISoundController.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/TwitchIrcServer.hpp"
+#include "singletons/Paths.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
 #include "widgets/Scrollbar.hpp"
@@ -18,10 +20,27 @@
 #include <memory>
 #include <QApplication>
 #include <QLabel>
+#include <QPointingDevice>
+#include <QWheelEvent>
 
 using namespace chatterino;
 
 namespace {
+
+class RecordingSound : public ISoundController
+{
+public:
+    void play(const QUrl &) override
+    {
+    }
+
+    void playScrollCue(const QUrl &sound) override
+    {
+        this->scrollCues.push_back(sound);
+    }
+
+    std::vector<QUrl> scrollCues;
+};
 
 class MockApplication : public mock::BaseApplication
 {
@@ -42,8 +61,14 @@ public:
         return &this->twitch;
     }
 
+    ISoundController *getSound() override
+    {
+        return &this->sound;
+    }
+
     WindowManager windowManager;
     mock::MockTwitchIrcServer twitch;
+    RecordingSound sound;
 };
 
 }  // namespace
@@ -130,6 +155,105 @@ TEST(ChannelViewTest, PrependingChatPreservesTheVisibleMessage)
 
     EXPECT_DOUBLE_EQ(bar.getDesiredValue() - bar.getMinimum(), position + 8.0);
     EXPECT_FALSE(bar.isAtBottom());
+}
+
+TEST(ChannelViewTest, ScrollSpeedDirectionAndSmoothingApplyImmediately)
+{
+    MockApplication app;
+    app.settings.enableSmoothScrolling = false;
+
+    QWidget surface;
+    surface.resize(400, 180);
+    ChannelView view(&surface, ChannelView::Context::None, 100);
+    view.resize(surface.size());
+    auto channel = std::make_shared<Channel>("scrolling", Channel::Type::None);
+    view.setChannel(channel);
+    view.channel()->lastDate_ = QDate::currentDate();
+    for (int i = 0; i < 75; ++i)
+    {
+        MessageBuilder builder;
+        builder.appendOrEmplaceText("A chat message", MessageColor::Text);
+        channel->addMessage(builder.release(), MessageContext::Repost);
+    }
+    surface.show();
+    QApplication::processEvents();
+
+    auto &bar = view.getScrollBar();
+    ASSERT_TRUE(bar.isVisible());
+    const auto start = bar.getMinimum() + 25.5;
+    ASSERT_GT(bar.getBottom(), start);
+    const QPoint local{14, 14};
+    const auto global = view.mapToGlobal(local);
+    const QPointingDevice mouse("Test mouse", 1, QInputDevice::DeviceType::Mouse,
+                                QPointingDevice::PointerType::Generic,
+                                QInputDevice::Capability::Position, 1, 3);
+    const auto sendScroll = [&](int pixels, int angle,
+                                bool systemInverted = false,
+                                Qt::KeyboardModifiers modifiers = Qt::NoModifier,
+                                Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+        QWheelEvent event(local, global, {0, pixels}, {0, angle}, Qt::NoButton,
+                          modifiers,
+                          phase == Qt::NoScrollPhase && pixels != 0
+                              ? Qt::ScrollUpdate
+                              : phase,
+                          systemInverted, Qt::MouseEventSynthesizedByApplication,
+                          &mouse);
+        QApplication::sendEvent(&view, &event);
+    };
+    const auto distanceUp = [&](int pixels, int angle) {
+        bar.setDesiredValue(start);
+        sendScroll(pixels, angle, true);
+        return start - bar.getDesiredValue();
+    };
+
+    const auto baseTrackpadDistance = distanceUp(2, 120);
+    ASSERT_GT(baseTrackpadDistance, 0.0);
+    ASSERT_LT(baseTrackpadDistance, 0.5);
+    const auto baseWheelDistance = distanceUp(0, 2);
+    ASSERT_GT(baseWheelDistance, 0.0);
+
+    app.settings.mouseScrollMultiplier = 2.F;
+    EXPECT_NEAR(distanceUp(2, 120), 2 * baseTrackpadDistance, 0.00001);
+    app.settings.trackpadScrollMultiplier = 0.5F;
+    EXPECT_NEAR(distanceUp(2, 120), 0.5 * baseTrackpadDistance, 0.00001);
+    EXPECT_NEAR(distanceUp(0, 2), 2 * baseWheelDistance, 0.00001);
+
+    app.settings.reverseChatScrolling = true;
+    EXPECT_NEAR(distanceUp(2, 120), -0.5 * baseTrackpadDistance, 0.00001);
+    EXPECT_NEAR(distanceUp(0, 2), -2 * baseWheelDistance, 0.00001);
+
+    app.settings.reverseChatScrolling = false;
+    app.settings.enableSmoothScrolling = true;
+    bar.setDesiredValue(start);
+    sendScroll(0, 12);
+    EXPECT_LT(bar.getDesiredValue(), start);
+    EXPECT_DOUBLE_EQ(bar.getCurrentValue(), start);
+    sendScroll(2, 0);
+    EXPECT_DOUBLE_EQ(bar.getCurrentValue(), bar.getDesiredValue());
+    sendScroll(0, 12);
+    app.settings.enableSmoothScrolling = false;
+    sendScroll(0, 12);
+    EXPECT_DOUBLE_EQ(bar.getCurrentValue(), bar.getDesiredValue());
+
+    bar.setDesiredValue(start);
+    sendScroll(0, 120, false, Qt::ControlModifier);
+    EXPECT_DOUBLE_EQ(bar.getDesiredValue(), start);
+    sendScroll(0, 10000);
+    EXPECT_DOUBLE_EQ(bar.getDesiredValue(), bar.getMinimum());
+    sendScroll(0, -10000);
+    EXPECT_DOUBLE_EQ(bar.getDesiredValue(), bar.getBottom());
+    EXPECT_EQ(channel->countMessages(), 75);
+
+    EXPECT_TRUE(app.sound.scrollCues.empty());
+    const auto cueFile = app.getPaths().settingsDirectory + "/scroll-cue.wav";
+    app.settings.chatScrollSoundFile = cueFile;
+    app.settings.playChatScrollSound = true;
+    sendScroll(0, -120);
+    sendScroll(2, 0, false, Qt::NoModifier, Qt::ScrollMomentum);
+    EXPECT_TRUE(app.sound.scrollCues.empty());
+    sendScroll(2, 0);
+    ASSERT_EQ(app.sound.scrollCues.size(), 1);
+    EXPECT_EQ(app.sound.scrollCues.front(), QUrl::fromLocalFile(cueFile));
 }
 
 TEST(ChannelViewTest, ChatBurstsKeepMessagesAndCoalesceVisibleLayout)

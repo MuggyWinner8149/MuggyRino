@@ -9,6 +9,7 @@
 #include "common/Version.hpp"
 #include "controllers/hotkeys/HotkeyCategory.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
+#include "controllers/sound/ISoundController.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/CrashHandler.hpp"
@@ -27,13 +28,18 @@
 
 #include <QDesktopServices>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDialog>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPalette>
+#include <QPushButton>
 #include <QSignalBlocker>
+
+#include <cmath>
 
 namespace {
 
@@ -405,29 +411,105 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         });
     addKeyboardModifierSetting(layout, "Pause while holding a key",
                                s.pauseChatModifier);
+    const QStringList scrollSpeeds{
+        "0.5x", "0.75x", "1x", "1.5x", "2x", "3x", "4x",
+    };
+    const auto formatScrollSpeed = [](float speed) {
+        return QString::number(speed) + "x";
+    };
     layout.addDropdown<float>(
-        "Mousewheel scroll speed", {"0.5x", "0.75x", "Default", "1.5x", "2x"},
-        s.mouseScrollMultiplier,
-        [](auto val) {
-            if (val == 1)
-            {
-                return QString("Default");
-            }
-            else
-            {
-                return QString::number(val) + "x";
-            }
+        "Mouse wheel scroll speed", scrollSpeeds, s.mouseScrollMultiplier,
+        formatScrollSpeed,
+        [](auto args) {
+            const auto speed = fuzzyToFloat(args.value, 1.f);
+            return std::isfinite(speed) && speed > 0.f ? speed : 1.f;
+        },
+        true, "Choose how far chat moves with each scroll.");
+
+    const QString matchMouseWheel = "Same as mouse wheel";
+    auto trackpadSpeeds = scrollSpeeds;
+    trackpadSpeeds.prepend(matchMouseWheel);
+    layout.addDropdown<float>(
+        "Trackpad scroll speed", trackpadSpeeds, s.trackpadScrollMultiplier,
+        [formatScrollSpeed, matchMouseWheel](float speed) {
+            return speed > 0.f ? formatScrollSpeed(speed) : matchMouseWheel;
         },
         [](auto args) {
-            return fuzzyToFloat(args.value, 1.f);
-        });
+            const auto speed = fuzzyToFloat(args.value, 0.f);
+            return std::isfinite(speed) && speed > 0.f ? speed : 0.f;
+        },
+        true, "Set a separate speed for trackpads and other precision "
+              "scrolling devices.");
+
+    SettingWidget::checkbox("Reverse chat scrolling", s.reverseChatScrolling)
+        ->setTooltip("Reverse the system scroll direction within chat.")
+        ->addTo(layout);
 
     SettingWidget::checkbox("Smooth scrolling", s.enableSmoothScrolling)
+        ->setTooltip("Animate mouse wheel scrolling. Trackpad gestures move "
+                     "with your fingers.")
         ->addTo(layout);
 
     SettingWidget::checkbox("Smooth scrolling on new messages",
                             s.enableSmoothScrollingNewMessages)
         ->addTo(layout);
+
+    SettingWidget::checkbox("Play a sound when scrolling chat",
+                            s.playChatScrollSound)
+        ->setTooltip("Play a short cue as you scroll through chat.")
+        ->addKeywords({"Scroll sound", "Scroll audio"})
+        ->addTo(layout);
+    auto *soundRow = new QWidget;
+    auto *soundLayout = new QGridLayout(soundRow);
+    soundLayout->setContentsMargins(0, 0, 0, 0);
+    auto *soundName = new QLabel(soundRow);
+    soundName->setTextFormat(Qt::PlainText);
+    soundName->setWordWrap(true);
+    auto *chooseSound = new QPushButton("Choose sound…", soundRow);
+    auto *previewSound = new QPushButton("Preview sound", soundRow);
+    auto *resetSound = new QPushButton("Use built-in", soundRow);
+    soundLayout->addWidget(soundName, 0, 0, 1, 3);
+    soundLayout->addWidget(chooseSound, 1, 0);
+    soundLayout->addWidget(previewSound, 1, 1);
+    soundLayout->addWidget(resetSound, 1, 2);
+    layout.addWidget(soundRow, {"Scroll sound", "Custom scroll audio"});
+
+    s.chatScrollSoundFile.connect(
+        [soundName, resetSound](const QString &file) {
+            resetSound->setEnabled(!file.isEmpty());
+            soundName->setText(file.isEmpty() ? QString("Built-in scroll sound")
+                                              : QFileInfo(file).fileName());
+        },
+        this->managedConnections_);
+    QObject::connect(chooseSound, &QPushButton::clicked, soundRow,
+                     [&s, soundRow] {
+        const auto file = QFileDialog::getOpenFileName(
+            soundRow, "Choose a scroll sound", s.chatScrollSoundFile.getValue(),
+            "Audio files (*.wav *.mp3 *.flac)");
+        if (!file.isEmpty())
+        {
+            s.chatScrollSoundFile = file;
+        }
+    });
+    QObject::connect(previewSound, &QPushButton::clicked, soundRow,
+                     [&s, soundRow] {
+        const auto file = s.chatScrollSoundFile.getValue();
+        if (!file.isEmpty() && !QFileInfo(file).isFile())
+        {
+            QMessageBox::warning(
+                soundRow, "Scroll sound unavailable",
+                "Choose another file or use the built-in sound.");
+            return;
+        }
+        if (auto *sound = getApp()->getSound())
+        {
+            sound->playScrollCue(file.isEmpty() ? QUrl{}
+                                                : QUrl::fromLocalFile(file));
+        }
+    });
+    QObject::connect(resetSound, &QPushButton::clicked, soundRow, [&s] {
+        s.chatScrollSoundFile = QString{};
+    });
 
     SettingWidget::checkbox("Show input when it's empty", s.showEmptyInput)
         ->setTooltip("Show the chat box even when there is nothing typed.")

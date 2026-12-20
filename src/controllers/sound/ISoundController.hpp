@@ -24,6 +24,10 @@ public:
     ISoundController &operator=(ISoundController &&) = delete;
 
     virtual void play(const QUrl &sound) = 0;
+    virtual void playScrollCue(const QUrl &sound)
+    {
+        this->play(sound);
+    }
 };
 
 }

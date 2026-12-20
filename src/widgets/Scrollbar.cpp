@@ -180,6 +180,15 @@ void Scrollbar::scrollToTop(bool animate)
     this->setDesiredValue(this->minimum_, animate);
 }
 
+void Scrollbar::scrollFromWheel(qreal value, bool animate)
+{
+    if (!animate)
+    {
+        this->currentValueAnimation_.stop();
+    }
+    this->setDesiredValue(value, animate);
+}
+
 bool Scrollbar::isAtBottom() const
 {
     return this->atBottom_;

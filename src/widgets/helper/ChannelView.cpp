@@ -17,6 +17,7 @@
 #include "controllers/ignores/HiddenUserController.hpp"
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "controllers/recording/ChatRecordingMessage.hpp"
+#include "controllers/sound/ISoundController.hpp"
 #include "debug/Benchmark.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
@@ -112,6 +113,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
+#include <QPointingDevice>
 #include <QScopeGuard>
 #include <QScreen>
 #include <QSet>
@@ -6562,103 +6564,85 @@ void ChannelView::wheelEvent(QWheelEvent *event)
 
     this->flushAppendedMessageLayout();
 
-    if (this->scrollBar_->isVisible())
+    auto &scrollbar = *this->scrollBar_;
+    if (!scrollbar.isVisible())
     {
-        float mouseMultiplier = getSettings()->mouseScrollMultiplier;
+        return;
+    }
 
-        // This ensures snapshot won't be indexed out of bounds when scrolling really fast
-        qreal desired = std::max<qreal>(0, this->scrollBar_->getDesiredValue());
-        qreal delta =
-            (pixelDelta != 0 ? pixelDelta : angleDelta * qreal(1.5)) *
-            mouseMultiplier;
+    const auto &snapshot = this->getMessagesSnapshot();
+    if (snapshot.empty())
+    {
+        return;
+    }
 
-        auto &snapshot = this->getMessagesSnapshot();
-        if (snapshot.empty())
+    const auto *settings = getSettings();
+    const auto *device = event->pointingDevice();
+    const bool precisionScroll =
+        pixelDelta != 0 ||
+        (device && device->type() == QInputDevice::DeviceType::TouchPad);
+    const auto trackpadSpeed = settings->trackpadScrollMultiplier.getValue();
+    const auto speed = precisionScroll && trackpadSpeed > 0.F
+                           ? trackpadSpeed
+                           : settings->mouseScrollMultiplier.getValue();
+    const auto multiplier = std::isfinite(speed) && speed > 0.F ? speed : 1.F;
+    const qreal delta = (pixelDelta != 0 ? pixelDelta : angleDelta * 1.5) *
+                        multiplier;
+    // Qt provides the delta in the direction chosen by the system.
+    const int step = (delta > 0) != settings->reverseChatScrolling.getValue()
+                         ? -1
+                         : 1;
+    qreal pixelsRemaining = std::abs(delta);
+
+    // The scrollbar stores its position in messages and fractions of a
+    // message. Keep the pixel distance exact across rows of different heights.
+    const auto count = static_cast<qsizetype>(snapshot.size());
+    const auto minimum = scrollbar.getMinimum();
+    const auto position = std::clamp(scrollbar.getDesiredValue() - minimum,
+                                     qreal(0), qreal(count));
+    auto index = std::min(static_cast<qsizetype>(position), count - 1);
+    qreal fraction = position - qreal(index);
+    const auto [selectedChannel, channelFlags] = this->getMultiChannelInfo();
+    const auto flags = this->getFlags() | channelFlags;
+    const auto width = this->getLayoutWidth();
+
+    for (; index >= 0 && index < count; index += step)
+    {
+        const auto &layout = snapshot[index];
+        layout->layoutForMeasurement(this->makeLayoutContext(
+            *layout->getMessage(), flags, selectedChannel, width));
+        const auto height = layout->getHeight();
+        const auto distanceToEdge = (step < 0 ? fraction : 1 - fraction) * height;
+        if (pixelsRemaining < distanceToEdge)
         {
-            return;
+            fraction += step * pixelsRemaining / height;
+            break;
         }
-        int snapshotLength = int(snapshot.size());
-        int i = std::min<int>(int(desired - this->scrollBar_->getMinimum()),
-                              snapshotLength - 1);
+        pixelsRemaining -= distanceToEdge;
+        fraction = step < 0 ? 1.0 : 0.0;
+    }
 
-        auto flags = this->getFlags();
-        auto [selectedChannel, mcFlags] = this->getMultiChannelInfo();
-        flags = flags | mcFlags;
+    scrollbar.revealThumb();
+    scrollbar.scrollFromWheel(
+        minimum + qreal(index) + fraction,
+        !precisionScroll && settings->enableSmoothScrolling.getValue());
 
-        if (delta > 0)
+    const auto newPosition =
+        scrollbar.getDesiredValue() - scrollbar.getMinimum();
+    if (settings->playChatScrollSound && this->context_ == Context::None &&
+        event->phase() != Qt::ScrollMomentum &&
+        !qFuzzyCompare(1.0 + position, 1.0 + newPosition))
+    {
+        const auto now = SteadyClock::now();
+        auto *sound = getApp()->getSound();
+        if (sound &&
+            now - this->lastScrollCue_ >= std::chrono::milliseconds(200))
         {
-            qreal scrollFactor = fmod(desired, 1);
-            qreal currentScrollLeft = std::max<qreal>(
-                0.01, int(scrollFactor * snapshot[i]->getHeight()));
-
-            for (; i >= 0; i--)
-            {
-                if (delta < currentScrollLeft)
-                {
-                    desired -= scrollFactor * (delta / currentScrollLeft);
-                    break;
-                }
-                else
-                {
-                    delta -= currentScrollLeft;
-                    desired -= scrollFactor;
-                }
-
-                if (i == 0)
-                {
-                    desired = 0;
-                }
-                else
-                {
-                    snapshot[i - 1]->layoutForMeasurement(
-                        this->makeLayoutContext(*snapshot[i - 1]->getMessage(),
-                                                flags, selectedChannel,
-                                                this->getLayoutWidth()));
-                    scrollFactor = 1;
-                    currentScrollLeft = snapshot[i - 1]->getHeight();
-                }
-            }
+            this->lastScrollCue_ = now;
+            const auto file = settings->chatScrollSoundFile.getValue();
+            sound->playScrollCue(file.isEmpty() ? QUrl{}
+                                                : QUrl::fromLocalFile(file));
         }
-        else
-        {
-            delta = -delta;
-            qreal scrollFactor = 1 - fmod(desired, 1);
-            qreal currentScrollLeft = std::max<qreal>(
-                0.01, int(scrollFactor * snapshot[i]->getHeight()));
-
-            for (; i < snapshotLength; i++)
-            {
-                if (delta < currentScrollLeft)
-                {
-                    desired +=
-                        scrollFactor * (qreal(delta) / currentScrollLeft);
-                    break;
-                }
-                else
-                {
-                    delta -= currentScrollLeft;
-                    desired += scrollFactor;
-                }
-
-                if (i == snapshotLength - 1)
-                {
-                    desired = snapshot.size();
-                }
-                else
-                {
-                    snapshot[i + 1]->layoutForMeasurement(
-                        this->makeLayoutContext(*snapshot[i + 1]->getMessage(),
-                                                flags, selectedChannel,
-                                                this->getLayoutWidth()));
-
-                    scrollFactor = 1;
-                    currentScrollLeft = snapshot[i + 1]->getHeight();
-                }
-            }
-        }
-
-        this->scrollBar_->revealThumb();
-        this->scrollBar_->setDesiredValue(desired, pixelDelta == 0);
     }
 }
 

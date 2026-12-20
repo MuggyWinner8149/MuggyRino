@@ -505,6 +505,7 @@ private:
     std::unordered_map<PauseReason, std::optional<SteadyClock::time_point>>
         pauses_;
     std::optional<SteadyClock::time_point> pauseEnd_;
+    SteadyClock::time_point lastScrollCue_{};
     int pauseScrollMinimumOffset_ = 0;
     int pauseScrollMaximumOffset_ = 0;
     qreal pauseScrollValueOffset_ = 0;

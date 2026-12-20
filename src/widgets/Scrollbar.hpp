@@ -42,6 +42,7 @@ public:
 
     void scrollToBottom(bool animate = false);
     void scrollToTop(bool animate = false);
+    void scrollFromWheel(qreal value, bool animate);
     bool isAtBottom() const;
 
     qreal getMaximum() const;

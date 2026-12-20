@@ -47,8 +47,12 @@ public:
     ~MiniaudioBackend() override;
 
     void play(const QUrl &sound) final;
+    void playScrollCue(const QUrl &sound) final;
 
 private:
+    void queueSound(const QUrl &sound, bool scrollCue);
+    void startScrollCue(const QUrl &sound);
+    void clearScrollCue();
 
     std::unique_ptr<ma_context> context;
 
@@ -61,6 +65,9 @@ private:
     std::vector<std::unique_ptr<ma_decoder>> defaultPingDecoders;
 
     std::vector<std::unique_ptr<ma_sound>> defaultPingSounds;
+    std::unique_ptr<ma_sound> scrollCueSound_;
+    QUrl scrollCueSource_;
+    bool scrollPingRegistered_ = false;
 
     ThreadGuard tgPlay;
 

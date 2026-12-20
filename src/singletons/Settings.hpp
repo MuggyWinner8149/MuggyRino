@@ -476,6 +476,12 @@ public:
     BoolSetting showParts = {"/behaviour/showParts", false};
     FloatSetting mouseScrollMultiplier = {"/behaviour/mouseScrollMultiplier",
                                           1.0};
+    FloatSetting trackpadScrollMultiplier = {
+        "/behaviour/trackpadScrollMultiplier", 0.0};
+    BoolSetting reverseChatScrolling = {"/behaviour/reverseChatScrolling",
+                                        false};
+    BoolSetting playChatScrollSound = {"/behaviour/playChatScrollSound", false};
+    QStringSetting chatScrollSoundFile = {"/behaviour/chatScrollSoundFile", {}};
     BoolSetting autoCloseUserPopup = {"/behaviour/autoCloseUserPopup", true};
     BoolSetting autoCloseThreadPopup = {"/behaviour/autoCloseThreadPopup",
                                         false};

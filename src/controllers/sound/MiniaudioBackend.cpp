@@ -23,6 +23,7 @@ namespace {
 using namespace chatterino;
 
 constexpr const auto STOP_AFTER_DURATION = std::chrono::seconds(30);
+constexpr const auto SCROLL_PING_RESOURCE = "muggyrino-scroll-ping.wav";
 
 void miniaudioLogCallback(void *userData, ma_uint32 level, const char *pMessage)
 {
@@ -224,6 +225,7 @@ MiniaudioBackend::~MiniaudioBackend()
 
     boost::asio::post(this->ioContext, [this] {
         this->sleepTimer.cancel();
+        this->clearScrollCue();
         for (const auto &snd : this->defaultPingSounds)
         {
             ma_sound_uninit(snd.get());
@@ -258,6 +260,16 @@ MiniaudioBackend::~MiniaudioBackend()
 
 void MiniaudioBackend::play(const QUrl &sound)
 {
+    this->queueSound(sound, false);
+}
+
+void MiniaudioBackend::playScrollCue(const QUrl &sound)
+{
+    this->queueSound(sound, true);
+}
+
+void MiniaudioBackend::queueSound(const QUrl &sound, bool scrollCue)
+{
     if (this->state != State::Initialized)
     {
         qCWarning(chatterinoSound) << "Can't play sound, sound controller "
@@ -265,7 +277,7 @@ void MiniaudioBackend::play(const QUrl &sound)
         return;
     }
 
-    boost::asio::post(this->ioContext, [this, sound] {
+    boost::asio::post(this->ioContext, [this, sound, scrollCue] {
         static size_t i = 0;
 
         this->tgPlay.guard();
@@ -277,6 +289,13 @@ void MiniaudioBackend::play(const QUrl &sound)
             return;
         }
 
+        if (scrollCue && this->scrollCueSound_ &&
+            this->scrollCueSource_ == sound &&
+            ma_sound_is_playing(this->scrollCueSound_.get()))
+        {
+            return;
+        }
+
         auto result = ma_engine_start(this->engine.get());
         if (result != MA_SUCCESS)
         {
@@ -284,7 +303,11 @@ void MiniaudioBackend::play(const QUrl &sound)
             return;
         }
 
-        if (sound.isLocalFile())
+        if (scrollCue)
+        {
+            this->startScrollCue(sound);
+        }
+        else if (sound.isLocalFile())
         {
             auto soundPath = sound.toLocalFile();
             result = ma_engine_play_sound(this->engine.get(),
@@ -328,6 +351,74 @@ void MiniaudioBackend::play(const QUrl &sound)
             });
         }
     });
+}
+
+void MiniaudioBackend::startScrollCue(const QUrl &sound)
+{
+    if (!this->scrollCueSound_ || this->scrollCueSource_ != sound)
+    {
+        this->clearScrollCue();
+        auto cue = std::make_unique<ma_sound>();
+        constexpr ma_uint32 flags =
+            MA_SOUND_FLAG_NO_PITCH | MA_SOUND_FLAG_NO_SPATIALIZATION;
+        ma_result result;
+        if (sound.isLocalFile())
+        {
+            const auto file = sound.toLocalFile().toStdWString();
+            result = ma_sound_init_from_file_w(this->engine.get(), file.c_str(),
+                                               flags | MA_SOUND_FLAG_STREAM,
+                                               nullptr, nullptr, cue.get());
+        }
+        else
+        {
+            if (!this->scrollPingRegistered_)
+            {
+                result = ma_resource_manager_register_encoded_data(
+                    ma_engine_get_resource_manager(this->engine.get()),
+                    SCROLL_PING_RESOURCE, this->defaultPingData.constData(),
+                    static_cast<size_t>(this->defaultPingData.size()));
+                if (result != MA_SUCCESS)
+                {
+                    qCWarning(chatterinoSound)
+                        << "Could not load the built-in scroll sound:" << result;
+                    return;
+                }
+                this->scrollPingRegistered_ = true;
+            }
+            result = ma_sound_init_from_file(
+                this->engine.get(), SCROLL_PING_RESOURCE,
+                flags | MA_SOUND_FLAG_DECODE, nullptr, nullptr, cue.get());
+        }
+        if (result != MA_SUCCESS)
+        {
+            qCWarning(chatterinoSound) << "Could not load the scroll sound:"
+                                       << result;
+            return;
+        }
+        if (!sound.isLocalFile())
+        {
+            ma_sound_set_volume(cue.get(), 0.25F);
+        }
+        this->scrollCueSource_ = sound;
+        this->scrollCueSound_ = std::move(cue);
+    }
+
+    ma_sound_seek_to_pcm_frame(this->scrollCueSound_.get(), 0);
+    const auto result = ma_sound_start(this->scrollCueSound_.get());
+    if (result != MA_SUCCESS)
+    {
+        qCWarning(chatterinoSound) << "Could not play the scroll sound:"
+                                   << result;
+    }
+}
+
+void MiniaudioBackend::clearScrollCue()
+{
+    if (this->scrollCueSound_)
+    {
+        ma_sound_uninit(this->scrollCueSound_.get());
+        this->scrollCueSound_.reset();
+    }
 }
 
 }
