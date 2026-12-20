@@ -1132,6 +1132,7 @@ void SplitHeader::initializeLayout()
     this->dropdownButton_ =
         new DrawnButton(DrawnButton::Symbol::Kebab, {}, this);
     this->dropdownButton_->setAccessibleName("Split menu");
+    this->dropdownButton_->setMenuPopupDelay(0);
 
     /// XXX: this never gets disconnected
     QObject::connect(this->dropdownButton_, &Button::leftMousePress, this,
@@ -1286,12 +1287,12 @@ void SplitHeader::initializeLayout()
 
     getSettings()->customURIScheme.connect(
         [this] {
-            if (auto *const drop = this->dropdownButton_)
+            if (auto *const drop = this->dropdownButton_; drop && drop->menu())
             {
                 drop->setMenu(this->createMainMenu());
             }
         },
-        this->managedConnections_);
+        this->managedConnections_, false);
 
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -1925,13 +1926,27 @@ void SplitHeader::addChatAppearanceMenu(QMenu &menu)
 {
     const auto addForm = [&](const QString &title, bool pinnedOnly) {
         auto *submenu = menu.addMenu(title);
-        auto *editorAction = new QWidgetAction(submenu);
-        auto *editor =
-            new ChatAppearanceEditor(this->split_, submenu, {}, pinnedOnly);
-        QObject::connect(submenu, &QMenu::aboutToShow, editor,
-                         &ChatAppearanceEditor::sync);
-        editorAction->setDefaultWidget(editor);
-        submenu->addAction(editorAction);
+        submenu->addAction(title)->setEnabled(false);
+        QObject::connect(
+            submenu, &QMenu::aboutToShow, submenu,
+            [submenu, split = QPointer<Split>(this->split_), pinnedOnly,
+             editor = QPointer<ChatAppearanceEditor>()]() mutable {
+                if (!split)
+                {
+                    return;
+                }
+                if (editor)
+                {
+                    editor->sync();
+                    return;
+                }
+                submenu->clear();
+                auto *action = new QWidgetAction(submenu);
+                editor = new ChatAppearanceEditor(split, submenu, {},
+                                                   pinnedOnly);
+                action->setDefaultWidget(editor);
+                submenu->addAction(action);
+            });
     };
     addForm("Customize this chat", false);
     auto *transfer = menu.addMenu(QStringLiteral("Copy or paste chat look"));

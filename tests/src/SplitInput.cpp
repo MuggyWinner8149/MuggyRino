@@ -45,6 +45,7 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QString>
 #include <QToolButton>
@@ -410,9 +411,22 @@ TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)
         return button->accessibleName() == "Split menu";
     });
     ASSERT_NE(menuButton, buttons.end());
-    (*menuButton)->leftMousePress();
+    auto *button = *menuButton;
+    EXPECT_EQ(button->menu(), nullptr);
+    const QPoint local{2, 2};
+    const auto global = button->mapToGlobal(local);
+    QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, global,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(button, &press);
+    QCoreApplication::sendEvent(button, &release);
+    ASSERT_NE(button->menu(), nullptr);
+    QCoreApplication::processEvents();
+    EXPECT_TRUE(button->menu()->isVisible());
+    button->menu()->close();
 
-    const auto actions = (*menuButton)->menu()->actions();
+    const auto actions = button->menu()->actions();
     const auto item = std::ranges::find_if(actions, [](const auto *action) {
         return action->text() == "Customize this chat";
     });
@@ -420,7 +434,12 @@ TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)
     auto *submenu = (*item)->menu();
     ASSERT_NE(submenu, nullptr);
     ASSERT_EQ(submenu->actions().size(), 1);
-    auto *widgetAction = qobject_cast<QWidgetAction *>(submenu->actions().front());
+    EXPECT_EQ(qobject_cast<QWidgetAction *>(submenu->actions().front()), nullptr);
+    submenu->popup(QPoint{16, 16});
+    QCoreApplication::processEvents();
+    ASSERT_EQ(submenu->actions().size(), 1);
+    auto *widgetAction =
+        qobject_cast<QWidgetAction *>(submenu->actions().front());
     ASSERT_NE(widgetAction, nullptr);
     auto *editor = widgetAction->defaultWidget();
     ASSERT_NE(editor, nullptr);
@@ -441,8 +460,6 @@ TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)
         combo->activated(index);
     };
 
-    submenu->popup(QPoint{16, 16});
-    QCoreApplication::processEvents();
     ASSERT_TRUE(editor->isVisible());
     choose(control("Chat text size"), 130);
     choose(control("Control icon size"), 80);
@@ -483,7 +500,33 @@ TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)
     EXPECT_EQ(split.chatAppearance(), ChatAppearance{});
     EXPECT_EQ(sameChat.chatAppearance(), ChatAppearance{});
     EXPECT_TRUE(mockApplication.settings.chatAppearance.getValue().empty());
+
+    const auto pinButtons = editor->findChildren<QToolButton *>();
+    const auto pinText = std::ranges::find_if(pinButtons, [](const auto *button) {
+        return button->accessibleName() == "Pin Chat text size";
+    });
+    ASSERT_NE(pinText, pinButtons.end());
+    (*pinText)->click();
     submenu->close();
+    button->leftMousePress();
+    const auto reopenedActions = button->menu()->actions();
+    const auto pinned = std::ranges::find_if(reopenedActions, [](const auto *action) {
+        return action->text() == "Pinned appearance controls";
+    });
+    ASSERT_NE(pinned, reopenedActions.end());
+    auto *pinnedMenu = (*pinned)->menu();
+    ASSERT_NE(pinnedMenu, nullptr);
+    ASSERT_EQ(pinnedMenu->actions().size(), 1);
+    EXPECT_EQ(qobject_cast<QWidgetAction *>(pinnedMenu->actions().front()),
+              nullptr);
+    pinnedMenu->popup(QPoint{16, 16});
+    QCoreApplication::processEvents();
+    auto *pinnedAction =
+        qobject_cast<QWidgetAction *>(pinnedMenu->actions().front());
+    ASSERT_NE(pinnedAction, nullptr);
+    EXPECT_EQ(pinnedAction->defaultWidget()->findChildren<QComboBox *>().size(),
+              2);
+    pinnedMenu->close();
 }
 
 TEST(SplitAppearanceTest, LayersScopesAndKeepsReadingViewTemporary)
@@ -534,10 +577,19 @@ TEST(SplitAppearanceTest, FeaturedToolsUseThePaletteOrderAndOpenTheControl)
     ASSERT_FALSE(top.actions().isEmpty());
     auto *featured = top.actions().front()->menu();
     ASSERT_NE(featured, nullptr);
+    ASSERT_EQ(featured->actions().size(), 1);
+    featured->popup(QPoint{16, 16});
+    QCoreApplication::processEvents();
     ASSERT_GE(featured->actions().size(), 2);
     EXPECT_EQ(featured->actions().at(0)->text(), u"Saved Messages"_s);
     EXPECT_EQ(featured->actions().at(1)->text(), u"Chat text size…"_s);
-    featured->actions().at(1)->trigger();
+    featured->close();
+    ASSERT_TRUE(movePaletteFavorite(profile, u"builtin:chat-text-size"_s, -1));
+    featured->popup(QPoint{16, 16});
+    QCoreApplication::processEvents();
+    EXPECT_EQ(featured->actions().at(0)->text(), u"Chat text size…"_s);
+    featured->actions().at(0)->trigger();
+    featured->close();
     auto *editor = window.findChild<QDialog *>();
     ASSERT_NE(editor, nullptr);
     EXPECT_EQ(editor->windowTitle(), u"Chat text size"_s);

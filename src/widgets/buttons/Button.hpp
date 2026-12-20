@@ -56,6 +56,7 @@ public:
     [[nodiscard]] QMenu *menu() const;
 
     void setMenu(std::unique_ptr<QMenu> menu);
+    void setMenuPopupDelay(int milliseconds);
 
     void enableDrops(const std::vector<QString> &acceptedDropMimes_);
 
@@ -117,6 +118,7 @@ private:
     double hoverMultiplier_ = 0.0;
 
     std::unique_ptr<QMenu> menu_;
+    int menuPopupDelayMs_ = 80;
 
     QTimer effectTimer_;
     std::vector<ClickEffect> clickEffects_;

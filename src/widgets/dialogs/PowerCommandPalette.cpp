@@ -691,17 +691,10 @@ QString runPowerCommandHotkey(Window *window, const QString &id)
     return result;
 }
 
-void addFeaturedToolsMenu(QMenu &parent, Split *split)
+namespace {
+
+void populateFeaturedTools(QMenu *menu, const CommandContext &context)
 {
-    auto *window = qobject_cast<Window *>(split->window());
-    if (!window)
-    {
-        return;
-    }
-    auto *menu = parent.addMenu(u"Featured Tools"_s);
-    menu->setToolTipsVisible(true);
-    const CommandContext context{window, split,
-                                 split->getChannelView().selectedMessageForCommand()};
     auto pins = loadPaletteFavorites(commandDirectory());
     auto entries = builtInTools(context);
     if (pins)
@@ -740,7 +733,7 @@ void addFeaturedToolsMenu(QMenu &parent, Split *split)
             const auto error = entry->command ? checkContext(*entry->command, context)
                                               : QString{};
             auto *action = menu->addAction(
-                entry->label, split, [context, tool = *entry] {
+                entry->label, context.split, [context, tool = *entry] {
                     if (!context.window || (tool.needsSplit && !context.split))
                     {
                         return;
@@ -768,13 +761,42 @@ void addFeaturedToolsMenu(QMenu &parent, Split *split)
     {
         menu->addSeparator();
     }
-    auto *manage = menu->addAction(u"Manage featured tools…"_s, split, [context] {
-        if (context.window && context.split)
-        {
-            showPowerCommandPalette(context.window, context.message, context.split);
-        }
-    });
+    auto *manage = menu->addAction(
+        u"Manage featured tools…"_s, context.split, [context] {
+            if (context.window && context.split)
+            {
+                showPowerCommandPalette(context.window, context.message,
+                                        context.split);
+            }
+        });
     manage->setToolTip(u"Pin tools in the Command Palette and move them up or down."_s);
+}
+
+}  // namespace
+
+void addFeaturedToolsMenu(QMenu &parent, Split *split)
+{
+    auto *window = qobject_cast<Window *>(split->window());
+    if (!window)
+    {
+        return;
+    }
+    auto *menu = parent.addMenu(u"Featured Tools"_s);
+    menu->setToolTipsVisible(true);
+    menu->addAction(u"Manage featured tools…"_s)->setEnabled(false);
+    QObject::connect(
+        menu, &QMenu::aboutToShow, menu,
+        [menu, window = QPointer<Window>(window),
+         split = QPointer<Split>(split)] {
+            if (!window || !split)
+            {
+                return;
+            }
+            menu->clear();
+            populateFeaturedTools(
+                menu, {window, split,
+                       split->getChannelView().selectedMessageForCommand()});
+        });
     parent.addSeparator();
 }
 

@@ -127,6 +127,11 @@ void Button::setMenu(std::unique_ptr<QMenu> menu)
         }));
 }
 
+void Button::setMenuPopupDelay(int milliseconds)
+{
+    this->menuPopupDelayMs_ = milliseconds;
+}
+
 void Button::enableDrops(const std::vector<QString> &acceptedDropMimes_)
 {
     this->setAcceptDrops(true);
@@ -239,7 +244,7 @@ void Button::mousePressEvent(QMouseEvent *event)
 
             if (this->menu_ && !menuWasVisible)
             {
-                QTimer::singleShot(80, this, [this] {
+                QTimer::singleShot(this->menuPopupDelayMs_, this, [this] {
                     this->showMenu();
                 });
                 this->leftMouseButtonDown_ = false;
