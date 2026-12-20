@@ -1,0 +1,12 @@
+{
+    "version": 1,
+    "badges": [
+        {
+            "id": "muggyrino-project",
+            "name": "MuggyRino",
+            "description": "Project idea by MuggyWinner8149",
+            "image_url": "https://raw.githubusercontent.com/MuggyWinner8149/MuggyRino/main/resources/icon.png",
+            "active_userids": ["709667310"]
+        }
+    ]
+}

@@ -24,6 +24,7 @@
 #include "messages/MessageElement.hpp"
 #include "messages/MessageThread.hpp"
 #include "providers/badgehq/BadgeHQBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "providers/bluzyrino/BluzyrinoBadges.hpp"
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/bttv/BttvEmotes.hpp"
@@ -3679,8 +3680,22 @@ void MessageBuilder::appendUserBadges(Communi::TagsRef tags,
                                       const QString &userID, bool isCurrentUser)
 {
     const auto firstVanityBadge = this->message().elements.size();
+    const auto revision = chatbadges::revision();
     this->appendTwitchBadges(tags, twitchChannel);
+    this->appendCommunityBadges(twitchChannel, userID, isCurrentUser);
+    this->applyVanityBadgeLayout(userID, firstVanityBadge);
+    this->message().twitchBadgeBlock = Message::TwitchBadgeBlock{
+        firstVanityBadge, this->message().elements.size(), revision};
+}
 
+void MessageBuilder::appendCommunityBadges(const TwitchChannel *twitchChannel,
+                                           const QString &userID,
+                                           bool isCurrentUser)
+{
+    if (userID.isEmpty())
+    {
+        return;
+    }
     this->appendChatterinoBadges(userID);
     this->appendFfzBadges(twitchChannel, userID);
     this->appendFfzApBadge(userID);
@@ -3692,7 +3707,58 @@ void MessageBuilder::appendUserBadges(Communi::TagsRef tags,
     this->appendMoltorinoBadges(userID);
     this->appendSeventvBadges(userID);
     this->appendHomiesBadges(userID, isCurrentUser);
-    this->applyVanityBadgeLayout(userID, firstVanityBadge);
+    if (const auto *provider = getApp()->getCommunityBadges())
+    {
+        if (const auto badge = provider->streamNookBadge(userID))
+        {
+            this->emplace<BadgeElement>(badge, MessageElementFlag::BadgeStreamNook);
+            this->message().externalBadges.push_back(badge->name.string);
+        }
+        if (const auto badge = provider->muggyRinoBadge(userID))
+        {
+            this->emplace<BadgeElement>(badge, MessageElementFlag::BadgeMuggyRino);
+            this->message().externalBadges.push_back(badge->name.string);
+        }
+    }
+}
+
+std::vector<std::unique_ptr<MessageElement>> MessageBuilder::refreshTwitchBadges(
+    const Message &source)
+{
+    if (!source.twitchBadgeBlock)
+    {
+        return {};
+    }
+    MessageBuilder builder;
+    auto *app = getApp();
+    const auto channel = app->getTwitch()->getChannelOrEmpty(source.channelName);
+    const auto *twitchChannel = dynamic_cast<const TwitchChannel *>(channel.get());
+    if (twitchChannel && source.sharedChatSourceId.isEmpty())
+    {
+        const std::unordered_map<QString, QString> infos(
+            source.twitchBadgeInfos.begin(), source.twitchBadgeInfos.end());
+        appendBadges(&builder, source.twitchBadges, infos, twitchChannel);
+    }
+    else
+    {
+        // The original Twitch artwork carries the source of shared-room badges.
+        const auto &block = *source.twitchBadgeBlock;
+        for (size_t index = block.begin; index < block.end; ++index)
+        {
+            const auto &element = source.elements[index];
+            const auto *badge = dynamic_cast<const BadgeElement *>(element.get());
+            if (badge && (badge->twitchBadgeSetID() || element->getFlags().has(
+                        MessageElementFlag::BadgeSharedChannel)))
+            {
+                builder.message().elements.push_back(element->clone());
+            }
+        }
+    }
+    const auto account = app->getAccounts()->twitch.getCurrent();
+    builder.appendCommunityBadges(twitchChannel, source.userID,
+                                  account && account->getUserId() == source.userID);
+    builder.applyVanityBadgeLayout(source.userID, 0);
+    return std::move(builder.message().elements);
 }
 
 void MessageBuilder::appendChatterinoBadges(const QString &userID)
@@ -3851,7 +3917,7 @@ void MessageBuilder::applyVanityBadgeLayout(const QString &userID,
                      });
 }
 
-void MessageBuilder::appendFfzBadges(TwitchChannel *twitchChannel,
+void MessageBuilder::appendFfzBadges(const TwitchChannel *twitchChannel,
                                      const QString &userID)
 {
     for (const auto &badge : getApp()->getFfzBadges()->getUserBadges({userID}))

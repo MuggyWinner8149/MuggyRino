@@ -415,6 +415,12 @@ public:
     BoolSetting showBadgesJilChat = {"/appearance/badges/jilchat", true};
     BoolSetting showBadgesWydios = {"/appearance/badges/wydios", false}; // False because it's my self-project that not many users use
     BoolSetting showBadgesBadgeHQ = {"/appearance/badges/badgehq", true};
+    BoolSetting showBadgesStreamNook = {"/appearance/badges/streamnook", true};
+    BoolSetting showBadgesMuggyRino = {"/appearance/badges/muggyrino", true};
+    FloatSetting muggyBadgeScale = {"/appearance/badges/muggyrinoScale", 1.F};
+    QStringSetting personalMuggyBadgeUser = {"/muggyrino/personalBadge/user", {}};
+    QStringSetting personalMuggyBadgeLabel = {"/muggyrino/personalBadge/label", {}};
+    QStringSetting personalMuggyBadgeImage = {"/muggyrino/personalBadge/image", {}};
     BoolSetting useCustomFfzModeratorBadges = {
         "/appearance/badges/useCustomFfzModeratorBadges", true};
     BoolSetting useCustomFfzVipBadges = {

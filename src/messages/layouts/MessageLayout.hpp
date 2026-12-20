@@ -13,10 +13,12 @@
 
 #include <cinttypes>
 #include <memory>
+#include <vector>
 
 namespace chatterino {
 
 struct Message;
+class MessageElement;
 using MessagePtr = std::shared_ptr<const Message>;
 
 struct Selection;
@@ -104,6 +106,8 @@ private:
     QPixmap *ensureBuffer(QPainter &painter, qreal width, bool clear);
 
     const MessagePtr message_;
+    std::vector<std::unique_ptr<MessageElement>> refreshedBadges_;
+    std::uint64_t refreshedBadgeRevision_ = 0;
     std::unique_ptr<MessageLayoutContainer> container_;
     std::unique_ptr<QPixmap> buffer_;
     bool bufferValid_ = false;

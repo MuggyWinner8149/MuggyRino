@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "providers/ffz/FfzBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "Application.hpp"
 #include "common/network/NetworkRequest.hpp"
@@ -162,6 +163,8 @@ void FfzBadges::load()
                     }
                 }
             }
+            lock.unlock();
+            chatbadges::notifyChanged();
         })
         .execute();
 }

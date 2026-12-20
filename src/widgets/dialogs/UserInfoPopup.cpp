@@ -31,6 +31,7 @@
 #include "providers/bluzyrino/BluzyrinoBadges.hpp"
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/chatterino/ChatterinoBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffzap/FfzApBadges.hpp"
 #include "providers/homies/HomiesBadges.hpp"
@@ -437,6 +438,10 @@ public:
     {
         this->hideTooltip();
         this->badges_ = std::move(badges);
+        this->hasMuggyBadge_ = std::ranges::any_of(
+            this->badges_, [](const Badge &badge) {
+                return badge.flags.has(MessageElementFlag::BadgeMuggyRino);
+            });
         this->syncHeight();
         this->update();
     }
@@ -596,9 +601,9 @@ protected:
         }
 
         QPainter painter(this);
-        const auto height = this->badgeSize();
         const auto spacing = this->badgeSpacing();
-        auto y = (this->rowHeight() - height) / 2;
+        const auto rowHeight = this->rowHeight();
+        auto rowTop = 0;
         auto x = 0;
 
         for (const auto &badge : this->badges_)
@@ -607,9 +612,11 @@ protected:
             if (x > 0 && x + width > this->width())
             {
                 x = 0;
-                y += this->rowHeight();
+                rowTop += rowHeight;
             }
 
+            const auto height = this->badgeSize(&badge);
+            const auto y = rowTop + (rowHeight - height) / 2;
             const auto image = badge.emote->images.getImageOrLoaded(
                 this->scale() * this->devicePixelRatioF(),
                 ImageSet::ScaleMode::Exact);
@@ -632,7 +639,8 @@ protected:
                 }
                 painter.setRenderHint(
                     QPainter::SmoothPixmapTransform,
-                    badge.flags.has(MessageElementFlag::BadgeMoltorino));
+                    badge.flags.hasAny({MessageElementFlag::BadgeMoltorino,
+                                        MessageElementFlag::BadgeMuggyRino}));
                 painter.drawPixmap(QRectF(x, y, width, height), *pixmap,
                                    pixmap->rect());
             }
@@ -680,9 +688,13 @@ private:
     static constexpr int LOGICAL_PREFERRED_WIDTH = 420;
     static constexpr int TOOLTIP_IMAGE_SIZE = 72;
 
-    int badgeSize() const
+    int badgeSize(const Badge *badge = nullptr) const
     {
-        return std::max(1, qRound(LOGICAL_BADGE_SIZE * this->scale()));
+        const auto multiplier =
+            badge && badge->flags.has(MessageElementFlag::BadgeMuggyRino)
+                ? chatbadges::muggyBadgeSizeMultiplier()
+                : 1.F;
+        return std::max(1, qRound(LOGICAL_BADGE_SIZE * this->scale() * multiplier));
     }
 
     int badgeSpacing() const
@@ -692,7 +704,10 @@ private:
 
     int rowHeight() const
     {
-        return std::max(1, qRound(LOGICAL_ROW_HEIGHT * this->scale()));
+        const auto extra = this->hasMuggyBadge_ ?
+            LOGICAL_BADGE_SIZE *
+                (std::max(1.F, chatbadges::muggyBadgeSizeMultiplier()) - 1.F) : 0.F;
+        return std::max(1, qRound((LOGICAL_ROW_HEIGHT + extra) * this->scale()));
     }
 
     int badgesWidth() const
@@ -722,17 +737,16 @@ private:
         const auto sourceSize = image->size();
         if (sourceSize.width() <= 0 || sourceSize.height() <= 0)
         {
-            return this->badgeSize();
+            return this->badgeSize(&badge);
         }
 
         return std::max(
-            1, qRound(this->badgeSize() * sourceSize.width() /
+            1, qRound(this->badgeSize(&badge) * sourceSize.width() /
                       sourceSize.height()));
     }
 
     std::optional<size_t> badgeIndexAt(const QPoint &position) const
     {
-        const auto height = this->badgeSize();
         const auto rowHeight = this->rowHeight();
         if (position.x() < 0 || position.y() < 0 ||
             position.y() >= this->height())
@@ -740,16 +754,19 @@ private:
             return std::nullopt;
         }
 
-        auto y = (rowHeight - height) / 2;
+        auto rowTop = 0;
         auto x = 0;
         for (size_t index = 0; index < this->badges_.size(); ++index)
         {
-            const auto width = this->badgeWidth(this->badges_[index]);
+            const auto &badge = this->badges_[index];
+            const auto width = this->badgeWidth(badge);
             if (x > 0 && x + width > this->width())
             {
                 x = 0;
-                y += rowHeight;
+                rowTop += rowHeight;
             }
+            const auto height = this->badgeSize(&badge);
+            const auto y = rowTop + (rowHeight - height) / 2;
             if (position.x() >= x && position.x() < x + width &&
                 position.y() >= y && position.y() < y + height)
             {
@@ -761,6 +778,7 @@ private:
     }
 
     std::vector<Badge> badges_;
+    bool hasMuggyBadge_ = false;
     TooltipWidget *tooltipWidget_ = nullptr;
     std::optional<size_t> hoveredIndex_;
 };
@@ -2853,6 +2871,12 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     this->signalHolder_.managedConnect(
         getApp()->getWindows()->wordFlagsChanged,
         [this] { this->refreshIdentityBadges(); });
+    this->signalHolder_.managedConnect(chatbadges::changed(), [this] {
+        if (this->isVisible())
+        {
+            this->refreshIdentityBadges();
+        }
+    });
     if (auto *provider = getApp()->getFfzApBadges())
     {
         this->signalHolder_.managedConnect(
@@ -7569,7 +7593,14 @@ void UserInfoPopup::refreshIdentityBadges()
                         tooltip = QStringLiteral("%1 (%2)")
                                       .arg(tooltip, sourceName);
                     }
-                    appendBadge(emote, usercardTwitchBadgeFlag(badge), std::move(tooltip));
+                    const auto flag = usercardTwitchBadgeFlag(badge);
+                    BadgeElement descriptor(emote, flag);
+                    descriptor.setTwitchBadge(badge.key_, badge.value_);
+                    appendBadge(emote, flag, chatbadges::tooltip(
+                        descriptor, std::move(tooltip),
+                        sourceName.isEmpty() && badgeRoom ? badgeRoom->getName()
+                                                          : QString{},
+                        MessagePlatform::AnyOrTwitch));
                 };
 
                 if (identityMessage->sharedChatSourceBadges)
@@ -7625,101 +7656,29 @@ void UserInfoPopup::refreshIdentityBadges()
                                              : identityMessage->userID;
                 if (!userID.isEmpty())
                 {
-                    if (const auto badge =
-                            getApp()->getChatterinoBadges()->getBadge({userID}))
+                    if (!getApp()->isTest())
                     {
-                        appendBadge(*badge,
-                                    MessageElementFlag::BadgeChatterino);
+                        getApp()->getSeventvBadges()->requestTwitchUserBadge(userID);
                     }
-                    for (const auto &badge :
-                         getApp()->getFfzBadges()->getUserBadges({userID}))
+                    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+                    MessageBuilder builder;
+                    builder.appendCommunityBadges(
+                        twitchChannel, userID,
+                        account && account->getUserId() == userID);
+                    for (const auto &element : builder.message().elements)
                     {
-                        appendBadge(badge.emote, MessageElementFlag::BadgeFfz,
-                                    {}, badge.color);
-                    }
-                    for (const auto &badge :
-                         twitchChannel->ffzChannelBadges(userID))
-                    {
-                        appendBadge(badge.emote, MessageElementFlag::BadgeFfz,
-                                    {}, badge.color);
-                    }
-                    if (auto *provider = getApp()->getFfzApBadges())
-                    {
-                        if (const auto badge = provider->getBadge({userID}))
+                        const auto *badge = dynamic_cast<const BadgeElement *>(element.get());
+                        if (!badge)
                         {
-                            appendBadge(badge->emote,
-                                        MessageElementFlag::BadgeFfzAp, {},
-                                        badge->color);
+                            continue;
                         }
-                    }
-                    if (const auto badge =
-                            getApp()->getBttvBadges()->getBadge({userID}))
-                    {
-                        appendBadge(*badge, MessageElementFlag::BadgeBttv);
-                    }
-                    if (auto *provider = getApp()->getBluzyrinoBadges())
-                    {
-                        for (const auto &badge : provider->getBadges({userID}))
-                        {
-                            appendBadge(badge,
-                                        MessageElementFlag::BadgeBluzyrino);
-                        }
-                    }
-                    if (auto *provider = getApp()->getJilChatBadges())
-                    {
-                        for (const auto &badge : provider->getBadges({userID}))
-                        {
-                            appendBadge(badge,
-                                        MessageElementFlag::BadgeJilChat);
-                        }
-                    }
-                    if (auto *provider = getApp()->getWydiosBadges())
-                    {
-                        for (const auto &badge : provider->getBadges({userID}))
-                        {
-                            appendBadge(badge,
-                                        MessageElementFlag::BadgeWydios);
-                        }
-                    }
-                    if (auto *provider = getApp()->getBadgeHQBadges())
-                    {
-                        for (const auto &badge : provider->getBadges({userID}))
-                        {
-                            appendBadge(badge,
-                                        MessageElementFlag::BadgeBadgeHQ);
-                        }
-                    }
-                    if (auto *provider =
-                            getApp()->getMoltorinoSupporterBadges())
-                    {
-                        for (const auto &badge : provider->getBadges(userID))
-                        {
-                            if (!badge.emote)
-                            {
-                                continue;
-                            }
-                            appendBadge(badge.emote,
-                                        MessageElementFlag::BadgeMoltorino);
-
-                            break;
-                        }
-                    }
-                    if (const auto badge =
-                            getApp()->getSeventvBadges()->getBadge({userID}))
-                    {
-                        appendBadge(*badge, MessageElementFlag::BadgeSevenTV);
-                    }
-                    if (auto *provider = getApp()->getHomiesBadges())
-                    {
-                        const auto assigned = provider->getBadges(userID);
-                        for (size_t index = 0; index < assigned.size(); ++index)
-                        {
-                            appendBadge(
-                                assigned[index],
-                                index == 0
-                                    ? MessageElementFlag::BadgeHomiesCustom
-                                    : MessageElementFlag::BadgeHomiesSupporter);
-                        }
+                        const auto *ffz = dynamic_cast<const FfzBadgeElement *>(badge);
+                        appendBadge(
+                            badge->getEmote(),
+                            static_cast<MessageElementFlag>(badge->getFlags().value()),
+                            chatbadges::tooltip(*badge, badge->getTooltip(), {},
+                                                MessagePlatform::AnyOrTwitch),
+                            ffz ? ffz->getColor() : QColor{});
                     }
                 }
             }
@@ -7746,9 +7705,12 @@ void UserInfoPopup::refreshIdentityBadges()
                     dynamic_cast<const TikTokBadgeElement *>(badge);
                 const auto *ffzBadge =
                     dynamic_cast<const FfzBadgeElement *>(badge);
-                badges.push_back({badge->getEmote(), badge->getTooltip(), flags,
-                                  tiktokBadge ? tiktokBadge->artwork() : nullptr,
-                                  ffzBadge ? ffzBadge->getColor() : QColor{}});
+                badges.push_back({
+                    badge->getEmote(),
+                    chatbadges::tooltip(*badge, badge->getTooltip(), {},
+                                        identityMessage->platform),
+                    flags, tiktokBadge ? tiktokBadge->artwork() : nullptr,
+                    ffzBadge ? ffzBadge->getColor() : QColor{}});
             }
         }
     }

@@ -1,4 +1,5 @@
 #include "providers/badgehq/BadgeHQBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
@@ -215,6 +216,7 @@ void BadgeHQBadges::requestBadges()
                 return;
             }
             this->lastPayload_ = payload;
+            chatbadges::notifyChanged();
             this->badgesUpdated.invoke();
         })
         .onError([](const NetworkResult &result) {

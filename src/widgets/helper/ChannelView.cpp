@@ -29,6 +29,7 @@
 #include "messages/MessageElement.hpp"
 #include "messages/MessageThread.hpp"
 #include "providers/colors/ColorProvider.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "providers/emoji/Emojis.hpp"
 #include "providers/kick/KickAccount.hpp"
 #include "providers/kick/KickApi.hpp"
@@ -6870,6 +6871,7 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
     }
 
     auto *element = &hoverLayoutElement->getCreator();
+    const auto *badgeElement = dynamic_cast<const BadgeElement *>(element);
     bool isLinkValid = hoverLayoutElement->getLink().isValid();
     const auto *emoteElement = dynamic_cast<const EmoteElement *>(element);
     const auto *layeredEmoteElement =
@@ -6881,6 +6883,14 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
     if (tooltip.isEmpty())
     {
         tooltip = element->getTooltip();
+        if (badgeElement)
+        {
+            const auto *message = layout->getMessage();
+            tooltip = chatbadges::tooltip(
+                *badgeElement, std::move(tooltip),
+                message->sharedChatSourceId.isEmpty() ? message->channelName : QString{},
+                message->platform);
+        }
     }
     bool isPaintTooltip = false;
     if (tooltip.isEmpty())
@@ -6895,14 +6905,13 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
 
     if (tooltip.isEmpty() ||
         (!isFragmentTooltip && !isPaintTooltip && isLinkValid && isNotEmote &&
-         !getSettings()->linkInfoTooltip))
+         !badgeElement && !getSettings()->linkInfoTooltip))
     {
         this->hideTooltip();
     }
     else
     {
         auto *tooltipWidget = this->ensureTooltipWidget();
-        const auto *badgeElement = dynamic_cast<const BadgeElement *>(element);
 
         if (isFragmentTooltip)
         {

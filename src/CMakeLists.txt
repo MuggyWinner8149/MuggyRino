@@ -445,6 +445,8 @@ set(SOURCE_FILES
 
         providers/bluzyrino/BluzyrinoBadges.cpp
         providers/bluzyrino/BluzyrinoBadges.hpp
+        providers/community/CommunityBadges.cpp
+        providers/community/CommunityBadges.hpp
         providers/bttv/BttvBadges.cpp
         providers/bttv/BttvBadges.hpp
         providers/bttv/BttvEmotes.cpp

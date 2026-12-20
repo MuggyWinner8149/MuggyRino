@@ -16,6 +16,7 @@
 #include "messages/layouts/MessageLayoutContext.hpp"
 #include "messages/layouts/MessageLayoutElement.hpp"
 #include "messages/Message.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "providers/emoji/Emojis.hpp"
 #include "providers/pronouns/Pronouns.hpp"
 #include "providers/seventv/SeventvPaints.hpp"
@@ -1313,7 +1314,11 @@ void BadgeElement::addToContainer(MessageLayoutContainer &container,
     }
 
     const auto baseScale = container.getScale();
-    const auto badgeScale = container.getBadgeScale();
+    auto badgeScale = container.getBadgeScale();
+    if (elementFlags.has(MessageElementFlag::BadgeMuggyRino))
+    {
+        badgeScale *= chatbadges::muggyBadgeSizeMultiplier();
+    }
     const auto badgeImageScale =
         baseScale > 0.F ? container.getImageScale() * (badgeScale / baseScale)
                         : container.getImageScale();
@@ -1327,8 +1332,13 @@ void BadgeElement::addToContainer(MessageLayoutContainer &container,
         return;
     }
 
-    container.addElement(
-        this->makeImageLayoutElement(image, image->size() * badgeScale));
+    auto size = QSizeF(image->size());
+    if (elementFlags.hasAny({MessageElementFlag::BadgeStreamNook,
+                             MessageElementFlag::BadgeMuggyRino}))
+    {
+        size.scale(18, 18, Qt::KeepAspectRatio);
+    }
+    container.addElement(this->makeImageLayoutElement(image, size * badgeScale));
 }
 
 EmotePtr BadgeElement::getEmote() const

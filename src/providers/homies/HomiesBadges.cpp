@@ -1,4 +1,5 @@
 #include "providers/homies/HomiesBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "common/Literals.hpp"
 #include "common/QLogging.hpp"
@@ -527,6 +528,7 @@ void HomiesBadges::loadHomiesBadges()
             qCDebug(chatterinoApp) << "[Homies] Loaded"
                                    << loadedCount
                                    << "badges from chatterinohomies.com";
+            chatbadges::notifyChanged();
         })
         .onError([](const NetworkResult &result) {
             qCWarning(chatterinoApp)
@@ -571,6 +573,7 @@ void HomiesBadges::loadHomiesBadges()
             qCDebug(chatterinoApp) << "[Homies] Loaded"
                                    << loadedCount
                                    << "badges from itzalex.github.io/badges";
+            chatbadges::notifyChanged();
         })
         .onError([](const NetworkResult &result) {
             qCWarning(chatterinoApp)
@@ -615,6 +618,7 @@ void HomiesBadges::loadHomiesBadges()
             qCDebug(chatterinoApp) << "[Homies] Loaded"
                                    << loadedCount
                                    << "badges from itzalex.github.io/badges2";
+            chatbadges::notifyChanged();
         })
         .onError([](const NetworkResult &result) {
             qCWarning(chatterinoApp)

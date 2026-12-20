@@ -26,6 +26,7 @@
 #include "providers/bttv/BttvEmotes.hpp"
 #include "providers/bttv/BttvLiveUpdates.hpp"
 #include "providers/bttv/liveupdates/BttvLiveUpdateMessages.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "providers/emoji/Emojis.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
@@ -1392,15 +1393,23 @@ void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
         [weak = this->weakFromThis()](auto &&modBadge) {
             if (auto shared = weak.lock())
             {
-                shared->ffzCustomModBadge_.set(
-                    std::forward<decltype(modBadge)>(modBadge));
+                if (shared->ffzCustomModBadge() != modBadge)
+                {
+                    shared->ffzCustomModBadge_.set(
+                        std::forward<decltype(modBadge)>(modBadge));
+                    chatbadges::notifyChanged();
+                }
             }
         },
         [weak = this->weakFromThis()](auto &&vipBadge) {
             if (auto shared = weak.lock())
             {
-                shared->ffzCustomVipBadge_.set(
-                    std::forward<decltype(vipBadge)>(vipBadge));
+                if (shared->ffzCustomVipBadge() != vipBadge)
+                {
+                    shared->ffzCustomVipBadge_.set(
+                        std::forward<decltype(vipBadge)>(vipBadge));
+                    chatbadges::notifyChanged();
+                }
             }
         },
         [weak = this->weakFromThis()](auto &&channelBadges) {
@@ -1409,6 +1418,7 @@ void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
                 shared->tgFfzChannelBadges_.guard();
                 shared->ffzChannelBadges_ =
                     std::forward<decltype(channelBadges)>(channelBadges);
+                chatbadges::notifyChanged();
             }
         },
         manualRefresh, cacheHit);
@@ -4286,6 +4296,7 @@ void TwitchChannel::refreshBadges()
             }
 
             shared->addTwitchBadgeSets(channelBadges);
+            chatbadges::notifyChanged();
         },
         // failureCallback
         [weak = this->weakFromThis()](auto error, const auto &message) {

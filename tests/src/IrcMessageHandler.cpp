@@ -12,6 +12,7 @@
 #include "lib/Snapshot.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Message.hpp"
+#include "messages/MessageBuilder.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/ChatterinoBadges.hpp"
 #include "mocks/DisabledStreamerMode.hpp"
@@ -666,6 +667,49 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(TestIrcMessageHandlerP, Integrity)
 {
     ASSERT_FALSE(UPDATE_SNAPSHOTS);  // make sure fixtures are actually tested
+}
+
+TEST(IrcMessageHandler, AddsLateCommunityBadgeToAnExistingMessage)
+{
+    MockApplication app;
+    auto channel = std::make_shared<TwitchChannel>("badgefixture");
+    app.twitch.mockChannels.emplace(channel->getName(), channel);
+    std::unique_ptr<Communi::IrcMessage> ircMessage(Communi::IrcMessage::fromData(
+        "@display-name=Fixture;room-id=111;user-id=222;badges=;badge-info= "
+        ":fixture!fixture@fixture.tmi.twitch.tv PRIVMSG #badgefixture :Hello",
+        nullptr));
+    ASSERT_NE(ircMessage, nullptr);
+    VectorMessageSink sink;
+    IrcMessageHandler::parseMessageInto(ircMessage.get(), sink, channel.get());
+    ASSERT_EQ(sink.messages().size(), 1);
+    const auto &message = *sink.messages().front();
+    ASSERT_TRUE(message.twitchBadgeBlock);
+    EXPECT_EQ(message.twitchBadgeBlock->begin, message.twitchBadgeBlock->end);
+    EXPECT_TRUE(MessageBuilder::refreshTwitchBadges(message).empty());
+
+    const auto badge = QJsonDocument::fromJson(R"({
+        "id": "fixture-badge",
+        "name": "Fixture Badge",
+        "tooltip": "Fixture Badge",
+        "host": {"url": "//cdn.7tv.app/badge/fixture",
+                 "files": [{"name": "1x.webp", "static_name": "1x.webp",
+                            "format": "WEBP", "width": 18, "height": 18}]}
+    })").object();
+    app.seventvBadges.registerBadge(badge);
+    ASSERT_TRUE(app.seventvBadges.assignBadgeToUserIfMissing(
+        "fixture-badge", {"222"}));
+    EXPECT_FALSE(app.seventvBadges.assignBadgeToUserIfMissing(
+        "different-badge", {"222"}));
+
+    auto refreshed = MessageBuilder::refreshTwitchBadges(message);
+    ASSERT_EQ(refreshed.size(), 1);
+    EXPECT_TRUE(refreshed.front()->getFlags().has(
+        MessageElementFlag::BadgeSevenTV));
+    EXPECT_EQ(message.twitchBadgeBlock->begin, message.twitchBadgeBlock->end);
+    EXPECT_EQ(message.messageText, "Hello");
+
+    app.seventvBadges.clearBadgeFromUser("fixture-badge", {"222"});
+    EXPECT_TRUE(MessageBuilder::refreshTwitchBadges(message).empty());
 }
 
 TEST(IrcMessageHandler, PresenceNoticesAreImmediateAndRespectSettings)

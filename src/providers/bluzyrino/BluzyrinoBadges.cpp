@@ -1,4 +1,5 @@
 #include "providers/bluzyrino/BluzyrinoBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "Application.hpp"
 #include "common/network/NetworkRequest.hpp"
@@ -212,6 +213,7 @@ void BluzyrinoBadges::requestBadges()
             {
                 file.commit();
             }
+            chatbadges::notifyChanged();
             this->badgesUpdated.invoke();
             this->scheduleRefresh(true);
         })

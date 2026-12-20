@@ -1,4 +1,5 @@
 #include "providers/wydios/WydiosBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
@@ -256,6 +257,7 @@ void WydiosBadges::requestUserBadge(const QString &userID)
                 return;
             }
 
+            chatbadges::notifyChanged();
             this->badgesUpdated.invoke();
         })
         .onError([userID](const NetworkResult &result) {

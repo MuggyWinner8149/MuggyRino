@@ -1,4 +1,5 @@
 #include "providers/moltorino/MoltorinoSupporterBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "Application.hpp"
 #include "common/Literals.hpp"
@@ -1479,6 +1480,7 @@ bool MoltorinoSupporterBadges::applyPayload(const QByteArray &payload,
                            << this->version_ << "with" << layoutCount
                            << "vanity layouts";
 
+    chatbadges::notifyChanged();
     this->badgesUpdated.invoke();
 
     return true;

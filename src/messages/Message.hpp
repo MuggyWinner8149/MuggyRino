@@ -70,6 +70,13 @@ struct Message {
 
     QStringList externalBadges;
 
+    struct TwitchBadgeBlock {
+        size_t begin;
+        size_t end;
+        std::uint64_t revision;
+    };
+    std::optional<TwitchBadgeBlock> twitchBadgeBlock;
+
     std::shared_ptr<QColor> highlightColor;
     std::shared_ptr<const std::vector<HighlightMatch>> highlightMatches;
     std::shared_ptr<const automod::ReviewItem> autoModReview;

@@ -3,7 +3,11 @@
 
 #include "widgets/dialogs/UsercardTwitchBadges.hpp"
 
+#include "messages/Emote.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "Test.hpp"
+
+#include <QJsonDocument>
 
 using namespace chatterino;
 
@@ -46,4 +50,28 @@ TEST(UsercardTwitchBadges, AcceptsOnlyTheMatchingTwitchChatter)
     message.platform = MessagePlatform::AnyOrTwitch;
     message.flags.set(MessageFlag::Whisper);
     EXPECT_FALSE(isTwitchUsercardBadgeSource(message, u"fixture", u"123"));
+}
+
+TEST(CommunityBadges, DisplaysOnlyEquippedStreamNookBadgesWithTheirSource)
+{
+    const auto catalog = QJsonDocument::fromJson(R"({
+      "badges": [
+        {"version": "a", "name": "Test <Badge>", "description": "Supporter",
+         "image_url": "https://streamnook.app/cosmetics/a.png",
+         "active_userids": ["123", "invalid-id"], "userids": ["123", "456"]},
+        {"version": "b", "name": "Wrong artwork source",
+         "image_url": "https://example.com/b.png", "active_userids": ["789"]}
+      ]
+    })").object();
+    const auto badges = chatbadges::parseStreamNook(catalog);
+    ASSERT_TRUE(badges);
+    ASSERT_EQ(badges->size(), 1);
+    ASSERT_TRUE(badges->contains("123"));
+
+    BadgeElement badge(badges->value("123"), MessageElementFlag::BadgeStreamNook);
+    const auto tooltip = chatbadges::tooltip(
+        badge, badge.getTooltip(), {}, MessagePlatform::AnyOrTwitch);
+    EXPECT_TRUE(tooltip.contains("Test &lt;Badge&gt;"));
+    EXPECT_TRUE(tooltip.contains("Supporter"));
+    EXPECT_TRUE(tooltip.contains("From StreamNook"));
 }

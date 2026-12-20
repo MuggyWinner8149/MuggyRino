@@ -19,6 +19,7 @@
 #include "controllers/spellcheck/SpellChecker.hpp"
 #include "providers/badgehq/BadgeHQBadges.hpp"
 #include "providers/bluzyrino/BluzyrinoBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/bttv/BttvEmotes.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
@@ -208,6 +209,7 @@ Application::Application(Settings &_settings, const Paths &paths,
     , jilChatBadges(new JilChatBadges)
     , wydiosBadges(new WydiosBadges)
     , badgeHQBadges(new BadgeHQBadges)
+    , communityBadges(new CommunityBadges)
     , potatCommands(new PotatCommands)
     , bttvBadges(new BttvBadges)
     , seventvBadges(new SeventvBadges)
@@ -271,6 +273,7 @@ void Application::initialize(Settings &settings, const Modes &modes,
     this->jilChatBadges->initialize();
     this->wydiosBadges->initialize();
     this->badgeHQBadges->initialize();
+    this->communityBadges->initialize();
     this->moltorinoSupporterBadges->initialize();
 
     this->bttvEmotes->loadEmotes();
@@ -821,6 +824,11 @@ BadgeHQBadges *Application::getBadgeHQBadges()
 {
     assert(this->badgeHQBadges);
     return this->badgeHQBadges.get();
+}
+
+CommunityBadges *Application::getCommunityBadges()
+{
+    return this->communityBadges.get();
 }
 
 PotatCommands *Application::getPotatCommands()

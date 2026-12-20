@@ -10,9 +10,12 @@
 #include "messages/layouts/MessageLayoutContext.hpp"
 #include "messages/layouts/MessageLayoutElement.hpp"
 #include "messages/Message.hpp"
+#include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
 #include "messages/Selection.hpp"
 #include "providers/colors/ColorProvider.hpp"
+#include "providers/community/CommunityBadges.hpp"
+#include "providers/seventv/SeventvBadges.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/StreamerMode.hpp"
 #include "singletons/ThemeCustomization.hpp"
@@ -231,6 +234,12 @@ bool MessageLayout::layoutImpl(const MessageLayoutContext &ctx,
         return false;
     }
 
+    if (retainContainer && this->message_->twitchBadgeBlock &&
+        ctx.flags.has(MessageElementFlag::BadgeSevenTV) && !getApp()->isTest())
+    {
+        getApp()->getSeventvBadges()->requestTwitchUserBadge(this->message_->userID);
+    }
+
     qreal oldHeight = this->height_;
     this->actuallyLayout(ctx);
     if (widthChanged || this->height_ != oldHeight)
@@ -295,8 +304,28 @@ void MessageLayout::actuallyLayout(const MessageLayoutContext &ctx)
     }
     bool clientMarkerAdded = false;
 
-    for (const auto &element : this->message_->elements)
+    const auto &original = this->message_->elements;
+    const auto &block = this->message_->twitchBadgeBlock;
+    const auto revision = chatbadges::revision();
+    const bool refresh = block && block->revision != revision &&
+        block->begin <= block->end && block->end <= original.size() &&
+        std::all_of(original.begin() + block->begin, original.begin() + block->end,
+                    [](const auto &element) {
+                        return element->getFlags().hasAny(MessageElementFlag::Badges);
+                    });
+    if (refresh && this->refreshedBadgeRevision_ != revision)
     {
+        this->refreshedBadges_ = MessageBuilder::refreshTwitchBadges(*this->message_);
+        this->refreshedBadgeRevision_ = revision;
+    }
+    const auto begin = refresh ? block->begin : original.size();
+    const auto oldSize = refresh ? block->end - begin : 0;
+    const auto newSize = refresh ? this->refreshedBadges_.size() : 0;
+    for (size_t index = 0; index < original.size() - oldSize + newSize; ++index)
+    {
+        const auto &element = index < begin ? original[index] :
+            index < begin + newSize ? this->refreshedBadges_[index - begin] :
+                                     original[index + oldSize - newSize];
         if (hideClientNonce)
         {
             break;
@@ -852,6 +881,8 @@ void MessageLayout::deleteCache()
     }
     this->deleteBuffer();
     this->container_.reset();
+    this->refreshedBadges_.clear();
+    this->refreshedBadgeRevision_ = 0;
 }
 
 bool MessageLayout::hasCache() const

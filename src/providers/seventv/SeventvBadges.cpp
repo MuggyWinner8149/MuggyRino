@@ -11,6 +11,8 @@
 
 #include <QJsonArray>
 
+#include <algorithm>
+
 namespace chatterino {
 
 SeventvBadges::SeventvBadges()
@@ -20,6 +22,102 @@ SeventvBadges::SeventvBadges()
                      [this] {
                          this->loadPendingBadges();
                      });
+    this->twitchLookupTimer_.setSingleShot(true);
+    QObject::connect(&this->twitchLookupTimer_, &QTimer::timeout,
+                     &this->twitchLookupTimer_,
+                     [this] { this->lookupPendingTwitchUsers(); });
+}
+
+void SeventvBadges::requestTwitchUserBadge(const QString &userID)
+{
+    if (!getSettings()->showBadgesSevenTV || userID.isEmpty() ||
+        userID.size() > 20 || this->pendingTwitchUsers_.size() >= 96 ||
+        this->hasBadgeAssignment({userID}) ||
+        !std::ranges::all_of(userID, [](QChar ch) { return ch >= u'0' && ch <= u'9'; }))
+    {
+        return;
+    }
+    if (const auto *expiry = this->twitchLookupExpiry_.object(userID);
+        expiry && *expiry > std::chrono::steady_clock::now())
+    {
+        return;
+    }
+    this->pendingTwitchUsers_.insert(userID);
+    if (!this->lookingUpTwitchUsers_ && !this->twitchLookupTimer_.isActive())
+    {
+        this->twitchLookupTimer_.start(450);
+    }
+}
+
+void SeventvBadges::lookupPendingTwitchUsers()
+{
+    if (!getSettings()->showBadgesSevenTV)
+    {
+        this->pendingTwitchUsers_.clear();
+        return;
+    }
+    QStringList users;
+    QString query = "query MuggyRinoChatBadges { users {";
+    const auto retryAt = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+    while (!this->pendingTwitchUsers_.isEmpty() && users.size() < 12)
+    {
+        const auto iter = this->pendingTwitchUsers_.begin();
+        const auto user = *iter;
+        this->pendingTwitchUsers_.erase(iter);
+        if (this->hasBadgeAssignment({user}))
+        {
+            continue;
+        }
+        query += QString("u%1: userByConnection(platform: TWITCH, platformId: \"%2\")"
+                         " { style { activeBadgeId } } ").arg(users.size()).arg(user);
+        this->twitchLookupExpiry_.insert(user, new auto(retryAt));
+        users.push_back(user);
+    }
+    if (users.isEmpty())
+    {
+        return;
+    }
+    query += "} }";
+    this->lookingUpTwitchUsers_ = true;
+    NetworkRequest("https://api.7tv.app/v4/gql", NetworkRequestType::Post)
+        .caller(&this->twitchLookupTimer_)
+        .timeout(9000)
+        .maximumResponseSize(64 * 1024)
+        .json(QJsonObject{{"query", query}})
+        .onSuccess([this, users](const NetworkResult &result) {
+            const auto root = result.parseJson();
+            const auto data = root["data"]["users"].toObject();
+            if (!root["errors"].toArray().isEmpty() || data.isEmpty() ||
+                !getSettings()->showBadgesSevenTV)
+            {
+                return;
+            }
+            const auto expires = std::chrono::steady_clock::now() + std::chrono::hours(1);
+            for (qsizetype i = 0; i < users.size(); ++i)
+            {
+                const auto key = QString("u%1").arg(i);
+                if (!data.contains(key))
+                {
+                    continue;
+                }
+                const auto &user = users[i];
+                this->twitchLookupExpiry_.insert(user, new auto(expires));
+                const auto badge = data[key]["style"]["activeBadgeId"].toString();
+                if (SeventvPaints::isValidPaintID(badge) &&
+                    this->assignBadgeToUserIfMissing(badge, {user}))
+                {
+                    this->loadBadgeByID(badge);
+                }
+            }
+        })
+        .finally([this] {
+            this->lookingUpTwitchUsers_ = false;
+            if (!this->pendingTwitchUsers_.isEmpty())
+            {
+                this->twitchLookupTimer_.start(2000);
+            }
+        })
+        .execute();
 }
 
 void SeventvBadges::loadBadgeByID(const QString &id)

@@ -1,4 +1,5 @@
 #include "providers/ffzap/FfzApBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "Application.hpp"
 #include "common/network/NetworkRequest.hpp"
@@ -186,6 +187,7 @@ void FfzApBadges::requestBadges(bool useEtag)
             }
             this->loaded_ = true;
             this->etag_ = QString::fromUtf8(result.etag());
+            chatbadges::notifyChanged();
             this->badgesUpdated.invoke();
             if (this->saveCache(result.getData()))
             {

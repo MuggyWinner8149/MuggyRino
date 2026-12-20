@@ -30,6 +30,8 @@ public:
     std::optional<EmotePtr> getBadgeByID(const QString &id) const;
 
     void assignBadgeToUser(const QString &badgeID, const UserId &userID);
+    bool assignBadgeToUserIfMissing(const QString &badgeID, const UserId &userID);
+    bool hasBadgeAssignment(const UserId &userID) const;
 
     void assignBadgeToUsers(const QString &badgeID,
                             std::span<const seventv::eventapi::User> users);

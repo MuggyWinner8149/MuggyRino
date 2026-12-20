@@ -227,6 +227,10 @@ public:
     /// then third-party badges, in the order the user picked in /vanity
     void appendUserBadges(Communi::TagsRef tags, TwitchChannel *twitchChannel,
                           const QString &userID, bool isCurrentUser);
+    void appendCommunityBadges(const TwitchChannel *channel,
+                                const QString &userID, bool isCurrentUser);
+    static std::vector<std::unique_ptr<MessageElement>> refreshTwitchBadges(
+        const Message &message);
 
     /// The bold, clickable name chat puts in front of a message, using the
     /// username display setting and the user's 7TV paint
@@ -301,7 +305,8 @@ private:
     void appendTwitchBadges(Communi::TagsRef tags,
                             TwitchChannel *twitchChannel);
     void appendChatterinoBadges(const QString &userID);
-    void appendFfzBadges(TwitchChannel *twitchChannel, const QString &userID);
+    void appendFfzBadges(const TwitchChannel *twitchChannel,
+                         const QString &userID);
     void appendFfzApBadge(const QString &userID);
     void appendBluzyrinoBadges(const QString &userID);
     void appendJilChatBadges(const QString &userID);

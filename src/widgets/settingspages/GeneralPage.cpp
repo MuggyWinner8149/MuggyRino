@@ -7,9 +7,12 @@
 #include "Application.hpp"
 #include "common/Literals.hpp"
 #include "common/Version.hpp"
+#include "controllers/accounts/AccountController.hpp"
 #include "controllers/hotkeys/HotkeyCategory.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/sound/ISoundController.hpp"
+#include "providers/community/CommunityBadges.hpp"
+#include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/CrashHandler.hpp"
@@ -27,18 +30,24 @@
 #include "widgets/settingspages/SettingWidget.hpp"
 
 #include <QDesktopServices>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDialog>
 #include <QFormLayout>
 #include <QGridLayout>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPalette>
+#include <QPixmap>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -56,6 +65,99 @@ const QStringList ZOOM_LEVELS = {
     "0.5x", "0.6x", "0.7x", "0.8x",  "0.9x",  "Default", "1.2x", "1.4x",
     "1.6x", "1.8x", "2x",   "2.33x", "2.66x", "3x",      "3.5x", "4x",
 };
+
+void editMuggyBadge(QWidget *parent)
+{
+    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    if (!account || account->isAnon() || account->getUserId().isEmpty())
+    {
+        QMessageBox::information(parent, "Customize my badge",
+                                 "Sign in to Twitch to add a personal badge.");
+        return;
+    }
+    const auto userID = account->getUserId();
+    auto &settings = *getSettings();
+    const bool sameUser = settings.personalMuggyBadgeUser.getValue() == userID;
+    QString file = sameUser ? settings.personalMuggyBadgeImage.getValue() : QString{};
+
+    QDialog dialog(parent);
+    dialog.setWindowTitle("Customize my MuggyRino badge");
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *note = new QLabel("Your personal badge appears on this device.", &dialog);
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    auto *form = new QFormLayout;
+    auto *label = new QLineEdit(&dialog);
+    label->setMaxLength(60);
+    label->setPlaceholderText("MuggyRino");
+    if (sameUser)
+    {
+        label->setText(settings.personalMuggyBadgeLabel.getValue());
+    }
+    form->addRow("Badge name", label);
+    auto *preview = new QLabel(&dialog);
+    preview->setAccessibleName("Badge preview");
+    form->addRow("Preview", preview);
+    layout->addLayout(form);
+    auto *filename = new QLabel(&dialog);
+    filename->setTextFormat(Qt::PlainText);
+    filename->setWordWrap(true);
+    layout->addWidget(filename);
+    auto *imageControls = new QHBoxLayout;
+    auto *choose = new QPushButton("Choose image…", &dialog);
+    auto *reset = new QPushButton("Use project badge", &dialog);
+    imageControls->addWidget(choose);
+    imageControls->addWidget(reset);
+    layout->addLayout(imageControls);
+
+    const auto updatePreview = [&] {
+        auto image = chatbadges::readCustomBadgeImage(file);
+        if (image.isNull())
+        {
+            image = QImage(":/icon.png");
+        }
+        preview->setPixmap(QPixmap::fromImage(image.scaled(
+            48, 48, Qt::KeepAspectRatio, Qt::SmoothTransformation)));
+        filename->setText(file.isEmpty() ? QString("Rainbow MuggyRino badge")
+                                         : QFileInfo(file).fileName());
+    };
+    updatePreview();
+    QObject::connect(choose, &QPushButton::clicked, &dialog, [&] {
+        const auto selected = QFileDialog::getOpenFileName(
+            &dialog, "Choose a badge image", file,
+            "Images (*.png *.webp *.jpg *.jpeg)");
+        if (selected.isEmpty())
+        {
+            return;
+        }
+        if (chatbadges::readCustomBadgeImage(selected).isNull())
+        {
+            QMessageBox::warning(&dialog, "Invalid badge image",
+                                 "Choose a PNG, WebP, or JPEG image up to 8 MB.");
+            return;
+        }
+        file = selected;
+        updatePreview();
+    });
+    QObject::connect(reset, &QPushButton::clicked, &dialog, [&] {
+        label->clear();
+        file.clear();
+        updatePreview();
+    });
+    auto *buttons = new QDialogButtonBox(
+        QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() == QDialog::Accepted)
+    {
+        const auto name = label->text().trimmed();
+        settings.personalMuggyBadgeLabel = name;
+        settings.personalMuggyBadgeImage = file;
+        settings.personalMuggyBadgeUser =
+            name.isEmpty() && file.isEmpty() ? QString{} : userID;
+    }
+}
 
 void addKeyboardModifierSetting(GeneralPageView &layout, const QString &title,
                                 EnumSetting<Qt::KeyboardModifier> &setting)
@@ -1345,6 +1447,17 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->setTooltip("Supporter and Founder badges from BadgeHQ. Nothing is "
                      "requested from BadgeHQ while this is off.")
         ->addTo(layout);
+    SettingWidget::checkbox("StreamNook", s.showBadgesStreamNook)
+        ->setTooltip("Show chat badges people have equipped on StreamNook.")
+        ->addTo(layout);
+    SettingWidget::checkbox("MuggyRino badges", s.showBadgesMuggyRino)
+        ->addTo(layout);
+    layout.addDropdown<float>(
+        "MuggyRino badge size", {"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"},
+        s.muggyBadgeScale, [](float size) { return QString::number(size) + "x"; },
+        [](auto args) { return std::clamp(fuzzyToFloat(args.value, 1.F), 0.5F, 2.F); },
+        false, "Scale MuggyRino badges relative to your regular badge size.");
+    layout.addButton("Customize my badge…", [&layout] { editMuggyBadge(&layout); });
 
     SettingWidget::checkbox("Chatterino", s.showBadgesChatterino)
         ->setTooltip("e.g. Chatterino Supporter/Contributor/Developer")
@@ -1394,10 +1507,12 @@ void GeneralPage::initLayout(GeneralPageView &layout)
             "Badges for Moltorino supporters, top donors, and developers")
         ->addTo(layout);
     layout.addSeparator();
-    SettingWidget::checkbox("Show custom badge layouts",
+    SettingWidget::checkbox("Use each chatter’s badge layout",
                             s.useCustomBadgeLayouts)
+        ->addKeywords({"Show custom badge layouts", "Show all badges"})
         ->setTooltip(
-            "Use each Moltorino user's chosen badge order and visibility")
+            "Use the chatter's chosen badge order and visibility. Uncheck to "
+            "show every enabled badge source in MuggyRino’s default order.")
         ->addTo(layout);
     SettingWidget::checkbox("Use custom FrankerFaceZ moderator badges",
                             s.useCustomFfzModeratorBadges)

@@ -36,9 +36,12 @@ On Windows and Linux, use **Check for updates** in **Settings → MuggyRino → 
 - Saved messages, private notes, and search across chat history you’ve recorded locally.
 - Twitch profile cards with role controls that show the account and channel before a change.
 - A Command Palette for shortcuts, workspace scenes, and chat tools.
+- Hover badges to see their name and source. Choose badge sources, adjust their size, or add a personal image in **Settings → General → Badges**.
 
 See the [MuggyRino guide](README-MuggyRino.md) for setup and local builds or the [release guide](docs/muggyrino-release-and-backend.md) for package details.
 
 MuggyRino builds on [Moltorino by MoltoBenne](https://github.com/EEVA-inc/Moltorino), [Chatterino7](https://github.com/SevenTV/chatterino7), and [Chatterino](https://github.com/Chatterino/chatterino2). See the [MIT license](LICENSE).
+
+Other clients can read the [MuggyRino badge catalog](resources/muggyrino-badges.json) for badge names, artwork, and the Twitch accounts wearing each public badge.
 
 The MuggyRino repository opened on December 11, 2026 (Pacific time). Older dates beside files and folders come from the upstream commit history.

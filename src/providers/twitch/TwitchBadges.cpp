@@ -9,6 +9,7 @@
 #include "common/QLogging.hpp"
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
+#include "providers/community/CommunityBadges.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "util/DisplayBadge.hpp"
 #include "util/LoadPixmap.hpp"
@@ -155,6 +156,8 @@ void TwitchBadges::loaded()
         this->callbackQueue_.pop();
         this->getBadgeIcon(callback.first, callback.second);
     }
+    queueLock.unlock();
+    chatbadges::notifyChanged();
 }
 
 std::optional<EmotePtr> TwitchBadges::badge(const QString &set,

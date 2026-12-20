@@ -1,4 +1,5 @@
 #include "providers/chatterino/ChatterinoBadges.hpp"
+#include "providers/community/CommunityBadges.hpp"
 
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
@@ -110,6 +111,8 @@ void ChatterinoBadges::loadChatterinoBadges()
                     this->kickMapping.insert_or_assign(kickID, badge->second);
                 }
             }
+            lock.unlock();
+            chatbadges::notifyChanged();
         })
         .execute();
 }
