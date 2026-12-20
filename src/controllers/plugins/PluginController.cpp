@@ -40,6 +40,9 @@
 #    include <lauxlib.h>
 #    include <lua.h>
 #    include <lualib.h>
+#    include <QCryptographicHash>
+#    include <QDirIterator>
+#    include <QFile>
 #    include <QJsonDocument>
 #    include <sol/overload.hpp>
 #    include <sol/sol.hpp>
@@ -47,21 +50,139 @@
 #    include <sol/variadic_args.hpp>
 #    include <sol/variadic_results.hpp>
 
+#    include <algorithm>
 #    include <memory>
 #    include <utility>
 #    include <variant>
 
 namespace chatterino {
+namespace {
+
+struct PluginFiles {
+    QJsonObject revision;
+    QStringList watchedPaths;
+};
+
+std::optional<PluginFiles> snapshotFiles(const QDir &pluginDir)
+{
+    constexpr qint64 MAX_BYTES = 128 * 1024 * 1024;
+    constexpr qsizetype MAX_PATHS = 4096;
+    const auto root = pluginDir.absolutePath();
+    const QFileInfo rootInfo(root);
+    if (!rootInfo.isDir() || rootInfo.isSymLink())
+    {
+        return std::nullopt;
+    }
+
+    PluginFiles snapshot;
+    QStringList directories{root};
+    qint64 bytesRemaining = MAX_BYTES;
+    for (qsizetype next = 0; next < directories.size(); ++next)
+    {
+        const auto directory = directories.at(next);
+        snapshot.watchedPaths.append(directory);
+        QDirIterator entries(directory,
+            QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        while (entries.hasNext())
+        {
+            entries.next();
+            const auto info = entries.fileInfo();
+            const auto relative = pluginDir.relativeFilePath(info.absoluteFilePath());
+            // A plug-in's writable data and repository internals are not code.
+            if (relative == QStringLiteral("data") || relative == QStringLiteral(".git"))
+            {
+                continue;
+            }
+            if (info.isSymLink() ||
+                directories.size() + snapshot.watchedPaths.size() >= MAX_PATHS)
+            {
+                return std::nullopt;
+            }
+            if (info.isDir())
+            {
+                directories.append(info.absoluteFilePath());
+                continue;
+            }
+            QFile file(info.absoluteFilePath());
+            if (!info.isFile() || !file.open(QIODevice::ReadOnly) ||
+                file.size() > bytesRemaining)
+            {
+                return std::nullopt;
+            }
+            QCryptographicHash hash(QCryptographicHash::Sha256);
+            while (!file.atEnd())
+            {
+                const auto chunk = file.read(64 * 1024);
+                if (chunk.isEmpty() || chunk.size() > bytesRemaining)
+                {
+                    return std::nullopt;
+                }
+                bytesRemaining -= chunk.size();
+                hash.addData(chunk);
+            }
+            if (file.error() != QFileDevice::NoError)
+            {
+                return std::nullopt;
+            }
+            snapshot.revision.insert(relative, QString::fromLatin1(hash.result().toHex()));
+            snapshot.watchedPaths.append(info.absoluteFilePath());
+        }
+    }
+    if (!snapshot.revision.contains(QStringLiteral("init.lua")) ||
+        !snapshot.revision.contains(QStringLiteral("info.json")))
+    {
+        return std::nullopt;
+    }
+    return snapshot;
+}
+
+QDir pluginDirectory(const AnyPlugin &plugin)
+{
+    return std::visit(variant::Overloaded{
+        [](const PluginPtr &entry) { return entry->loadDirectory(); },
+        [](const UnloadedPlugin &entry) { return entry.loadDirectory; },
+    }, plugin);
+}
+
+}  // namespace
 
 PluginController::PluginController(const Paths &paths_)
     : paths(paths_)
 {
     this->loaders_.emplace_back("chatterino.json", &lua::api::loadJson);
+    this->fileChangeTimer_.setSingleShot(true);
+    this->fileChangeTimer_.setInterval(160);
+    QObject::connect(&this->fileChangeTimer_, &QTimer::timeout, this,
+                     [this] { this->checkChangedPlugins(); });
+    const auto queueCheck = [this](const QString &path) {
+        if (const auto id = this->watchedPluginByPath_.value(path); !id.isEmpty())
+        {
+            this->pendingFileChanges_.insert(id);
+            if (!this->fileChangeTimer_.isActive())
+            {
+                this->fileChangeTimer_.start();
+            }
+        }
+    };
+    QObject::connect(&this->filesWatcher_, &QFileSystemWatcher::fileChanged,
+                     this, queueCheck);
+    QObject::connect(&this->filesWatcher_, &QFileSystemWatcher::directoryChanged,
+                     this, queueCheck);
 }
 
 void PluginController::initialize(Settings &settings)
 {
 
+    settings.approvedPluginFiles.connect([this] {
+        for (auto it = this->watchedPaths_.cbegin(); it != this->watchedPaths_.cend(); ++it)
+        {
+            this->pendingFileChanges_.insert(it.key());
+        }
+        if (!this->pendingFileChanges_.isEmpty())
+        {
+            this->fileChangeTimer_.start();
+        }
+    }, this->approvalConnections_, false);
     settings.pluginsEnabled.connect([this](bool enabled) {
         if (enabled)
         {
@@ -70,6 +191,11 @@ void PluginController::initialize(Settings &settings)
         else
         {
 
+            for (const auto &[id, plugin] : this->plugins_)
+            {
+                this->unregisterPluginCommands(plugin);
+                this->watchFiles(id, {});
+            }
             this->plugins_.clear();
             this->queueChangeNotification();
         }
@@ -78,6 +204,11 @@ void PluginController::initialize(Settings &settings)
 
 void PluginController::loadPlugins()
 {
+    for (const auto &[id, plugin] : this->plugins_)
+    {
+        this->unregisterPluginCommands(plugin);
+        this->watchFiles(id, {});
+    }
     this->plugins_.clear();
     auto dir = QDir(this->paths.pluginsDirectory);
     qCDebug(chatterinoLua) << "Loading plugins in" << dir.path();
@@ -92,7 +223,21 @@ void PluginController::loadPlugins()
 
 bool PluginController::tryLoadFromDir(const QDir &pluginDir)
 {
-
+    const auto id = pluginDir.dirName();
+    const bool willRun = PluginController::isPluginEnabled(id) &&
+                         getSettings()->pluginsEnabled && !getApp()->getArgs().safeMode;
+    std::optional<PluginFiles> files;
+    auto approved = this->approvedFiles(id);
+    if (willRun)
+    {
+        files = snapshotFiles(pluginDir);
+        if (!files || this->pausedPlugins_.contains(id) ||
+            (!approved.isEmpty() && files->revision != approved))
+        {
+            this->pauseForReview(id, pluginDir);
+            return false;
+        }
+    }
     auto index = QFileInfo(pluginDir.filePath("init.lua"));
     qCDebug(chatterinoLua) << "Looking for init.lua and info.json in"
                            << pluginDir.path();
@@ -100,6 +245,10 @@ bool PluginController::tryLoadFromDir(const QDir &pluginDir)
     {
         qCWarning(chatterinoLua)
             << "Missing init.lua in plugin directory:" << pluginDir.path();
+        if (willRun)
+        {
+            this->pauseForReview(id, pluginDir);
+        }
         return false;
     }
     qCDebug(chatterinoLua) << "Found init.lua, now looking for info.json!";
@@ -108,6 +257,10 @@ bool PluginController::tryLoadFromDir(const QDir &pluginDir)
     {
         qCWarning(chatterinoLua)
             << "Missing info.json in plugin directory" << pluginDir.path();
+        if (willRun)
+        {
+            this->pauseForReview(id, pluginDir);
+        }
         return false;
     }
     QFile infoFile(infojson.absoluteFilePath());
@@ -115,9 +268,30 @@ bool PluginController::tryLoadFromDir(const QDir &pluginDir)
     {
         qCWarning(chatterinoLua)
             << "Could not open info.json" << infoFile.errorString();
+        if (willRun)
+        {
+            this->pauseForReview(id, pluginDir);
+        }
         return false;
     }
-    auto everything = infoFile.readAll();
+    constexpr qint64 MAX_METADATA_BYTES = 2 * 1024 * 1024;
+    auto everything = infoFile.read(MAX_METADATA_BYTES + 1);
+    if (!infoFile.atEnd() || infoFile.error() != QFileDevice::NoError ||
+        everything.size() > MAX_METADATA_BYTES)
+    {
+        if (willRun)
+        {
+            this->pauseForReview(id, pluginDir);
+        }
+        return false;
+    }
+    if (files && files->revision.value(QStringLiteral("info.json")).toString() !=
+                     QString::fromLatin1(QCryptographicHash::hash(
+                         everything, QCryptographicHash::Sha256).toHex()))
+    {
+        this->pauseForReview(id, pluginDir);
+        return false;
+    }
     auto doc = QJsonDocument::fromJson(everything);
     if (!doc.isObject())
     {
@@ -142,7 +316,20 @@ bool PluginController::tryLoadFromDir(const QDir &pluginDir)
         this->queueChangeNotification();
         return false;
     }
-    this->load(index, pluginDir, meta);
+    if (files)
+    {
+        if (!this->watchFiles(id, files->watchedPaths))
+        {
+            this->pauseForReview(id, pluginDir);
+            return false;
+        }
+        if (approved.isEmpty())
+        {
+            approved = files->revision;
+            this->rememberApproval(id, approved);
+        }
+    }
+    this->load(index, pluginDir, meta, approved);
     return true;
 }
 
@@ -297,11 +484,12 @@ void PluginController::initSol(sol::state_view &lua, Plugin *plugin)
 }
 
 void PluginController::load(const QFileInfo &index, const QDir &pluginDir,
-                            const PluginMeta &meta)
+                            const PluginMeta &meta, const QJsonObject &approved)
 {
     auto pluginName = pluginDir.dirName();
     lua_State *l = luaL_newstate();
     auto plugin = std::make_unique<Plugin>(pluginName, l, meta, pluginDir);
+    plugin->approvedFiles_ = approved;
     auto *temp = plugin.get();
     this->plugins_.insert({pluginName, std::move(plugin)});
     this->queueChangeNotification();
@@ -326,7 +514,11 @@ void PluginController::load(const QFileInfo &index, const QDir &pluginDir,
 
     this->onPluginLoaded(temp);
     qCDebug(chatterinoLua) << "Running lua file:" << index;
-    int err = luaL_dofile(l, index.absoluteFilePath().toStdString().c_str());
+    int err = temp->loadLuaFile(l, index.absoluteFilePath(), nullptr);
+    if (err == LUA_OK)
+    {
+        err = lua_pcall(l, 0, LUA_MULTRET, 0);
+    }
     if (err != 0)
     {
         temp->error_ = lua::humanErrorText(l, err);
@@ -338,6 +530,153 @@ void PluginController::load(const QFileInfo &index, const QDir &pluginDir,
     qCInfo(chatterinoLua) << "Loaded" << pluginName << "plugin from" << index;
 }
 
+QJsonObject PluginController::approvedFiles(const QString &id) const
+{
+    const auto approvals = getSettings()->approvedPluginFiles.getValue();
+    const auto it = approvals.find(id.toStdString());
+    if (it == approvals.end())
+    {
+        return {};
+    }
+    return QJsonDocument::fromJson(it->second.toUtf8()).object();
+}
+
+void PluginController::rememberApproval(const QString &id, const QJsonObject &files)
+{
+    auto approvals = getSettings()->approvedPluginFiles.getValue();
+    approvals[id.toStdString()] = QString::fromUtf8(
+        QJsonDocument(files).toJson(QJsonDocument::Compact));
+    getSettings()->approvedPluginFiles = std::move(approvals);
+    getSettings()->requestSave();
+}
+
+bool PluginController::watchFiles(const QString &id, const QStringList &paths)
+{
+    const auto previous = this->watchedPaths_.take(id);
+    const auto activeFiles = this->filesWatcher_.files();
+    const auto activeDirectories = this->filesWatcher_.directories();
+    QStringList remove;
+    QStringList add;
+    for (const auto &path : previous)
+    {
+        if (!paths.contains(path))
+        {
+            this->watchedPluginByPath_.remove(path);
+            if (activeFiles.contains(path) || activeDirectories.contains(path))
+            {
+                remove.append(path);
+            }
+        }
+    }
+    if (!remove.isEmpty())
+    {
+        this->filesWatcher_.removePaths(remove);
+    }
+    for (const auto &path : paths)
+    {
+        this->watchedPluginByPath_.insert(path, id);
+        if (!activeFiles.contains(path) && !activeDirectories.contains(path))
+        {
+            add.append(path);
+        }
+    }
+    if (!paths.isEmpty())
+    {
+        this->watchedPaths_.insert(id, paths);
+    }
+    return add.isEmpty() || this->filesWatcher_.addPaths(add).isEmpty();
+}
+
+void PluginController::checkChangedPlugins()
+{
+    const auto changed = std::exchange(this->pendingFileChanges_, QSet<QString>{});
+    for (const auto &id : changed)
+    {
+        const auto it = this->plugins_.find(id);
+        if (it == this->plugins_.end() || !std::holds_alternative<PluginPtr>(it->second) ||
+            !this->watchedPaths_.contains(id))
+        {
+            continue;
+        }
+        const auto directory = pluginDirectory(it->second);
+        const auto files = snapshotFiles(directory);
+        if (!files || files->revision != this->approvedFiles(id) ||
+            !this->watchFiles(id, files->watchedPaths))
+        {
+            this->pauseForReview(id, directory);
+        }
+    }
+}
+
+void PluginController::unregisterPluginCommands(const AnyPlugin &plugin)
+{
+    if (const auto *loaded = std::get_if<PluginPtr>(&plugin))
+    {
+        for (const auto &[name, _] : (*loaded)->ownedCommands)
+        {
+            getApp()->getCommands()->unregisterPluginCommand(name);
+        }
+    }
+}
+
+void PluginController::pauseForReview(const QString &id, const QDir &directory)
+{
+    auto it = this->plugins_.find(id);
+    PluginMeta meta;
+    meta.name = id;
+    if (it != this->plugins_.end())
+    {
+        meta = std::visit(variant::Overloaded{
+            [](const PluginPtr &plugin) { return plugin->meta; },
+            [](const UnloadedPlugin &plugin) { return plugin.meta; },
+        }, it->second);
+        this->unregisterPluginCommands(it->second);
+    }
+    this->plugins_.insert_or_assign(id, UnloadedPlugin{id, meta, directory});
+    this->watchFiles(id, {});
+    this->pausedPlugins_.insert(id);
+    this->queueChangeNotification();
+}
+
+bool PluginController::isPausedForReview(const QString &id) const
+{
+    return this->pausedPlugins_.contains(id) && this->plugins_.contains(id) &&
+           PluginController::isPluginEnabled(id);
+}
+
+int PluginController::pendingReviewCount() const
+{
+    return static_cast<int>(std::ranges::count_if(
+        this->pausedPlugins_, [this](const auto &id) {
+            return this->isPausedForReview(id);
+        }));
+}
+
+QJsonObject PluginController::filesForReview(const QString &id) const
+{
+    const auto it = this->plugins_.find(id);
+    if (it != this->plugins_.end())
+    {
+        if (const auto files = snapshotFiles(pluginDirectory(it->second)))
+        {
+            return files->revision;
+        }
+    }
+    return {};
+}
+
+bool PluginController::approveChanges(const QString &id, const QJsonObject &reviewedFiles)
+{
+    if (!this->isPausedForReview(id) || reviewedFiles.isEmpty() ||
+        reviewedFiles != this->filesForReview(id))
+    {
+        return false;
+    }
+    this->rememberApproval(id, reviewedFiles);
+    this->pausedPlugins_.remove(id);
+    return this->reload(id) && !this->isPausedForReview(id);
+}
+
 bool PluginController::reload(const QString &id)
 {
     auto it = this->plugins_.find(id);
@@ -346,28 +685,10 @@ bool PluginController::reload(const QString &id)
         return false;
     }
 
-    if (const auto *oPlugin = std::get_if<PluginPtr>(&it->second))
-    {
-        const auto &plugin = *oPlugin;
-
-        for (const auto &[cmd, _] : plugin->ownedCommands)
-        {
-            getApp()->getCommands()->unregisterPluginCommand(cmd);
-        }
-    }
-
-    const auto loadDir = std::visit(variant::Overloaded{
-                                        [&](const PluginPtr &plugin) {
-                                            return plugin->loadDirectory_;
-                                        },
-                                        [&](const UnloadedPlugin &plugin) {
-                                            return plugin.loadDirectory;
-                                        },
-                                    },
-                                    it->second);
-
-    // Since Plugin owns the state, it will clean up everything related to it
-    this->plugins_.erase(id);
+    const auto loadDir = pluginDirectory(it->second);
+    this->unregisterPluginCommands(it->second);
+    this->watchFiles(id, {});
+    this->plugins_.erase(it);
     this->queueChangeNotification();
     this->tryLoadFromDir(loadDir);
     return true;

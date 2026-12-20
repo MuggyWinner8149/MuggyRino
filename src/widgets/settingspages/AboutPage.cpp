@@ -25,6 +25,7 @@
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/layout/FlowLayout.hpp"
 #include "widgets/settingspages/AboutHero.hpp"
+#include "widgets/dialogs/MuggyRinoReleaseCheck.hpp"
 
 #include <QDesktopServices>
 #include <QCheckBox>
@@ -270,6 +271,11 @@ AboutPage::AboutPage()
         QObject::connect(updates, &QPushButton::clicked, this, [this] {
             auto &updater = MuggyRinoUpdater::instance();
             updater.showDialog(this->window(), updater.isConfigured());
+        });
+        auto *verify = actionButton(*actions, QStringLiteral("Verify installer…"),
+                                    QStringLiteral("Check a package against MuggyRino’s signed GitHub build records."));
+        QObject::connect(verify, &QPushButton::clicked, this, [this] {
+            showMuggyRinoReleaseCheck(this->window());
         });
         auto *diagnostics = actionButton(*actions, QStringLiteral("Build details…"),
                                          QStringLiteral("Preview version, system, and build information before copying."));

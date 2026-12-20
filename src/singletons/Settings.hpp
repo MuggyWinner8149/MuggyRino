@@ -1129,6 +1129,8 @@ public:
     BoolSetting pluginsEnabled = {"/plugins/supportEnabled", false};
     ChatterinoSetting<QStringList> enabledPlugins = {
         "/plugins/enabledPlugins", {}};
+    ChatterinoSetting<std::map<std::string, QString>> approvedPluginFiles = {
+        "/plugins/approvedFiles", {}};
 
     // Sound
     EnumStringSetting<SoundBackend> soundBackend = {

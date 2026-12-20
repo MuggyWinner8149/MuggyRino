@@ -42,6 +42,7 @@ enum class SettingsDialogPreference {
     MoltorinoAccounts,
     BotBadge,
     Favorites,
+    Plugins,
 };
 
 struct HighlightMatch;

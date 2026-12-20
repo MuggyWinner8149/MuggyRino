@@ -21,14 +21,102 @@
 #    include "widgets/settingspages/SettingWidget.hpp"
 
 #    include <QCheckBox>
+#    include <QDialog>
+#    include <QDialogButtonBox>
 #    include <QFormLayout>
 #    include <QGroupBox>
 #    include <QLabel>
 #    include <QObject>
+#    include <QPlainTextEdit>
 #    include <QPushButton>
+#    include <QVBoxLayout>
 #    include <QWidget>
 
 namespace chatterino {
+namespace {
+
+void showPluginReview(QWidget *parent, const QString &id, const QString &name)
+{
+    auto *controller = getApp()->getPlugins();
+    const auto approved = controller->approvedFiles(id);
+    const auto current = controller->filesForReview(id);
+    auto *dialog = new QDialog(parent);
+    dialog->setWindowTitle(QStringLiteral("Review plug-in change"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto *layout = new QVBoxLayout(dialog);
+    auto *heading = new QLabel(QStringLiteral("%1 is paused").arg(name), dialog);
+    heading->setWordWrap(true);
+    heading->setTextFormat(Qt::PlainText);
+    auto font = heading->font();
+    font.setBold(true);
+    heading->setFont(font);
+    layout->addWidget(heading);
+
+    auto *status = new QLabel(
+        current.isEmpty()
+            ? QStringLiteral("MuggyRino couldn’t check the plug-in files. Restore the files, then open this review again.")
+            : QStringLiteral("Review the file changes before running this version. Approve files from a source you trust."),
+        dialog);
+    status->setWordWrap(true);
+    status->setTextFormat(Qt::PlainText);
+    layout->addWidget(status);
+
+    if (!current.isEmpty())
+    {
+        QStringList changes;
+        for (auto it = current.begin(); it != current.end(); ++it)
+        {
+            if (!approved.contains(it.key()))
+            {
+                changes.append(QStringLiteral("Added · %1").arg(it.key()));
+            }
+            else if (approved.value(it.key()) != it.value())
+            {
+                changes.append(QStringLiteral("Changed · %1").arg(it.key()));
+            }
+        }
+        for (auto it = approved.begin(); it != approved.end(); ++it)
+        {
+            if (!current.contains(it.key()))
+            {
+                changes.append(QStringLiteral("Removed · %1").arg(it.key()));
+            }
+        }
+        auto *files = new QPlainTextEdit(dialog);
+        files->setReadOnly(true);
+        files->setAccessibleName(QStringLiteral("Plug-in file changes"));
+        files->setPlainText(changes.isEmpty()
+                                ? QStringLiteral("The files match the last approved version.")
+                                : changes.join(u'\n'));
+        files->setMinimumWidth(0);
+        layout->addWidget(files, 1);
+    }
+
+    auto *buttons = new QDialogButtonBox(dialog);
+    auto *keepPaused = buttons->addButton(QStringLiteral("Keep paused"),
+                                          QDialogButtonBox::RejectRole);
+    auto *approve = buttons->addButton(QStringLiteral("Approve && reload"),
+                                        QDialogButtonBox::AcceptRole);
+    keepPaused->setDefault(true);
+    approve->setAutoDefault(false);
+    approve->setEnabled(!current.isEmpty() && !getApp()->getArgs().safeMode);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    QObject::connect(approve, &QPushButton::clicked, dialog,
+                     [controller, dialog, id, current, status, approve] {
+        if (controller->approveChanges(id, current))
+        {
+            dialog->accept();
+            return;
+        }
+        status->setText(QStringLiteral("Open the review again to check the latest files."));
+        approve->setEnabled(false);
+    });
+    layout->addWidget(buttons);
+    dialog->resize(430, current.isEmpty() ? 170 : 270);
+    dialog->open();
+}
+
+}  // namespace
 
 PluginsPage::PluginsPage()
     : scrollAreaWidget_(nullptr)
@@ -154,6 +242,20 @@ void PluginsPage::rebuildContent()
 
         auto pluginEntry = groupBox.setLayoutType<QFormLayout>();
         pluginEntry->setParent(groupBox.getElement());
+        pluginEntry->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        const bool paused = getApp()->getPlugins()->isPausedForReview(id);
+        if (paused)
+        {
+            auto *state = new QLabel(QStringLiteral("Plug-in changed · Paused"), this->dataFrame_);
+            state->setWordWrap(true);
+            pluginEntry->addRow(state);
+            auto *review = new QPushButton(QStringLiteral("Review change…"), this->dataFrame_);
+            QObject::connect(review, &QPushButton::clicked, this,
+                             [this, id, name = meta.name] {
+                showPluginReview(this->window(), id, name);
+            });
+            pluginEntry->addRow(review);
+        }
 
         if (!meta.isValid())
         {
@@ -174,6 +276,7 @@ void PluginsPage::rebuildContent()
         }
 
         auto *description = new QLabel(meta.description, this->dataFrame_);
+        description->setTextFormat(Qt::PlainText);
         description->setWordWrap(true);
         description->setStyleSheet("color: #bbb");
         pluginEntry->addRow(description);
@@ -188,8 +291,10 @@ void PluginsPage::rebuildContent()
 
             authorsTxt += author;
         }
-        pluginEntry->addRow("Authors",
-                            new QLabel(authorsTxt, this->dataFrame_));
+        auto *authors = new QLabel(authorsTxt, this->dataFrame_);
+        authors->setTextFormat(Qt::PlainText);
+        authors->setWordWrap(true);
+        pluginEntry->addRow("Authors", authors);
 
         if (!meta.homepage.isEmpty())
         {
@@ -198,8 +303,9 @@ void PluginsPage::rebuildContent()
             homepage->setOpenExternalLinks(true);
             pluginEntry->addRow("Homepage", homepage);
         }
-        pluginEntry->addRow("License",
-                            new QLabel(meta.license, this->dataFrame_));
+        auto *license = new QLabel(meta.license, this->dataFrame_);
+        license->setTextFormat(Qt::PlainText);
+        pluginEntry->addRow("License", license);
 
         if (const auto *oValidPlugin = std::get_if<PluginPtr>(&plugin))
         {
@@ -280,7 +386,7 @@ void PluginsPage::rebuildContent()
             getApp()->getPlugins()->reload(name);
         });
         pluginEntry->addRow(reloadButton);
-        if (getApp()->getArgs().safeMode)
+        if (paused || getApp()->getArgs().safeMode)
         {
             reloadButton->setEnabled(false);
         }

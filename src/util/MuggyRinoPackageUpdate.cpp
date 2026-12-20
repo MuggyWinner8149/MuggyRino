@@ -479,8 +479,8 @@ bool MuggyRinoPackageUpdate::start(const QUrl &url, QByteArray sha256Hex,
                 auto &state = *this->state_;
                 if (++state.redirects > 5 || !allowedUrl(destination, false))
                 {
-                    this->stop(tr(
-                        "The download redirected to an unexpected address."));
+                    this->stop(tr("The download redirected to an unexpected address."),
+                               Failure::Verification);
                     return;
                 }
                 state.reply->redirectAllowed();
@@ -515,7 +515,8 @@ void MuggyRinoPackageUpdate::readAvailable()
         }
         if (bytes.size() > state.expected - state.received)
         {
-            this->stop(tr("The download exceeded the expected package size."));
+            this->stop(tr("The download exceeded the expected package size."),
+                       Failure::Verification);
             return;
         }
 #ifdef Q_OS_LINUX
@@ -526,8 +527,8 @@ void MuggyRinoPackageUpdate::readAvailable()
             if (state.prefix.size() == APPIMAGE_HEADER_BYTES &&
                 !isAppImageHeader(state.prefix))
             {
-                this->stop(
-                    tr("The download is not an AppImage for this computer."));
+                this->stop(tr("The download has an unexpected AppImage format."),
+                           Failure::Verification);
                 return;
             }
         }
@@ -568,8 +569,8 @@ void MuggyRinoPackageUpdate::downloadFinished()
     }
     if (state.received != state.expected || state.hash.result() != state.digest)
     {
-        this->stop(
-            tr("The download did not match the release checksum and size."));
+        this->stop(tr("The download did not match the release checksum and size."),
+                   Failure::Verification);
         return;
     }
 #ifdef Q_OS_LINUX
@@ -577,7 +578,8 @@ void MuggyRinoPackageUpdate::downloadFinished()
         (state.prefix.size() != APPIMAGE_HEADER_BYTES ||
          !sameOrigin(state.origin)))
     {
-        this->stop(tr("The AppImage could not be verified for replacement."));
+        this->stop(tr("The AppImage could not be verified for replacement."),
+                   Failure::Verification);
         return;
     }
 #endif
@@ -597,7 +599,7 @@ void MuggyRinoPackageUpdate::downloadFinished()
     this->stop({});
 }
 
-void MuggyRinoPackageUpdate::stop(QString error)
+void MuggyRinoPackageUpdate::stop(QString error, Failure failure)
 {
     auto &state = *this->state_;
     state.deadline.stop();
@@ -623,7 +625,7 @@ void MuggyRinoPackageUpdate::stop(QString error)
     auto finished = std::move(state.finished);
     if (finished)
     {
-        finished(error);
+        finished(error, failure);
     }
 }
 

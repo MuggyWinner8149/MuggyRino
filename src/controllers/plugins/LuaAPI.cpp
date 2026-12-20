@@ -182,7 +182,7 @@ int loadfile(lua_State *L, const QString &str)
     auto temp = str.toStdString();
     const auto *filename = temp.c_str();
 
-    auto res = luaL_loadfilex(L, filename, "t");
+    auto res = pl->loadLuaFile(L, str, "t");
 
     if (res == LUA_OK)
     {

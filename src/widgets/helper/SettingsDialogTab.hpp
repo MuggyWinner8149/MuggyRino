@@ -24,6 +24,7 @@ enum class SettingsTabId {
     Highlights,
     SettingsManager,
     Favorites,
+    Plugins,
 };
 
 class SettingsDialogTab : public QPushButton

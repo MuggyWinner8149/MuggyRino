@@ -3,8 +3,13 @@
 
 set -euo pipefail
 
+attestation_inputs=false
+if [[ ${1:-} == --attestation-inputs ]]; then
+    attestation_inputs=true
+    shift
+fi
 if [[ $# -ne 1 ]]; then
-    echo "Usage: $0 artifact-directory" >&2
+    echo "Usage: $0 [--attestation-inputs] artifact-directory" >&2
     exit 2
 fi
 
@@ -109,6 +114,14 @@ missing_draft_assets() {
 }
 
 verify_tag
+if [[ "$attestation_inputs" == true ]]; then
+    {
+        printf 'subjects<<MUGGYRINO_RELEASE_SUBJECTS\n'
+        printf '%s\n' "${packages[@]}"
+        printf 'MUGGYRINO_RELEASE_SUBJECTS\n'
+    } >> "${GITHUB_OUTPUT:?Missing workflow output file}"
+    exit 0
+fi
 releases=$(load_releases)
 verify_latest_version <<< "$releases"
 

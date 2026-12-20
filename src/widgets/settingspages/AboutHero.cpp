@@ -3,6 +3,8 @@
 
 #include "widgets/settingspages/AboutHero.hpp"
 
+#include "widgets/dialogs/MuggyRinoUpdateDialog.hpp"
+
 #include <QEvent>
 #include <QFontInfo>
 #include <QHBoxLayout>
@@ -10,6 +12,9 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPushButton>
+#include <QTimer>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -150,16 +155,44 @@ AboutHero::AboutHero(const QString &buildLine, QWidget *parent)
     layout->setSpacing(19);
 
     const QIcon icon(QStringLiteral(":/icon.png"));
+    auto *eggMessage = makeText(QStringLiteral("Nice try. You found the rainbow."),
+                                QStringLiteral("#f7f9ff"), this);
+    auto *preview = new QPushButton(QStringLiteral("Preview blocked update…"), this);
+    preview->setObjectName(QStringLiteral("blockedUpdatePreview"));
+    eggMessage->hide();
+    preview->hide();
     if (!icon.isNull())
     {
-        auto *mark = new QLabel(this);
+        auto *mark = new QToolButton(this);
         mark->setFixedSize(ICON_SIZE, ICON_SIZE);
-        mark->setPixmap(icon.pixmap(QSize(ICON_SIZE, ICON_SIZE),
-                                    this->devicePixelRatioF()));
-        mark->setStyleSheet(QStringLiteral("background: transparent;"));
-        mark->setAlignment(Qt::AlignCenter);
+        mark->setIcon(icon);
+        mark->setIconSize(QSize(ICON_SIZE, ICON_SIZE));
+        mark->setObjectName(QStringLiteral("muggyAboutRainbow"));
+        mark->setAccessibleName(QStringLiteral("MuggyRino rainbow logo"));
+        mark->setCursor(Qt::PointingHandCursor);
+        mark->setStyleSheet(QStringLiteral(
+            "QToolButton { background: transparent; border: 0px; padding: 0px; }"));
         layout->addWidget(mark, 0, Qt::AlignTop);
+        QObject::connect(mark, &QToolButton::clicked, this,
+                         [mark, eggMessage, preview, clicks = 0]() mutable {
+            // The rainbow C counts to five.
+            if (++clicks != 5)
+            {
+                return;
+            }
+            mark->setStyleSheet(QStringLiteral(
+                "QToolButton { background: #6285b8; border: 0px; padding: 0px; }"));
+            QTimer::singleShot(280, mark, [mark] {
+                mark->setStyleSheet(QStringLiteral(
+                    "QToolButton { background: transparent; border: 0px; padding: 0px; }"));
+            });
+            eggMessage->show();
+            preview->show();
+        });
     }
+    QObject::connect(preview, &QPushButton::clicked, this, [this] {
+        showMuggyRinoBlockedUpdatePreview(this->window());
+    });
 
     auto *labels = new QVBoxLayout;
     labels->setSpacing(4);
@@ -167,6 +200,8 @@ AboutHero::AboutHero(const QString &buildLine, QWidget *parent)
     labels->addWidget(this->description_);
     labels->addSpacing(8);
     labels->addWidget(this->build_);
+    labels->addWidget(eggMessage);
+    labels->addWidget(preview, 0, Qt::AlignLeft);
     labels->addStretch();
     layout->addLayout(labels, 1);
     this->refreshTypography();

@@ -16,7 +16,8 @@ class MuggyRinoPackageUpdate : public QObject
 {
 public:
     using Progress = std::function<void(qint64 received, qint64 total)>;
-    using Finished = std::function<void(const QString &error)>;
+    enum class Failure { Other, Verification };
+    using Finished = std::function<void(const QString &error, Failure failure)>;
     enum class RestartResult { Failed, Installed, Scheduled };
 
     explicit MuggyRinoPackageUpdate(QObject *parent = nullptr);
@@ -36,7 +37,7 @@ public:
 private:
     void readAvailable();
     void downloadFinished();
-    void stop(QString error);
+    void stop(QString error, Failure failure = Failure::Other);
 
     struct State;
     std::unique_ptr<State> state_;

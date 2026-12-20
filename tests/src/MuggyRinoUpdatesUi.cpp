@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "singletons/MuggyRinoUpdater.hpp"
+#include "widgets/settingspages/AboutHero.hpp"
 
 #include <gtest/gtest.h>
 #include <QApplication>
@@ -12,6 +13,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QToolButton>
 
 #include <algorithm>
 
@@ -133,6 +135,67 @@ TEST(MuggyRinoUpdatesUi, DownloadContinuesWhenTheCardIsClosed)
     EXPECT_TRUE((*open)->isVisible());
     EXPECT_TRUE(card->rect().contains((*open)->geometry()));
     EXPECT_FALSE(card->findChild<QPlainTextEdit *>()->isVisible());
+}
+
+TEST(MuggyRinoUpdatesUi, VerificationFailureHasItsOwnWarning)
+{
+    MuggyRinoUpdater updater;
+    QWidget parent;
+    MuggyRinoUpdatesUiFixture::offer(
+        updater, QUrl(QStringLiteral(
+                     "https://github.com/example/MuggyRino/releases/download/"
+                     "v1.42.3/MuggyRino-macos-universal.dmg")));
+    MuggyRinoUpdatesUiFixture::setProgress(
+        updater, MuggyRinoUpdater::PackageStatus::VerificationFailed, 99);
+    updater.showDialog(&parent, false);
+    auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    dialog->resize(350, 230);
+    QApplication::processEvents();
+
+    EXPECT_EQ(updater.indicatorText(), QStringLiteral("Update blocked"));
+    EXPECT_FALSE(dialog->findChild<QProgressBar *>()->isVisible());
+    EXPECT_FALSE(dialog->findChild<QPlainTextEdit *>()->isVisible());
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    for (const auto &label : {"Retry download", "Details"})
+    {
+        const auto button = std::ranges::find_if(buttons, [label](const auto *item) {
+            return item->text() == QString::fromLatin1(label);
+        });
+        ASSERT_NE(button, buttons.end());
+        EXPECT_TRUE((*button)->isVisible());
+    }
+}
+
+TEST(MuggyRinoUpdatesUi, FifthRainbowClickUnlocksOnlyThePreview)
+{
+    // The logo and preview use the actual About and update widgets.
+    AboutHero hero(QStringLiteral("Version 1.0.24"));
+    auto *logo = hero.findChild<QToolButton *>(QStringLiteral("muggyAboutRainbow"));
+    auto *preview = hero.findChild<QPushButton *>(QStringLiteral("blockedUpdatePreview"));
+    ASSERT_NE(logo, nullptr);
+    ASSERT_NE(preview, nullptr);
+    for (int i = 0; i < 4; ++i)
+    {
+        logo->click();
+        EXPECT_TRUE(preview->isHidden());
+    }
+    logo->click();
+    EXPECT_FALSE(preview->isHidden());
+
+    auto &updater = MuggyRinoUpdater::instance();
+    const auto previous = updater.packageStatus();
+    preview->click();
+    auto *dialog = hero.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    EXPECT_TRUE(dialog->windowTitle().contains(QStringLiteral("Preview")));
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    const auto retry = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->text() == QStringLiteral("Retry download");
+    });
+    ASSERT_NE(retry, buttons.end());
+    (*retry)->click();
+    EXPECT_EQ(updater.packageStatus(), previous);
 }
 
 }  // namespace chatterino

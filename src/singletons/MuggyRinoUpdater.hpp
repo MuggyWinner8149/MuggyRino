@@ -58,6 +58,7 @@ public:
         Restarting,
         NeedsRelaunch,
         Failed,
+        VerificationFailed,
     };
 
     MuggyRinoUpdater();

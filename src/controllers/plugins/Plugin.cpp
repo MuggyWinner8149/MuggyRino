@@ -11,16 +11,64 @@
 #    include "controllers/plugins/PluginPermission.hpp"
 #    include "controllers/plugins/SignalCallback.hpp"
 
+#    include <lauxlib.h>
 #    include <lua.h>
 #    include <QLoggingCategory>
 #    include <QUrl>
 #    include <sol/sol.hpp>
 
 #    include <algorithm>
+#    include <QCryptographicHash>
+#    include <QFile>
+#    include <QFileInfo>
 #    include <unordered_map>
 #    include <unordered_set>
 
 namespace chatterino {
+
+int Plugin::loadLuaFile(lua_State *state, const QString &filename, const char *mode)
+{
+    const auto absolutePath = QFileInfo(filename).canonicalFilePath();
+    if (this->approvedFiles_.isEmpty())
+    {
+        return luaL_loadfilex(state, filename.toUtf8().constData(), mode);
+    }
+
+    const auto relative = QDir(this->loadDirectory_.canonicalPath())
+                              .relativeFilePath(absolutePath);
+    const auto expected = this->approvedFiles_.value(relative).toString();
+    QFile file(absolutePath);
+    constexpr qint64 MAX_SCRIPT_BYTES = 128 * 1024 * 1024;
+    if (absolutePath.isEmpty() || expected.isEmpty() ||
+        !file.open(QIODevice::ReadOnly) || file.size() > MAX_SCRIPT_BYTES)
+    {
+        lua_pushliteral(state, "This file needs plug-in review in MuggyRino Settings.");
+        return LUA_ERRFILE;
+    }
+    auto contents = file.read(MAX_SCRIPT_BYTES + 1);
+    const auto digest =
+        QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex();
+    if (!file.atEnd() || file.error() != QFileDevice::NoError ||
+        contents.size() > MAX_SCRIPT_BYTES || digest != expected.toLatin1())
+    {
+        lua_pushliteral(state, "This file changed. Review the plug-in in MuggyRino Settings.");
+        return LUA_ERRFILE;
+    }
+
+    // Match Lua's file loader for UTF-8 BOMs and a leading interpreter line.
+    if (contents.startsWith("\xEF\xBB\xBF"))
+    {
+        contents.remove(0, 3);
+    }
+    if (contents.startsWith('#'))
+    {
+        const auto firstNewline = contents.indexOf('\n');
+        contents = firstNewline >= 0 ? contents.mid(firstNewline) : QByteArray{};
+    }
+    const auto chunkName = '@' + absolutePath.toUtf8();
+    return luaL_loadbufferx(state, contents.constData(), contents.size(),
+                            chunkName.constData(), mode);
+}
 
 bool Plugin::registerCommand(const QString &name,
                              sol::protected_function function)

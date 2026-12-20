@@ -311,6 +311,8 @@ QString MuggyRinoUpdater::indicatorText() const
             return u"Reopen MuggyRino"_s;
         case PackageStatus::Failed:
             return u"Retry update"_s;
+        case PackageStatus::VerificationFailed:
+            return u"Update blocked"_s;
         case PackageStatus::Idle:
             return this->isMacPreview() ? u"Mac preview"_s : u"Update"_s;
     }
@@ -352,10 +354,14 @@ void MuggyRinoUpdater::downloadPackage()
                 this->changed.invoke();
             }
         },
-        [this](const QString &error) {
+        [this](const QString &error, MuggyRinoPackageUpdate::Failure failure) {
             this->packageMessage_ = error;
             this->packageStatus_ =
-                error.isEmpty() ? PackageStatus::Ready : PackageStatus::Failed;
+                error.isEmpty()
+                    ? PackageStatus::Ready
+                    : failure == MuggyRinoPackageUpdate::Failure::Verification
+                          ? PackageStatus::VerificationFailed
+                          : PackageStatus::Failed;
             if (error.isEmpty())
             {
                 this->downloadPercent_ = 100;

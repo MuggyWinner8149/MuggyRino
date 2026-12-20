@@ -1075,6 +1075,9 @@ set(SOURCE_FILES
         widgets/dialogs/UnbanRequestsDialog.hpp
         widgets/dialogs/UpdateDialog.cpp
         widgets/dialogs/MuggyRinoUpdateDialog.cpp
+        widgets/dialogs/MuggyRinoUpdateDialog.hpp
+        widgets/dialogs/MuggyRinoReleaseCheck.cpp
+        widgets/dialogs/MuggyRinoReleaseCheck.hpp
         util/MuggyRinoPackageUpdate.cpp
         util/MuggyRinoPackageUpdate.hpp
         widgets/dialogs/UpdateDialog.hpp

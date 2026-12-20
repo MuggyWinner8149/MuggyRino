@@ -13,12 +13,17 @@
 
 #    include <boost/signals2/signal.hpp>
 #    include <pajlada/signals/signal.hpp>
+#    include <pajlada/signals/signalholder.hpp>
 #    include <QDir>
 #    include <QFileInfo>
+#    include <QFileSystemWatcher>
+#    include <QHash>
 #    include <QJsonArray>
 #    include <QJsonObject>
 #    include <QObject>
 #    include <QString>
+#    include <QSet>
+#    include <QTimer>
 #    include <sol/forward.hpp>
 
 #    include <map>
@@ -53,6 +58,11 @@ public:
     const std::map<QString, AnyPlugin> &allPlugins() const;
 
     bool reload(const QString &id);
+    bool isPausedForReview(const QString &id) const;
+    int pendingReviewCount() const;
+    QJsonObject approvedFiles(const QString &id) const;
+    QJsonObject filesForReview(const QString &id) const;
+    bool approveChanges(const QString &id, const QJsonObject &reviewedFiles);
 
     static bool isPluginEnabled(const QString &id);
 
@@ -68,7 +78,7 @@ public:
 private:
     void loadPlugins();
     void load(const QFileInfo &index, const QDir &pluginDir,
-              const PluginMeta &meta);
+              const PluginMeta &meta, const QJsonObject &approved);
 
     void openLibrariesFor(Plugin *plugin);
 
@@ -76,10 +86,22 @@ private:
 
     static void loadChatterinoLib(lua_State *l);
     bool tryLoadFromDir(const QDir &pluginDir);
+    void rememberApproval(const QString &id, const QJsonObject &files);
+    bool watchFiles(const QString &id, const QStringList &paths);
+    void checkChangedPlugins();
+    void pauseForReview(const QString &id, const QDir &directory);
+    void unregisterPluginCommands(const AnyPlugin &plugin);
 
     void queueChangeNotification();
 
     std::map<QString, AnyPlugin> plugins_;
+    QFileSystemWatcher filesWatcher_;
+    QTimer fileChangeTimer_;
+    QHash<QString, QString> watchedPluginByPath_;
+    QHash<QString, QStringList> watchedPaths_;
+    QSet<QString> pendingFileChanges_;
+    QSet<QString> pausedPlugins_;
+    pajlada::Signals::SignalHolder approvalConnections_;
     WebSocketPool webSocketPool_;
 
     std::vector<

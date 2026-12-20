@@ -722,6 +722,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      attestations: write
+      id-token: write
     outputs:
       assets: ${{ steps.publish.outputs.assets }}
     steps:
@@ -732,6 +734,32 @@ jobs:
         with:
           pattern: 'MuggyRino-{linux-x86_64,linux-aarch64,macos-universal,windows-x64,windows-arm64}'
           path: packages
+      - name: Check release assets for signing
+        id: release_assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MUGGYRINO_RELEASE_COMMIT: ${{ needs.release-preflight.outputs.commit }}
+        run: bash .CI/publish-muggyrino-release.sh --attestation-inputs packages
+      - name: Sign the build records for the release installers
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: ${{ steps.release_assets.outputs.subjects }}
+      - name: Verify the signed records before publishing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          RELEASE_SUBJECTS: ${{ steps.release_assets.outputs.subjects }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r package; do
+            gh attestation verify "$package" --bundle "$BUNDLE_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build.yml" \
+              --source-ref "$GITHUB_REF" --deny-self-hosted-runners
+          done <<< "$RELEASE_SUBJECTS"
       - name: Publish verified platform assets as the latest stable release
         id: publish
         shell: bash

@@ -26,9 +26,14 @@
 #    include "mocks/TwitchIrcServer.hpp"
 #    include "NetworkHelpers.hpp"
 #    include "singletons/Logging.hpp"
+#    include "singletons/Paths.hpp"
+#    include "singletons/Settings.hpp"
 #    include "Test.hpp"
 
 #    include <lauxlib.h>
+#    include <QElapsedTimer>
+#    include <QFile>
+#    include <QThread>
 #    include <sol/state_view.hpp>
 #    include <sol/table.hpp>
 
@@ -261,6 +266,76 @@ protected:
     sol::state_view *lua;
     ChannelPtr channel;
 };
+
+TEST(PluginReview, ModifiedFilesPauseOnlyTheirOwnerUntilReviewed)
+{
+    MockApplication app;
+    const auto root = QDir(app.getPaths().pluginsDirectory);
+    const auto write = [](const QString &path, const QByteArray &contents) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+               file.write(contents) == contents.size() && file.flush();
+    };
+    for (const auto &name : {QStringLiteral("test"), QStringLiteral("other")})
+    {
+        ASSERT_TRUE(root.mkpath(name));
+        const QDir plugin(root.filePath(name));
+        ASSERT_TRUE(write(plugin.filePath(QStringLiteral("info.json")),
+                          R"({"name":"Review fixture","description":"Fixture","authors":["Test"],"license":"MIT","version":"1.0.0"})"));
+        ASSERT_TRUE(write(plugin.filePath(QStringLiteral("init.lua")), "return 1\n"));
+        ASSERT_TRUE(write(plugin.filePath(QStringLiteral("module.lua")), "return 2\n"));
+    }
+    getSettings()->enabledPlugins = QStringList{QStringLiteral("test"), QStringLiteral("other")};
+    app.plugins.initialize(*getSettings());
+    const auto &plugins = app.plugins.allPlugins();
+    ASSERT_TRUE(plugins.contains(QStringLiteral("test")));
+    ASSERT_TRUE(plugins.contains(QStringLiteral("other")));
+    ASSERT_TRUE(std::holds_alternative<PluginPtr>(plugins.at(QStringLiteral("test"))));
+    ASSERT_TRUE(std::holds_alternative<PluginPtr>(plugins.at(QStringLiteral("other"))));
+    const auto *other = std::get<PluginPtr>(plugins.at(QStringLiteral("other"))).get();
+    auto *test = std::get<PluginPtr>(plugins.at(QStringLiteral("test"))).get();
+    const QDir folder(root.filePath(QStringLiteral("test")));
+    ASSERT_TRUE(write(folder.filePath(QStringLiteral("data/preferences.txt")), "normal local data"));
+    ASSERT_TRUE(write(folder.filePath(QStringLiteral("module.lua")), "return 3\n"));
+
+    // A module read before the watcher has processed its event is still checked.
+    EXPECT_EQ(test->loadLuaFile(PluginControllerAccess::state(test),
+                               folder.filePath(QStringLiteral("module.lua")), "t"),
+              LUA_ERRFILE);
+    QElapsedTimer timer;
+    timer.start();
+    while (!app.plugins.isPausedForReview(QStringLiteral("test")) && timer.elapsed() < 3000)
+    {
+        QCoreApplication::processEvents();
+        QThread::msleep(15);
+    }
+    ASSERT_TRUE(app.plugins.isPausedForReview(QStringLiteral("test")));
+    EXPECT_EQ(app.plugins.pendingReviewCount(), 1);
+    EXPECT_EQ(std::get<PluginPtr>(plugins.at(QStringLiteral("other"))).get(), other);
+    EXPECT_TRUE(std::holds_alternative<UnloadedPlugin>(plugins.at(QStringLiteral("test"))));
+
+    const auto reviewed = app.plugins.filesForReview(QStringLiteral("test"));
+    EXPECT_TRUE(reviewed.contains(QStringLiteral("module.lua")));
+    EXPECT_FALSE(reviewed.contains(QStringLiteral("data/preferences.txt")));
+    ASSERT_TRUE(write(folder.filePath(QStringLiteral("module.lua")), "return 4\n"));
+    EXPECT_FALSE(app.plugins.approveChanges(QStringLiteral("test"), reviewed));
+    EXPECT_TRUE(app.plugins.isPausedForReview(QStringLiteral("test")));
+
+    EXPECT_TRUE(app.plugins.approveChanges(
+        QStringLiteral("test"), app.plugins.filesForReview(QStringLiteral("test"))));
+    EXPECT_FALSE(app.plugins.isPausedForReview(QStringLiteral("test")));
+    EXPECT_TRUE(std::holds_alternative<PluginPtr>(plugins.at(QStringLiteral("test"))));
+    EXPECT_EQ(std::get<PluginPtr>(plugins.at(QStringLiteral("other"))).get(), other);
+
+    // A replacement made while plug-ins are off needs review on the next load.
+    getSettings()->pluginsEnabled = false;
+    ASSERT_TRUE(write(folder.filePath(QStringLiteral("init.lua")), "return 5\n"));
+    getSettings()->pluginsEnabled = true;
+    EXPECT_TRUE(app.plugins.isPausedForReview(QStringLiteral("test")));
+    EXPECT_TRUE(std::holds_alternative<UnloadedPlugin>(plugins.at(QStringLiteral("test"))));
+    EXPECT_TRUE(std::holds_alternative<PluginPtr>(plugins.at(QStringLiteral("other"))));
+    getSettings()->pluginsEnabled = false;
+}
 
 TEST_F(PluginTest, testCommands)
 {

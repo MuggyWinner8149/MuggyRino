@@ -551,7 +551,7 @@ void SettingsDialog::addTabs()
     this->addTab([]{return new NotificationPage;},     "Live Notifications",  ":/settings/live-notifications.svg");
     this->addTab([]{return new ExternalToolsPage;},    "External tools", ":/settings/external-tools.svg");
 #ifdef CHATTERINO_HAVE_PLUGINS
-    this->addTab([]{return new PluginsPage;},          "Plugins",        ":/settings/plugins.svg");
+    this->addTab([]{return new PluginsPage;},          "Plugins",        ":/settings/plugins.svg", SettingsTabId::Plugins);
 #endif
     this->ui_.tabContainer->addStretch(1);
     this->addTab([]{return new BackupSharingPage;},    "Settings Manager", ":/settings/settings-manager.svg", SettingsTabId::SettingsManager, Qt::AlignBottom);
@@ -697,6 +697,12 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
 
     switch (preferredTab)
     {
+        case SettingsDialogPreference::Plugins:
+#ifdef CHATTERINO_HAVE_PLUGINS
+            instance->selectTab(SettingsTabId::Plugins);
+#endif
+            break;
+
         case SettingsDialogPreference::Favorites:
             instance->selectTab(SettingsTabId::Favorites);
             break;

@@ -13,6 +13,7 @@
 
 #    include <boost/signals2/signal.hpp>
 #    include <QDir>
+#    include <QJsonObject>
 #    include <QString>
 #    include <QUrl>
 #    include <semver/semver.hpp>
@@ -95,6 +96,8 @@ public:
         return this->loadDirectory_;
     }
 
+    int loadLuaFile(lua_State *state, const QString &filename, const char *mode);
+
     QDir dataDirectory() const
     {
         return this->loadDirectory_.absoluteFilePath("data");
@@ -145,6 +148,7 @@ public:
     lua::ConnectionManager connections;
 
 private:
+    QJsonObject approvedFiles_;
     QDir loadDirectory_;
     lua_State *state_;
 

@@ -8,6 +8,7 @@
 #include "common/Version.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
+#include "controllers/plugins/PluginController.hpp"
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
@@ -257,16 +258,17 @@ void Window::addLayout()
         const auto refresh = [updateRow, view, dismiss, &updater, &notifications] {
             const auto version = updater.availableVersion();
             const auto active = updater.hasActivePackage();
-            const auto failed = updater.packageStatus() ==
-                                MuggyRinoUpdater::PackageStatus::Failed;
+            using PackageStatus = MuggyRinoUpdater::PackageStatus;
+            const auto failed = updater.packageStatus() == PackageStatus::Failed ||
+                                updater.packageStatus() == PackageStatus::VerificationFailed;
             view->setText(updater.indicatorText());
             view->setToolTip(updater.indicatorTooltip());
             view->setAccessibleName(updater.indicatorTooltip());
             dismiss->setVisible(!active);
             updateRow->setVisible(
                 active || (updater.hasCompatibleDownload() &&
-                           (failed || (notifications.getValue() &&
-                                       dismissedVersion.getValue() != version))));
+                           dismissedVersion.getValue() != version &&
+                           (failed || notifications.getValue())));
         };
         QObject::connect(view, &QToolButton::clicked, this, [this, &updater] {
             updater.showDialog(this, false);
@@ -281,6 +283,28 @@ void Window::addLayout()
         refresh();
     }
 
+#ifdef CHATTERINO_HAVE_PLUGINS
+    if (auto *application = dynamic_cast<Application *>(getApp()))
+    {
+        auto *plugins = application->getPlugins();
+        auto *notice = new QToolButton(this);
+        notice->setObjectName(QStringLiteral("plugInReviewNotice"));
+        notice->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        const auto refresh = [notice, plugins] {
+            const auto count = plugins->pendingReviewCount();
+            notice->setText(count == 1
+                                ? QStringLiteral("Plug-in changed · Review change")
+                                : QStringLiteral("%1 plug-ins changed · Review changes").arg(count));
+            notice->setVisible(count > 0);
+        };
+        QObject::connect(notice, &QToolButton::clicked, this, [] {
+            SettingsDialog::showDialog(SettingsDialogPreference::Plugins);
+        });
+        this->signalHolder_.managedConnect(plugins->onPluginsUpdated, refresh);
+        layout->addWidget(notice);
+        refresh();
+    }
+#endif
     layout->addWidget(this->notebook_, 1);
     this->getLayoutContainer()->setLayout(layout);
 
