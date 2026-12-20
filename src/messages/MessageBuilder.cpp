@@ -3714,6 +3714,11 @@ void MessageBuilder::appendCommunityBadges(const TwitchChannel *twitchChannel,
             this->emplace<BadgeElement>(badge, MessageElementFlag::BadgeStreamNook);
             this->message().externalBadges.push_back(badge->name.string);
         }
+        if (const auto badge = provider->limerinoBadge(userID))
+        {
+            this->emplace<BadgeElement>(badge, MessageElementFlag::BadgeLimerino);
+            this->message().externalBadges.push_back(badge->name.string);
+        }
         if (const auto badge = provider->muggyRinoBadge(userID))
         {
             this->emplace<BadgeElement>(badge, MessageElementFlag::BadgeMuggyRino);

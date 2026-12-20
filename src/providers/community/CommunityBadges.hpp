@@ -33,6 +33,7 @@ QString tooltip(const BadgeElement &badge, QString text,
 float muggyBadgeSizeMultiplier();
 QImage readCustomBadgeImage(const QString &file);
 std::optional<QHash<QString, EmotePtr>> parseStreamNook(const QJsonObject &root);
+std::optional<QHash<QString, EmotePtr>> parseLimerino(const QJsonObject &root);
 
 }  // namespace chatbadges
 
@@ -41,20 +42,30 @@ class CommunityBadges final : public QObject
 public:
     void initialize();
     EmotePtr streamNookBadge(const QString &userID) const;
+    EmotePtr limerinoBadge(const QString &userID) const;
     EmotePtr muggyRinoBadge(const QString &userID) const;
 
 private:
+    struct Catalog {
+        QHash<QString, EmotePtr> badges;
+        QByteArray payload;
+        QByteArray etag;
+        bool loading = false;
+    };
+    using ParseCatalog = std::optional<QHash<QString, EmotePtr>> (*)(
+        const QJsonObject &);
+
     void refreshLocalBadge();
-    void loadStreamNook();
+    void refreshCatalogs();
+    void loadCatalog(Catalog &catalog, const char *url, ParseCatalog parse);
 
     mutable std::shared_mutex mutex_;
-    QHash<QString, EmotePtr> streamNookBadges_;
+    Catalog streamNook_;
+    Catalog limerino_;
     QHash<QString, EmotePtr> muggyRinoBadges_;
     QString localUserID_;
     EmotePtr localBadge_;
-    QByteArray streamNookPayload_;
-    bool streamNookLoading_ = false;
-    QTimer streamNookTimer_;
+    QTimer refreshTimer_;
     pajlada::Signals::SignalHolder connections_;
 };
 

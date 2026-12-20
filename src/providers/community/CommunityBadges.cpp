@@ -25,6 +25,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -48,6 +49,73 @@ bool streamNookImage(const QString &value)
     return value.size() <= 2048 && url.isValid() && url.scheme() == "https" &&
            url.userInfo().isEmpty() && url.port(-1) == -1 && !url.hasFragment() &&
            (url.host() == "streamnook.app" || url.host() == "cdn.streamnook.app");
+}
+
+EmotePtr limerinoEmote(const QString &id, const QJsonObject &data)
+{
+    const auto host = data.value("host").toObject();
+    const auto base = "https:" + host.value("url").toString();
+    const QUrl url(base, QUrl::StrictMode);
+    if (base.size() > 1024 || !url.isValid() || url.host() != "api.limerino.com" ||
+        !url.userInfo().isEmpty() || url.port(-1) != -1 ||
+        url.hasQuery() || url.hasFragment() ||
+        !url.path().startsWith("/v1/badges/art/"))
+    {
+        return {};
+    }
+
+    std::array<ImagePtr, 3> images;
+    images.fill(Image::getEmpty());
+    const auto files = host.value("files").toArray();
+    for (const auto &entry : files)
+    {
+        const auto file = entry.toObject();
+        auto filename = file.value("static_name").toString();
+        if (filename.isEmpty())
+        {
+            filename = file.value("name").toString();
+        }
+        if (filename.size() != 6 || filename[0] < u'1' || filename[0] > u'3' ||
+            !filename.endsWith("x.png"))
+        {
+            continue;
+        }
+        const auto factor = filename[0].digitValue();
+        auto &image = images[factor - 1];
+        if (image->isEmpty())
+        {
+            image = Image::fromUrl(Url{base + "/" + filename}, 1.0 / factor,
+                                   QSize(18, 18) * factor);
+        }
+    }
+    if (images.front()->isEmpty())
+    {
+        return {};
+    }
+
+    auto title = data.value("tooltip").toString().left(160);
+    if (title.isEmpty())
+    {
+        title = data.value("name").toString().left(160);
+    }
+    if (title.isEmpty())
+    {
+        return {};
+    }
+    auto text = title.toHtmlEscaped();
+    for (const auto *field : {"about", "how_to_get"})
+    {
+        const auto detail = data.value(field).toString().left(300);
+        if (!detail.isEmpty())
+        {
+            text += "<br>" + detail.toHtmlEscaped();
+        }
+    }
+    return std::make_shared<const Emote>(Emote{
+        .name = EmoteName{"limerino:" + id},
+        .images = ImageSet{images[0], images[1], images[2]},
+        .tooltip = Tooltip{std::move(text)},
+    });
 }
 
 EmotePtr muggyBadge(const QImage &image, const QString &id,
@@ -150,7 +218,8 @@ QString tooltip(const BadgeElement &badge, QString text,
         {Flag::BadgeMoltorino, "Moltorino"}, {Flag::BadgeBluzyrino, "Bluzyrino"},
         {Flag::BadgeJilChat, "JilChat"}, {Flag::BadgeWydios, "Wydios"},
         {Flag::BadgeBadgeHQ, "BadgeHQ"}, {Flag::BadgeStreamNook, "StreamNook"},
-        {Flag::BadgeMuggyRino, "MuggyRino"}, {Flag::BadgeSharedChannel, "Twitch Shared Chat"},
+        {Flag::BadgeLimerino, "Limerino"}, {Flag::BadgeMuggyRino, "MuggyRino"},
+        {Flag::BadgeSharedChannel, "Twitch Shared Chat"},
     };
     for (const auto &[flag, source] : sources)
     {
@@ -249,6 +318,55 @@ std::optional<QHash<QString, EmotePtr>> parseStreamNook(const QJsonObject &root)
     return badges;
 }
 
+std::optional<QHash<QString, EmotePtr>> parseLimerino(const QJsonObject &root)
+{
+    if (!root.value("badges").isArray() || !root.value("users").isObject())
+    {
+        return std::nullopt;
+    }
+    const auto catalog = root.value("badges").toArray();
+    const auto users = root.value("users").toObject();
+    if (catalog.size() > 512 || users.size() > 50000)
+    {
+        return std::nullopt;
+    }
+
+    QHash<QString, EmotePtr> byID;
+    for (const auto &entry : catalog)
+    {
+        const auto row = entry.toObject();
+        const auto id = row.value("id").toString();
+        if (row.value("kind").toString() == "BADGE" && !id.isEmpty() &&
+            id.size() <= 80)
+        {
+            if (auto emote = limerinoEmote(id, row.value("data").toObject()))
+            {
+                byID.insert(id, std::move(emote));
+            }
+        }
+    }
+    if (byID.isEmpty() && !users.isEmpty())
+    {
+        return std::nullopt;
+    }
+
+    QHash<QString, EmotePtr> badges;
+    for (auto user = users.begin(); user != users.end(); ++user)
+    {
+        const auto assignments = user.value().toArray();
+        if (!validUserID(user.key()) || assignments.isEmpty())
+        {
+            continue;
+        }
+        // Limerino lists the equipped badge first, followed by owned badges.
+        if (const auto emote = byID.value(assignments.first().toString()))
+        {
+            badges.insert(user.key(), emote);
+        }
+    }
+    return badges;
+}
+
 }  // namespace chatbadges
 
 void CommunityBadges::initialize()
@@ -290,20 +408,12 @@ void CommunityBadges::initialize()
                                     this->connections_, false);
     this->refreshLocalBadge();
 
-    this->streamNookTimer_.setInterval(std::chrono::minutes(10));
-    QObject::connect(&this->streamNookTimer_, &QTimer::timeout, this,
-                     [this] { this->loadStreamNook(); });
-    settings.showBadgesStreamNook.connect([this](bool enabled) {
-        if (enabled)
-        {
-            this->loadStreamNook();
-            this->streamNookTimer_.start();
-        }
-        else
-        {
-            this->streamNookTimer_.stop();
-        }
-    }, this->connections_);
+    this->refreshTimer_.setInterval(std::chrono::minutes(10));
+    const auto refresh = [this] { this->refreshCatalogs(); };
+    QObject::connect(&this->refreshTimer_, &QTimer::timeout, this, refresh);
+    settings.showBadgesStreamNook.connect(refresh, this->connections_, false);
+    settings.showBadgesLimerino.connect(refresh, this->connections_, false);
+    this->refreshCatalogs();
 }
 
 void CommunityBadges::refreshLocalBadge()
@@ -331,42 +441,88 @@ void CommunityBadges::refreshLocalBadge()
     chatbadges::notifyChanged();
 }
 
-void CommunityBadges::loadStreamNook()
+void CommunityBadges::refreshCatalogs()
 {
-    if (this->streamNookLoading_ || !getSettings()->showBadgesStreamNook)
+    const auto &settings = *getSettings();
+    if (settings.showBadgesStreamNook)
+    {
+        this->loadCatalog(this->streamNook_,
+                          "https://streamnook.app/api/v1/cosmetics/badges/users",
+                          chatbadges::parseStreamNook);
+    }
+    if (settings.showBadgesLimerino)
+    {
+        this->loadCatalog(this->limerino_,
+                          "https://api.limerino.com/v1/badges/all",
+                          chatbadges::parseLimerino);
+    }
+    if (settings.showBadgesStreamNook || settings.showBadgesLimerino)
+    {
+        if (!this->refreshTimer_.isActive())
+        {
+            this->refreshTimer_.start();
+        }
+    }
+    else
+    {
+        this->refreshTimer_.stop();
+    }
+}
+
+void CommunityBadges::loadCatalog(Catalog &catalog, const char *url,
+                                  ParseCatalog parse)
+{
+    if (catalog.loading)
     {
         return;
     }
-    this->streamNookLoading_ = true;
-    NetworkRequest("https://streamnook.app/api/v1/cosmetics/badges/users")
+    catalog.loading = true;
+    auto request = NetworkRequest(QUrl(url))
         .header("Accept", "application/json")
         .maximumResponseSize(MAX_CATALOG_BYTES)
         .timeout(8000)
-        .caller(this)
-        .onSuccess([this](const NetworkResult &result) {
-            const auto payload = result.getData();
-            if (payload == this->streamNookPayload_)
+        .caller(this);
+    if (!catalog.etag.isEmpty())
+    {
+        request = std::move(request).header("If-None-Match", catalog.etag);
+    }
+    std::move(request)
+        .onSuccess([this, &catalog, parse](const NetworkResult &result) {
+            if (result.status() == 304)
             {
                 return;
             }
-            if (auto badges = chatbadges::parseStreamNook(result.parseJson()))
+            const auto &payload = result.getData();
+            if (payload == catalog.payload)
             {
-                this->streamNookPayload_ = payload;
+                catalog.etag = result.etag();
+                return;
+            }
+            if (auto badges = parse(result.parseJson()))
+            {
+                catalog.payload = payload;
+                catalog.etag = result.etag();
                 {
                     std::unique_lock lock(this->mutex_);
-                    this->streamNookBadges_ = std::move(*badges);
+                    catalog.badges = std::move(*badges);
                 }
                 chatbadges::notifyChanged();
             }
         })
-        .finally([this] { this->streamNookLoading_ = false; })
+        .finally([&catalog] { catalog.loading = false; })
         .execute();
 }
 
 EmotePtr CommunityBadges::streamNookBadge(const QString &userID) const
 {
     std::shared_lock lock(this->mutex_);
-    return this->streamNookBadges_.value(userID);
+    return this->streamNook_.badges.value(userID);
+}
+
+EmotePtr CommunityBadges::limerinoBadge(const QString &userID) const
+{
+    std::shared_lock lock(this->mutex_);
+    return this->limerino_.badges.value(userID);
 }
 
 EmotePtr CommunityBadges::muggyRinoBadge(const QString &userID) const

@@ -416,6 +416,7 @@ public:
     BoolSetting showBadgesWydios = {"/appearance/badges/wydios", false}; // False because it's my self-project that not many users use
     BoolSetting showBadgesBadgeHQ = {"/appearance/badges/badgehq", true};
     BoolSetting showBadgesStreamNook = {"/appearance/badges/streamnook", true};
+    BoolSetting showBadgesLimerino = {"/appearance/badges/limerino", true};
     BoolSetting showBadgesMuggyRino = {"/appearance/badges/muggyrino", true};
     FloatSetting muggyBadgeScale = {"/appearance/badges/muggyrinoScale", 1.F};
     QStringSetting personalMuggyBadgeUser = {"/muggyrino/personalBadge/user", {}};

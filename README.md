@@ -36,7 +36,7 @@ On Windows and Linux, use **Check for updates** in **Settings → MuggyRino → 
 - Saved messages, private notes, and search across chat history you’ve recorded locally.
 - Twitch profile cards with role controls that show the account and channel before a change.
 - A Command Palette for shortcuts, workspace scenes, and chat tools.
-- Hover badges to see their name and source. Choose badge sources, adjust their size, or add a personal image in **Settings → General → Badges**.
+- Hover badges to see their name and source. Choose badge sources, adjust their size, or add a personal image in **Settings → General → Advanced → Visible badges**.
 
 See the [MuggyRino guide](README-MuggyRino.md) for setup and local builds or the [release guide](docs/muggyrino-release-and-backend.md) for package details.
 

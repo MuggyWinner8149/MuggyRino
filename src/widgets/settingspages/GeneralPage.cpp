@@ -1450,6 +1450,9 @@ void GeneralPage::initLayout(GeneralPageView &layout)
     SettingWidget::checkbox("StreamNook", s.showBadgesStreamNook)
         ->setTooltip("Show chat badges people have equipped on StreamNook.")
         ->addTo(layout);
+    SettingWidget::checkbox("Limerino", s.showBadgesLimerino)
+        ->setTooltip("Show chat badges people have equipped on Limerino.")
+        ->addTo(layout);
     SettingWidget::checkbox("MuggyRino badges", s.showBadgesMuggyRino)
         ->addTo(layout);
     layout.addDropdown<float>(

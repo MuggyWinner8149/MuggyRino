@@ -75,3 +75,37 @@ TEST(CommunityBadges, DisplaysOnlyEquippedStreamNookBadgesWithTheirSource)
     EXPECT_TRUE(tooltip.contains("Supporter"));
     EXPECT_TRUE(tooltip.contains("From StreamNook"));
 }
+
+TEST(CommunityBadges, ReadsTheFirstLimerinoBadgeAsEquipped)
+{
+    const auto catalog = QJsonDocument::fromJson(R"({
+      "badges": [
+        {"id": "first", "kind": "BADGE",
+         "data": {"tooltip": "Equipped badge", "about": "Badge description",
+                  "host": {"url": "//api.limerino.com/v1/badges/art/first/1",
+                           "files": [{"name": "1x.webp", "static_name": "1x.png"}]}}},
+        {"id": "second", "kind": "BADGE",
+         "data": {"tooltip": "Owned badge",
+                  "host": {"url": "//api.limerino.com/v1/badges/art/second/1",
+                           "files": [{"name": "1x.png"}]}}},
+        {"id": "external", "kind": "BADGE",
+         "data": {"tooltip": "Unrelated artwork",
+                  "host": {"url": "//example.com/v1/badges/art/external/1",
+                           "files": [{"name": "1x.png"}]}}}
+      ],
+      "users": {"123": ["first", "second"], "456": [],
+                "789": ["external", "second"], "bad-id": ["first"]}
+    })").object();
+    const auto badges = chatbadges::parseLimerino(catalog);
+    ASSERT_TRUE(badges);
+    ASSERT_EQ(badges->size(), 1);
+    ASSERT_TRUE(badges->contains("123"));
+    EXPECT_EQ(badges->value("123")->name.string, "limerino:first");
+
+    BadgeElement badge(badges->value("123"), MessageElementFlag::BadgeLimerino);
+    const auto tooltip = chatbadges::tooltip(
+        badge, badge.getTooltip(), {}, MessagePlatform::AnyOrTwitch);
+    EXPECT_TRUE(tooltip.contains("Equipped badge"));
+    EXPECT_TRUE(tooltip.contains("Badge description"));
+    EXPECT_TRUE(tooltip.contains("From Limerino"));
+}
