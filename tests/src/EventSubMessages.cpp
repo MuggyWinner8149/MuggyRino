@@ -4,6 +4,7 @@
 
 #include "common/Literals.hpp"
 #include "controllers/accounts/AccountController.hpp"
+#include "controllers/automod/AutoModReviewController.hpp"
 #include "controllers/highlights/HighlightController.hpp"
 #include "lib/Snapshot.hpp"
 #include "messages/Message.hpp"
@@ -201,6 +202,11 @@ public:
         return &this->twitch;
     }
 
+    automod::AutoModReviewController *getAutoModReview() override
+    {
+        return &this->autoModReview;
+    }
+
     AccountController *getAccounts() override
     {
         return &this->accounts;
@@ -215,6 +221,7 @@ public:
     mock::MockTwitchIrcServer twitch;
     AccountController accounts;
     HighlightController highlights;
+    automod::AutoModReviewController autoModReview;
 };
 
 std::shared_ptr<TwitchChannel> makeMockTwitchChannel(const QString &name)
@@ -224,7 +231,7 @@ std::shared_ptr<TwitchChannel> makeMockTwitchChannel(const QString &name)
 }
 
 boost::beast::flat_buffer makePayload(std::string_view subJson,
-                                      QJsonObject event)
+                                     QJsonObject event, int notificationIndex)
 {
     auto subscription =
         QJsonDocument::fromJson(
@@ -240,7 +247,7 @@ boost::beast::flat_buffer makePayload(std::string_view subJson,
     }
 
     QJsonObject metadata{
-        {"message_id", "e8edc592-5550-4aa5-bba6-39e31a2be435"},
+        {"message_id", QString::number(notificationIndex)},
         {"message_type", "notification"},
         {"message_timestamp", timestamp},
         {"subscription_type", subscription["type"]},
@@ -317,6 +324,7 @@ TEST_P(TestEventSubMessagesP, Run)
     auto sess = std::make_shared<eventsub::lib::Session>(
         ioc, ssl, std::move(listener), log);
 
+    int notificationIndex = 0;
     for (const auto inputRef : input)
     {
         auto inputObj = inputRef.toObject();
@@ -332,7 +340,8 @@ TEST_P(TestEventSubMessagesP, Run)
             inputObj.remove("__subscription");
         }
 
-        auto json = makePayload(eventSubscription->second, inputObj);
+        auto json = makePayload(eventSubscription->second, inputObj,
+                                ++notificationIndex);
 
         auto ec = sess->handleMessage(json);
         ASSERT_FALSE(ec.failed())

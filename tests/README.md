@@ -1,18 +1,14 @@
 To run tests, you'll first need to enable the test flag in cmake. You can do this by adding the `-DBUILD_TESTS=On` flag to your cmake setup call. (e.g. `mkdir build && cd build && cmake -DBUILD_TESTS=On ..`)
 
-After you've built Chatterino, you can now run the tests with `ctest` or by manually running the newly created `chatterino-test` executable
+After building MuggyRino and starting the fixtures below, run `ctest --test-dir build --output-on-failure` from the repository root. Use the directory you configured if it differs from `build`. Set `QT_QPA_PLATFORM=minimal` for a headless run that includes the paste test with its own clipboard.
 
 # Pre-requisites to running tests
 
-- Download & run [httpbox](https://github.com/Chatterino/httpbox/releases/latest)  
-  We expect this to be listening to port 9051, you can launch it like this:  
-  `httpbox --port 9051`
+- Download [httpbox v0.2.1](https://github.com/Chatterino/httpbox/releases/tag/v0.2.1) for your platform and run `httpbox --host 127.0.0.1 --port 9051`.
 
-- Download & run [twitch-pubsub-server-test](https://github.com/Chatterino/twitch-pubsub-server-test/releases/latest)  
-  We expect this to be listening to port 9050, you can launch it like this:
-  `twitch-pubsub-server-test 127.0.0.1:9050`
+- Download [twitch-pubsub-server-test v1.0.12](https://github.com/Chatterino/twitch-pubsub-server-test/releases/tag/v1.0.12) for your platform. In the extracted directory, run `./server 127.0.0.1:9050 127.0.0.1:9052` (`server.exe` on Windows). The suite uses both WebSocket ports.
 
-Alternatively, you can run the docker-compose defined in this file: `docker compose up` before you run the tests.
+You can also start the fixtures with `docker compose -f tests/docker-compose.yml up` from the repository root.
 
 # Modifying message building
 

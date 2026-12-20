@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -63,7 +63,7 @@
                     "flags": "Username",
                     "link": {
                         "type": "UserInfo",
-                        "value": ""
+                        "value": "ignoreduser"
                     },
                     "style": "ChatMediumBold",
                     "tooltip": "",
@@ -102,8 +102,7 @@
                     "url": ""
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "Collapsed",
             "frozen": false,
             "id": "1bf2d49a-8b88-4116-81dd-5098f11726eb",
@@ -113,10 +112,8 @@
             "searchText": "ignoreduser  ignoreduser: my-highlight ",
             "serverReceivedTime": "2024-09-20T20:47:19Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
-            "twitchBadges": [
-            ],
+            "twitchBadgeInfos": {},
+            "twitchBadges": [],
             "userID": "129546453",
             "usernameColor": "#ffff0000"
         }

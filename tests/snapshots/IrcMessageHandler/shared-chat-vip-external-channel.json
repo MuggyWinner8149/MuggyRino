@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -168,8 +168,7 @@
                     "url": ""
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "Collapsed|SharedMessage",
             "frozen": false,
             "id": "3e0750f7-541e-4f7c-8fec-4f943bfd84a3",
@@ -179,8 +178,7 @@
             "searchText": "nuuls  nuuls: I'm a vip in a shared channel ",
             "serverReceivedTime": "2024-10-22T20:00:37Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
+            "twitchBadgeInfos": {},
             "twitchBadges": [
                 "bits"
             ],

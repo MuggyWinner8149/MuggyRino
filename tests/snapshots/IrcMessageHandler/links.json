@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -87,9 +87,7 @@
                     "tooltip": "https://chatterino.com",
                     "trailingSpace": true,
                     "type": "LinkElement",
-                    "words": [
-                        ""
-                    ]
+                    "words": []
                 },
                 {
                     "color": "Text",
@@ -120,9 +118,7 @@
                     "tooltip": "chatterino.com",
                     "trailingSpace": true,
                     "type": "LinkElement",
-                    "words": [
-                        ""
-                    ]
+                    "words": []
                 },
                 {
                     "color": "Link",
@@ -138,9 +134,7 @@
                     "tooltip": "chatterino.com",
                     "trailingSpace": false,
                     "type": "LinkElement",
-                    "words": [
-                        ""
-                    ]
+                    "words": []
                 },
                 {
                     "color": "Text",
@@ -186,9 +180,7 @@
                     "tooltip": "chatterino.com",
                     "trailingSpace": false,
                     "type": "LinkElement",
-                    "words": [
-                        ""
-                    ]
+                    "words": []
                 },
                 {
                     "color": "Text",
@@ -219,8 +211,7 @@
                     "url": ""
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "Collapsed",
             "frozen": false,
             "id": "84b6f44a-c8eb-4abe-8a78-cf736642f695",

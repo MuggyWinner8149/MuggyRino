@@ -81,8 +81,7 @@
                     ]
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "LowTrustUsers|RestrictedMessage|EventSub",
             "frozen": true,
             "id": "",
@@ -92,10 +91,8 @@
             "searchText": "Suspicious User: Restricted",
             "serverReceivedTime": "2024-05-14T12:31:47Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
-            "twitchBadges": [
-            ],
+            "twitchBadgeInfos": {},
+            "twitchBadges": [],
             "userID": "",
             "usernameColor": "#ff000000"
         },
@@ -121,7 +118,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -159,7 +156,7 @@
                 {
                     "color": "Text",
                     "fallbackColor": "Text",
-                    "flags": "Text|Mention",
+                    "flags": "Text|Username|Mention",
                     "link": {
                         "type": "None",
                         "value": ""
@@ -190,8 +187,7 @@
                     ]
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "PubSub|LowTrustUsers|RestrictedMessage|EventSub",
             "frozen": true,
             "id": "",
@@ -201,10 +197,8 @@
             "searchText": "nerixyz: FeelsDankMan",
             "serverReceivedTime": "2024-05-14T12:31:47Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
-            "twitchBadges": [
-            ],
+            "twitchBadgeInfos": {},
+            "twitchBadges": [],
             "userID": "",
             "usernameColor": "#ff000000"
         }

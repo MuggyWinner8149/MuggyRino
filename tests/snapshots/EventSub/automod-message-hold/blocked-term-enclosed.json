@@ -46,126 +46,7 @@
         {
             "channelName": "pajlada",
             "count": 1,
-            "displayName": "",
-            "elements": [
-                {
-                    "emote": {
-                        "homePage": "https://dashboard.twitch.tv/settings/moderation/automod",
-                        "images": {
-                            "1x": ""
-                        },
-                        "name": "",
-                        "tooltip": "AutoMod"
-                    },
-                    "flags": "BadgeChannelAuthority",
-                    "link": {
-                        "type": "None",
-                        "value": ""
-                    },
-                    "tooltip": "AutoMod",
-                    "trailingSpace": true,
-                    "type": "BadgeElement"
-                },
-                {
-                    "color": "#ff0000ff",
-                    "flags": "Text",
-                    "link": {
-                        "type": "None",
-                        "value": ""
-                    },
-                    "style": "ChatMediumBold",
-                    "tooltip": "",
-                    "trailingSpace": true,
-                    "type": "TextElement",
-                    "words": [
-                        "AutoMod:"
-                    ]
-                },
-                {
-                    "color": "Text",
-                    "flags": "Text",
-                    "link": {
-                        "type": "None",
-                        "value": ""
-                    },
-                    "style": "ChatMedium",
-                    "tooltip": "",
-                    "trailingSpace": true,
-                    "type": "TextElement",
-                    "words": [
-                        "Held",
-                        "a",
-                        "message",
-                        "for",
-                        "reason:",
-                        "matches",
-                        "1",
-                        "blocked",
-                        "term",
-                        "\"🍋‍🟩blockedterm😂\".",
-                        "Allow",
-                        "will",
-                        "post",
-                        "it",
-                        "in",
-                        "chat.",
-                        ""
-                    ]
-                },
-                {
-                    "color": "#ff00ff00",
-                    "flags": "Text",
-                    "link": {
-                        "type": "AutoModAllow",
-                        "value": "0cbb6e48-1606-46c6-b1ac-c97626e1c5cb"
-                    },
-                    "style": "ChatMediumBold",
-                    "tooltip": "",
-                    "trailingSpace": true,
-                    "type": "TextElement",
-                    "words": [
-                        "Allow"
-                    ]
-                },
-                {
-                    "color": "#ffff0000",
-                    "flags": "Text",
-                    "link": {
-                        "type": "AutoModDeny",
-                        "value": "0cbb6e48-1606-46c6-b1ac-c97626e1c5cb"
-                    },
-                    "style": "ChatMediumBold",
-                    "tooltip": "",
-                    "trailingSpace": true,
-                    "type": "TextElement",
-                    "words": [
-                        "",
-                        "Deny"
-                    ]
-                }
-            ],
-            "externalBadges": [
-            ],
-            "flags": "PubSub|AutoMod|AutoModOffendingMessageHeader|AutoModBlockedTerm|EventSub|ModerationAction",
-            "frozen": true,
-            "id": "automod_0cbb6e48-1606-46c6-b1ac-c97626e1c5cb",
-            "localizedName": "",
-            "loginName": "automod",
-            "messageText": "AutoMod: Held a message for reason: matches 1 blocked term \"🍋‍🟩blockedterm😂\". Allow will post it in chat. Allow Deny",
-            "searchText": "AutoMod: Held a message for reason: matches 1 blocked term \"🍋‍🟩blockedterm😂\". Allow will post it in chat. Allow Deny",
-            "serverReceivedTime": "2024-05-14T12:31:47Z",
-            "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
-            "twitchBadges": [
-            ],
-            "userID": "",
-            "usernameColor": "#ff000000"
-        },
-        {
-            "channelName": "pajlada",
-            "count": 1,
-            "displayName": "",
+            "displayName": "nerixyz",
             "elements": [
                 {
                     "color": "System",
@@ -184,7 +65,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -210,6 +91,87 @@
                     "type": "TimestampElement"
                 },
                 {
+                    "emote": {
+                        "homePage": "https://dashboard.twitch.tv/settings/moderation/automod",
+                        "images": {
+                            "1x": ""
+                        },
+                        "name": "",
+                        "tooltip": "AutoMod"
+                    },
+                    "flags": "BadgeChannelAuthority",
+                    "link": {
+                        "type": "None",
+                        "value": ""
+                    },
+                    "tooltip": "AutoMod",
+                    "trailingSpace": true,
+                    "type": "BadgeElement"
+                },
+                {
+                    "color": "#ff0000ff",
+                    "flags": "Text|Username|IgnoreExactMatch",
+                    "link": {
+                        "type": "None",
+                        "value": ""
+                    },
+                    "style": "ChatMediumBold",
+                    "tooltip": "",
+                    "trailingSpace": true,
+                    "type": "TextElement",
+                    "words": [
+                        "AutoMod:"
+                    ]
+                },
+                {
+                    "color": "Text",
+                    "flags": "Text|IgnoreExactMatch",
+                    "link": {
+                        "type": "None",
+                        "value": ""
+                    },
+                    "style": "ChatMedium",
+                    "tooltip": "",
+                    "trailingSpace": true,
+                    "type": "TextElement",
+                    "words": [
+                        "Held",
+                        "a",
+                        "message",
+                        "for",
+                        "Matched",
+                        "1",
+                        "blocked",
+                        "term."
+                    ]
+                },
+                {
+                    "color": "System",
+                    "flags": "Text|IgnoreExactMatch",
+                    "link": {
+                        "type": "None",
+                        "value": ""
+                    },
+                    "style": "ChatMedium",
+                    "tooltip": "",
+                    "trailingSpace": true,
+                    "type": "TextElement",
+                    "words": [
+                        "Read",
+                        "only"
+                    ]
+                },
+                {
+                    "flags": "Text|IgnoreExactMatch",
+                    "link": {
+                        "type": "None",
+                        "value": ""
+                    },
+                    "tooltip": "",
+                    "trailingSpace": true,
+                    "type": "LinebreakElement"
+                },
+                {
                     "flags": "ModeratorTools",
                     "link": {
                         "type": "None",
@@ -222,7 +184,7 @@
                 {
                     "color": "Text",
                     "fallbackColor": "Text",
-                    "flags": "Text|Mention",
+                    "flags": "Text|Username|Mention|IgnoreExactMatch",
                     "link": {
                         "type": "None",
                         "value": ""
@@ -255,22 +217,31 @@
                     ]
                 }
             ],
-            "externalBadges": [
-            ],
-            "flags": "PubSub|AutoMod|AutoModOffendingMessage|AutoModBlockedTerm|EventSub|ModerationAction",
+            "externalBadges": [],
+            "flags": "PubSub|AutoMod|AutoModOffendingMessageHeader|AutoModOffendingMessage|AutoModBlockedTerm|EventSub|ModerationAction|InvalidReplyTarget",
             "frozen": true,
-            "id": "",
+            "highlightMatches": [
+                {
+                    "color": "#80ffb140",
+                    "length": 18,
+                    "paintID": "",
+                    "pattern": "🍋‍🟩blockedterm😂",
+                    "rule": "Twitch AutoMod\nBlocked term\nShared from #uint128",
+                    "source": "automod",
+                    "start": 6,
+                    "style": "Fill"
+                }
+            ],
+            "id": "automod_0cbb6e48-1606-46c6-b1ac-c97626e1c5cb",
             "localizedName": "",
             "loginName": "nerixyz",
-            "messageText": "nerixyz: 😂 😂 🍋‍🟩blockedterm😂",
-            "searchText": "nerixyz: 😂 😂 🍋‍🟩blockedterm😂",
+            "messageText": "😂 😂 🍋‍🟩blockedterm😂",
+            "searchText": "pajlada nerixyz 😂 😂 🍋‍🟩blockedterm😂 Matched 1 blocked term Read only",
             "serverReceivedTime": "2024-05-14T12:31:47Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
-            "twitchBadges": [
-            ],
-            "userID": "",
+            "twitchBadgeInfos": {},
+            "twitchBadges": [],
+            "userID": "129546453",
             "usernameColor": "#ff000000"
         }
     ]

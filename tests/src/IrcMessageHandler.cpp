@@ -30,6 +30,7 @@
 #include "providers/twitch/TwitchBadge.hpp"
 #include "providers/twitch/TwitchBadges.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
+#include "singletons/WindowManager.hpp"
 #include "Test.hpp"
 #include "util/IrcHelpers.hpp"
 #include "util/VectorMessageSink.hpp"
@@ -82,6 +83,11 @@ public:
     EmoteController *getEmotes() override
     {
         return &this->emotes;
+    }
+
+    WindowManager *getWindows() override
+    {
+        return &this->windows;
     }
 
     IUserDataController *getUserData() override
@@ -166,6 +172,8 @@ public:
 
     mock::EmptyLogging logging;
     AccountController accounts;
+    WindowManager windows{this->args, this->paths_, this->settings, this->theme,
+                          this->fonts};
     mock::EmoteController emotes;
     mock::UserDataController userData;
     mock::MockTwitchIrcServer twitch;

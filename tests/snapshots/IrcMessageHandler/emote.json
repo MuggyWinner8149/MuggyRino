@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -82,7 +82,7 @@
                     "flags": "Username",
                     "link": {
                         "type": "UserInfo",
-                        "value": "Mm2PL"
+                        "value": "mm2pl"
                     },
                     "style": "ChatMediumBold",
                     "tooltip": "",
@@ -125,8 +125,7 @@
                     "url": ""
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "Collapsed",
             "frozen": false,
             "id": "9b1c3cb9-7817-47ea-add1-f9d4a9b4f846",
@@ -136,8 +135,7 @@
             "searchText": "mm2pl  mm2pl: Keepo ",
             "serverReceivedTime": "2022-09-03T10:31:35Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
+            "twitchBadgeInfos": {},
             "twitchBadges": [
                 "no_audio"
             ],

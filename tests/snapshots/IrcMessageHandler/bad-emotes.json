@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -82,7 +82,7 @@
                     "flags": "Username",
                     "link": {
                         "type": "UserInfo",
-                        "value": "Mm2PL"
+                        "value": "mm2pl"
                     },
                     "style": "ChatMediumBold",
                     "tooltip": "",
@@ -125,8 +125,7 @@
                     "url": ""
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "Collapsed",
             "frozen": false,
             "id": "7be87072-bf24-4fa3-b3df-0ea6fa5f1474",
@@ -136,8 +135,7 @@
             "searchText": "mm2pl  mm2pl: Kappa ",
             "serverReceivedTime": "2022-09-03T10:31:42Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
+            "twitchBadgeInfos": {},
             "twitchBadges": [
                 "no_audio"
             ],

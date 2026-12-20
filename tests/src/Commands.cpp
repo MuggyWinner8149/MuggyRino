@@ -899,6 +899,8 @@ TEST(Commands, E2E)
 
     EXPECT_CALL(mockHelix, update).Times(1);
     EXPECT_CALL(mockHelix, loadBlocks).Times(1);
+    EXPECT_CALL(mockHelix, getSharedChatSession(QString("11148817"), _, _));
+    EXPECT_CALL(mockHelix, getChannelBadges(QString("11148817"), _, _));
 
     auto account = std::make_shared<TwitchAccount>(
         testaccount420["login"].toString(), "token", "oauthclient",

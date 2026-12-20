@@ -8,7 +8,7 @@
             "elements": [
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -106,8 +106,7 @@
                     ]
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "System|DoNotTriggerNotification|ModerationAction",
             "frozen": false,
             "id": "",
@@ -116,11 +115,9 @@
             "messageText": "A message from kooby_ was deleted: Hello! its me Winston! Go to your fridge and stuff…",
             "searchText": "A message from kooby_ was deleted: Hello! its me Winston! Go to your fridge and stuff…",
             "serverReceivedTime": "",
-            "timeoutUser": "msg:ee436bee-aaac-49db-9a87-755c29105f6a",
-            "twitchBadgeInfos": {
-            },
-            "twitchBadges": [
-            ],
+            "timeoutUser": "kooby_",
+            "twitchBadgeInfos": {},
+            "twitchBadges": [],
             "userID": "",
             "usernameColor": "#ff000000"
         }

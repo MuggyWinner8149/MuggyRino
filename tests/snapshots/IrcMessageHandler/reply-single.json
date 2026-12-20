@@ -83,7 +83,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -232,8 +232,7 @@
                     "url": ""
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "Collapsed|ReplyMessage",
             "frozen": false,
             "id": "5e5f526a-5d60-4d81-800b-3b81b8a34c2c",

@@ -48,7 +48,7 @@
             "elements": [
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -186,8 +186,7 @@
                     ]
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "System|EventSub|ModerationAction",
             "frozen": true,
             "id": "",
@@ -197,10 +196,8 @@
             "searchText": "nerixyz added \"my phrase\" and \"two\" as permitted terms on AutoMod. ",
             "serverReceivedTime": "2024-05-14T12:31:47Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
-            "twitchBadges": [
-            ],
+            "twitchBadgeInfos": {},
+            "twitchBadges": [],
             "userID": "",
             "usernameColor": "#ff000000"
         }

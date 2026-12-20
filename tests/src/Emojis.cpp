@@ -103,16 +103,15 @@ TEST(Emojis, Parse)
     };
 
     auto getEmoji = [&](auto code) {
-        std::shared_ptr<EmojiData> emoji;
         for (const auto &e : emojis.getEmojis())
         {
             if (e->unifiedCode == code)
             {
-                emoji = e;
-                break;
+                return emojis.getEmote(e);
             }
         }
-        return emoji->emote;
+        ADD_FAILURE() << "Missing emoji fixture " << code;
+        return EmotePtr{};
     };
 
     auto penguin = getEmoji("1F427");

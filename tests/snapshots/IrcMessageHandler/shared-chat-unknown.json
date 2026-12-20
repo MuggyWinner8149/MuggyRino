@@ -23,7 +23,7 @@
                 },
                 {
                     "element": {
-                        "color": "System",
+                        "color": "Timestamp",
                         "flags": "Timestamp",
                         "link": {
                             "type": "None",
@@ -180,8 +180,7 @@
                     "url": ""
                 }
             ],
-            "externalBadges": [
-            ],
+            "externalBadges": [],
             "flags": "Collapsed|SharedMessage",
             "frozen": false,
             "id": "19ee1663-c14d-41cd-a4a2-30a4bb609c5a",
@@ -191,8 +190,7 @@
             "searchText": "creativewind  creativewind: Guys ",
             "serverReceivedTime": "2024-09-27T00:08:21Z",
             "timeoutUser": "",
-            "twitchBadgeInfos": {
-            },
+            "twitchBadgeInfos": {},
             "twitchBadges": [
                 "staff",
                 "turbo"
