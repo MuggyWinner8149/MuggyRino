@@ -1076,6 +1076,8 @@ set(SOURCE_FILES
         widgets/dialogs/UpdateDialog.cpp
         widgets/dialogs/MuggyRinoUpdateDialog.cpp
         widgets/dialogs/MuggyRinoUpdateDialog.hpp
+        util/MuggyRinoAttestationCheck.cpp
+        util/MuggyRinoAttestationCheck.hpp
         widgets/dialogs/MuggyRinoReleaseCheck.cpp
         widgets/dialogs/MuggyRinoReleaseCheck.hpp
         util/MuggyRinoPackageUpdate.cpp

@@ -12,6 +12,7 @@
 #    include "controllers/plugins/PluginController.hpp"
 #    include "singletons/Paths.hpp"
 #    include "singletons/Settings.hpp"
+#    include "util/Clipboard.hpp"
 #    include "util/Helpers.hpp"
 #    include "util/LayoutCreator.hpp"
 #    include "util/RemoveScrollAreaBackground.hpp"
@@ -40,11 +41,15 @@ void showPluginReview(QWidget *parent, const QString &id, const QString &name)
     auto *controller = getApp()->getPlugins();
     const auto approved = controller->approvedFiles(id);
     const auto current = controller->filesForReview(id);
+    const bool restored = controller->isRunningApprovedCopy(id);
     auto *dialog = new QDialog(parent);
     dialog->setWindowTitle(QStringLiteral("Review plug-in change"));
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     auto *layout = new QVBoxLayout(dialog);
-    auto *heading = new QLabel(QStringLiteral("%1 is paused").arg(name), dialog);
+    auto *heading = new QLabel(
+        restored ? QStringLiteral("%1 is running its last approved version").arg(name)
+                 : QStringLiteral("%1 is paused").arg(name),
+        dialog);
     heading->setWordWrap(true);
     heading->setTextFormat(Qt::PlainText);
     auto font = heading->font();
@@ -92,8 +97,38 @@ void showPluginReview(QWidget *parent, const QString &id, const QString &name)
         layout->addWidget(files, 1);
     }
 
+    auto *copy = new QPushButton(QStringLiteral("Copy details"), dialog);
+    copy->setAutoDefault(false);
+    QObject::connect(copy, &QPushButton::clicked, dialog, [copy] {
+        copyMuggyRinoIssueDetails(MuggyRinoIssue::PlugInReview);
+        copy->setText(QStringLiteral("Details copied"));
+    });
+    layout->addWidget(copy, 0, Qt::AlignLeft);
+
+    if (!restored)
+    {
+        auto *restore = new QPushButton(QStringLiteral("Restore last approved version"), dialog);
+        restore->setAutoDefault(false);
+        restore->setEnabled(controller->hasApprovedCopy(id) && !getApp()->getArgs().safeMode);
+        if (!restore->isEnabled())
+        {
+            restore->setToolTip(QStringLiteral("A saved copy is available after MuggyRino can read the approved files."));
+        }
+        QObject::connect(restore, &QPushButton::clicked, dialog,
+                         [controller, dialog, id, status, restore] {
+            if (controller->restoreApprovedCopy(id))
+            {
+                dialog->accept();
+                return;
+            }
+            status->setText(QStringLiteral("MuggyRino couldn’t restore the saved version. The plug-in is paused."));
+            restore->setEnabled(false);
+        });
+        layout->addWidget(restore);
+    }
+
     auto *buttons = new QDialogButtonBox(dialog);
-    auto *keepPaused = buttons->addButton(QStringLiteral("Keep paused"),
+    auto *keepPaused = buttons->addButton(restored ? QStringLiteral("Close") : QStringLiteral("Keep paused"),
                                           QDialogButtonBox::RejectRole);
     auto *approve = buttons->addButton(QStringLiteral("Approve && reload"),
                                         QDialogButtonBox::AcceptRole);
@@ -112,7 +147,7 @@ void showPluginReview(QWidget *parent, const QString &id, const QString &name)
         approve->setEnabled(false);
     });
     layout->addWidget(buttons);
-    dialog->resize(430, current.isEmpty() ? 170 : 270);
+    dialog->resize(430, current.isEmpty() ? 235 : 330);
     dialog->open();
 }
 
@@ -243,10 +278,15 @@ void PluginsPage::rebuildContent()
         auto pluginEntry = groupBox.setLayoutType<QFormLayout>();
         pluginEntry->setParent(groupBox.getElement());
         pluginEntry->setRowWrapPolicy(QFormLayout::WrapLongRows);
-        const bool paused = getApp()->getPlugins()->isPausedForReview(id);
-        if (paused)
+        auto *controller = getApp()->getPlugins();
+        const bool needsReview = controller->needsReview(id);
+        if (needsReview)
         {
-            auto *state = new QLabel(QStringLiteral("Plug-in changed · Paused"), this->dataFrame_);
+            auto *state = new QLabel(
+                controller->isRunningApprovedCopy(id)
+                    ? QStringLiteral("Plug-in changed · Running last approved version")
+                    : QStringLiteral("Plug-in changed · Paused"),
+                this->dataFrame_);
             state->setWordWrap(true);
             pluginEntry->addRow(state);
             auto *review = new QPushButton(QStringLiteral("Review change…"), this->dataFrame_);
@@ -386,7 +426,7 @@ void PluginsPage::rebuildContent()
             getApp()->getPlugins()->reload(name);
         });
         pluginEntry->addRow(reloadButton);
-        if (paused || getApp()->getArgs().safeMode)
+        if (needsReview || getApp()->getArgs().safeMode)
         {
             reloadButton->setEnabled(false);
         }

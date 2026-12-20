@@ -6,6 +6,7 @@
 #include "providers/twitch/TwitchChannel.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
+#include "util/Clipboard.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/splits/Split.hpp"
@@ -314,6 +315,20 @@ void SplitChatStatus::addToMenu(QMenu &parent)
                 if (auto channel = weak.lock(); channel && this->channel_.lock() == channel)
                 {
                     channel->retryMessageHistory();
+                }
+            });
+            menu->addAction(QStringLiteral("Copy history failure details"), this,
+                            [this, weak] {
+                if (auto channel = weak.lock(); channel && this->channel_.lock() == channel)
+                {
+                    const auto state = channel->chatStatus().history.state;
+                    if (canRetry(state))
+                    {
+                        copyMuggyRinoIssueDetails(
+                            state == Service::Partial ? MuggyRinoIssue::HistoryIncomplete
+                                                      : MuggyRinoIssue::HistoryUnavailable);
+                        QToolTip::showText(QCursor::pos(), QStringLiteral("Details copied"), this);
+                    }
                 }
             });
         }

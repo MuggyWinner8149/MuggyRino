@@ -33,6 +33,33 @@ namespace {
 
 constexpr qint64 MAX_PACKAGE_BYTES = 1024 * 1024 * 1024;
 
+bool checkPackageFile(const QString &path, qint64 expected,
+                      const QByteArray &digest, QIODevice *copy = nullptr)
+{
+    const QFileInfo info(path);
+    QFile file(path);
+    if (!info.isFile() || info.isSymLink() || info.size() != expected ||
+        !file.open(QIODevice::ReadOnly))
+    {
+        return false;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qint64 received = 0;
+    while (!file.atEnd())
+    {
+        const auto chunk = file.read(128 * 1024);
+        if (chunk.isEmpty() || chunk.size() > expected - received ||
+            (copy && copy->write(chunk) != chunk.size()))
+        {
+            return false;
+        }
+        hash.addData(chunk);
+        received += chunk.size();
+    }
+    return file.error() == QFileDevice::NoError && received == expected &&
+           hash.result() == digest;
+}
+
 #ifdef Q_OS_LINUX
 constexpr qsizetype APPIMAGE_HEADER_BYTES = 20;
 
@@ -378,6 +405,13 @@ QString MuggyRinoPackageUpdate::downloadedPath() const
     return this->state_->ready ? this->state_->downloadPath : QString{};
 }
 
+bool MuggyRinoPackageUpdate::verifyPreparedFile() const
+{
+    const auto &state = *this->state_;
+    return state.ready &&
+           checkPackageFile(state.downloadPath, state.expected, state.digest);
+}
+
 void MuggyRinoPackageUpdate::keepDownload()
 {
     if (this->state_->downloadDirectory)
@@ -405,32 +439,32 @@ bool MuggyRinoPackageUpdate::start(const QUrl &url, QByteArray sha256Hex,
         return false;
     }
 
-    QString destination;
+    bool replaceAppImage = false;
+    auto downloadRoot = QDir::tempPath();
 #ifdef Q_OS_LINUX
     auto origin = name.endsWith(QLatin1StringView(".AppImage"))
                       ? currentOrigin()
                       : Origin{};
-    destination = origin.path;
-#endif
-    const bool replaceAppImage = !destination.isEmpty();
-    std::unique_ptr<QTemporaryDir> directory;
-    if (!replaceAppImage)
+    replaceAppImage = !origin.path.isEmpty();
+    if (replaceAppImage)
     {
-        directory = std::make_unique<QTemporaryDir>(
-            QDir::tempPath() + QStringLiteral("/MuggyRino-update-XXXXXX"));
-        if (!directory->isValid())
-        {
-            this->error_ = tr("MuggyRino could not create a download folder.");
-            return false;
-        }
-        destination = directory->filePath(name);
+        downloadRoot = QFileInfo(origin.path).absolutePath();
     }
+#endif
+    auto directory = std::make_unique<QTemporaryDir>(
+        QDir(downloadRoot).filePath(replaceAppImage
+                                        ? QStringLiteral(".MuggyRino-update-XXXXXX")
+                                        : QStringLiteral("MuggyRino-update-XXXXXX")));
+    if (!directory->isValid())
+    {
+        this->error_ = tr("MuggyRino could not create a download folder.");
+        return false;
+    }
+    const auto destination = directory->filePath(name);
 
     auto output = std::make_unique<QSaveFile>(destination);
     output->setDirectWriteFallback(false);
-    if (!output->open(QIODevice::WriteOnly) ||
-        (replaceAppImage &&
-         !output->setPermissions(QFileInfo(destination).permissions())))
+    if (!output->open(QIODevice::WriteOnly))
     {
         this->error_ = tr("Could not prepare the update download. %1")
                            .arg(output->errorString());
@@ -444,7 +478,7 @@ bool MuggyRinoPackageUpdate::start(const QUrl &url, QByteArray sha256Hex,
 #endif
     state.replaceAppImage = replaceAppImage;
     state.downloadDirectory = std::move(directory);
-    state.downloadPath = replaceAppImage ? QString{} : destination;
+    state.downloadPath = destination;
     state.file = std::move(output);
     state.digest = QByteArray::fromHex(sha256Hex);
     state.hash.reset();
@@ -583,17 +617,13 @@ void MuggyRinoPackageUpdate::downloadFinished()
         return;
     }
 #endif
-    if (!state.replaceAppImage)
+    const bool saved = state.file->commit();
+    const auto error = state.file->errorString();
+    state.file.reset();
+    if (!saved)
     {
-        const bool saved = state.file->commit();
-        const auto error = state.file->errorString();
-        state.file.reset();
-        if (!saved)
-        {
-            this->stop(
-                tr("Could not save the downloaded package. %1").arg(error));
-            return;
-        }
+        this->stop(tr("Could not save the downloaded package. %1").arg(error));
+        return;
     }
     state.ready = true;
     this->stop({});
@@ -640,7 +670,7 @@ MuggyRinoPackageUpdate::RestartResult MuggyRinoPackageUpdate::restart()
 {
 #ifdef Q_OS_LINUX
     auto &state = *this->state_;
-    if (!state.ready || !state.file || !state.replaceAppImage)
+    if (!state.ready || !state.replaceAppImage)
     {
         this->error_ = tr("Download the update before restarting.");
         return RestartResult::Failed;
@@ -652,15 +682,24 @@ MuggyRinoPackageUpdate::RestartResult MuggyRinoPackageUpdate::restart()
             tr("The AppImage changed before the update could be applied.");
         return RestartResult::Failed;
     }
-    const bool committed = state.file->commit();
-    const auto fileError = state.file->errorString();
-    state.ready = false;
-    state.file.reset();
+    QSaveFile replacement(state.origin.path);
+    replacement.setDirectWriteFallback(false);
+    if (!replacement.open(QIODevice::WriteOnly) ||
+        !replacement.setPermissions(QFileInfo(state.origin.path).permissions()) ||
+        !checkPackageFile(state.downloadPath, state.expected, state.digest, &replacement) ||
+        !sameOrigin(state.origin))
+    {
+        this->error_ = tr("MuggyRino couldn’t prepare a verified replacement AppImage.");
+        return RestartResult::Failed;
+    }
+    const bool committed = replacement.commit();
+    const auto fileError = replacement.errorString();
     if (!committed)
     {
         this->error_ = tr("Could not install the update. %1").arg(fileError);
         return RestartResult::Failed;
     }
+    state.ready = false;
     if (!launchReplacement(state.origin))
     {
         this->error_ = tr(

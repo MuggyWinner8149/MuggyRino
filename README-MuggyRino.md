@@ -27,6 +27,7 @@ On macOS, open MuggyRino from Applications. MuggyRino uses the Classic Dark layo
 - **Settings → Plugins → Backend bindings** can test and save a read-only JSON field from HTTPS or a numeric loopback HTTP endpoint. Assign a Twitch channel to make the binding appear in that room's split menu. Opening the binding fetches the value once. Live header placement and authenticated backend connectors are future work.
 - **Lua plugins** can be enabled in **Settings → Plugins**. The packaged Local Tools example is in `Contents/Resources/ExamplePlugins`. Copy its directory to the Plugins folder for this profile and enable it in Settings. The example adds a local system-message command and an action on message context menus.
 - MuggyRino records installed plug-in files when you enable a plug-in, or the first time it starts with one that was already enabled. When those files change, the plug-in pauses and **Settings → Plugins → Review change** shows the file list. Approve only a version you trust. The plug-in’s writable data stays separate from this check.
+- **Restore last approved version** in a plug-in review runs the saved approved copy with the same plug-in data. The newly edited files stay available for review. Existing approved plug-ins get a saved copy when MuggyRino can read the approved files.
 - **Customization** retains the upstream theme and background editor. Streaming through a separate browser player uses the upstream split-menu action. This version has no custom native pinned player.
 
 The main Mac window quits MuggyRino when closed. Minimize it to keep receiving chat and alerts while hidden rendering work pauses. In **Settings → General → Emotes**, **Animate only while MuggyRino is focused** also pauses emote and wallpaper animations while you use another app. Scrollbar thumbs hide when idle and reveal during scrolling or interaction. The automatic daily quote was removed.
@@ -34,6 +35,8 @@ The main Mac window quits MuggyRino when closed. Minimize it to keep receiving c
 Open **Settings → MuggyRino → General → Check for updates** to see the release notes and the package for your build. When automatic update notifications are enabled, a new version can appear above chat. Dismissing the banner hides that version and you can still check manually from Settings.
 
 A download that fails verification shows **Update blocked**, with **Retry download** and **Details**. To check a package yourself, use **Settings → About → Verify installer…** with [GitHub CLI](https://cli.github.com/) installed. MuggyRino release builds include signed GitHub records starting with v1.0.24.
+
+The updater checks the signed build record after the download as well. When that check is unavailable, the updater shows the checksum result and offers **Retry signed check**. **Copy details** makes a short report for a blocked update, a plug-in review, or a history failure.
 
 On macOS and Windows, the updater opens the package download. Run the Windows installer or open the macOS disk image and replace the app. A writable Linux AppImage can download and verify the package, then use **Update and restart**. Package-managed Linux installs update through their package manager.
 

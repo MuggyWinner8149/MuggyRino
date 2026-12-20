@@ -59,6 +59,10 @@ public:
 
     bool reload(const QString &id);
     bool isPausedForReview(const QString &id) const;
+    bool needsReview(const QString &id) const;
+    bool isRunningApprovedCopy(const QString &id) const;
+    bool hasApprovedCopy(const QString &id) const;
+    bool restoreApprovedCopy(const QString &id);
     int pendingReviewCount() const;
     QJsonObject approvedFiles(const QString &id) const;
     QJsonObject filesForReview(const QString &id) const;
@@ -86,6 +90,7 @@ private:
 
     static void loadChatterinoLib(lua_State *l);
     bool tryLoadFromDir(const QDir &pluginDir);
+    bool loadApprovedCopy(const QString &id, const QDir &installedDirectory);
     void rememberApproval(const QString &id, const QJsonObject &files);
     bool watchFiles(const QString &id, const QStringList &paths);
     void checkChangedPlugins();

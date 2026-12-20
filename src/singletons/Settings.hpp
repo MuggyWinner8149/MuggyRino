@@ -1131,6 +1131,8 @@ public:
         "/plugins/enabledPlugins", {}};
     ChatterinoSetting<std::map<std::string, QString>> approvedPluginFiles = {
         "/plugins/approvedFiles", {}};
+    ChatterinoSetting<QStringList> restoredPlugins = {
+        "/plugins/restoredPlugins", {}};
 
     // Sound
     EnumStringSetting<SoundBackend> soundBackend = {

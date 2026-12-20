@@ -7,6 +7,7 @@
 #include "common/Version.hpp"
 #include "singletons/MuggyRinoUpdater.hpp"
 #include "singletons/WindowManager.hpp"
+#include "util/Clipboard.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitInput.hpp"
 #include "widgets/Window.hpp"
@@ -138,6 +139,14 @@ public:
                                          14);
         layout->addWidget(this->primary_);
 
+        this->retrySigned_ = new QPushButton(QStringLiteral("Retry signed check"), this);
+        this->retrySigned_->setAutoDefault(false);
+        layout->addWidget(this->retrySigned_, 0, Qt::AlignLeft);
+        QObject::connect(this->retrySigned_, &QPushButton::clicked, this, [this] {
+            this->actionError_.clear();
+            this->updater_.retrySignedCheck();
+        });
+
         auto *actions = new QFormLayout;
         actions->setRowWrapPolicy(QFormLayout::WrapLongRows);
         actions->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
@@ -188,6 +197,10 @@ public:
 private:
     int preferredHeight() const
     {
+        if (!this->preview_ && this->updater_.canRetrySignedCheck())
+        {
+            return 280;
+        }
         if (this->preview_ || this->updater_.hasActivePackage() ||
             this->updater_.packageStatus() == PackageStatus::VerificationFailed)
         {
@@ -206,6 +219,7 @@ private:
         const auto compact = !this->preview_ && this->updater_.hasActivePackage();
         const bool ready = stage == PackageStatus::Ready;
         const bool downloading = stage == PackageStatus::Downloading;
+        const bool verifying = stage == PackageStatus::Verifying;
         const bool restarting = stage == PackageStatus::Restarting;
         const bool needsRelaunch = stage == PackageStatus::NeedsRelaunch;
         QString heading = QStringLiteral("MuggyRino updates");
@@ -232,6 +246,11 @@ private:
                 status += QStringLiteral(
                     "\nThis preview has no Apple notarization.");
             }
+            const auto signedCheck = this->updater_.signedCheckMessage();
+            if (!signedCheck.isEmpty())
+            {
+                status = signedCheck + QStringLiteral("\n\n") + status;
+            }
         }
         else if (downloading)
         {
@@ -239,6 +258,11 @@ private:
                           .arg(version);
             status = QStringLiteral("Hide this window to keep using chat. "
                                     "Quitting MuggyRino stops the download.");
+        }
+        else if (verifying)
+        {
+            heading = QStringLiteral("Checking MuggyRino %1").arg(version);
+            status = QStringLiteral("The download checksum matched. Checking the signed build record…");
         }
         else if (restarting)
         {
@@ -281,33 +305,41 @@ private:
         }
         this->installed_->setVisible(!compact);
         this->notes_->setVisible(!blocked && !compact && !notes.isEmpty());
-        this->progress_->setValue(this->updater_.downloadPercent());
-        this->progress_->setVisible(downloading);
+        this->progress_->setRange(0, verifying ? 0 : 100);
+        if (!verifying)
+        {
+            this->progress_->setValue(this->updater_.downloadPercent());
+        }
+        this->progress_->setVisible(downloading || verifying);
 
         this->primary_->setText(this->primaryLabel(download, stage));
         this->primary_->setVisible(
-            blocked || (!downloading && !restarting && !needsRelaunch &&
+            blocked || (!downloading && !verifying && !restarting && !needsRelaunch &&
                         !this->updater_.releasePage().isEmpty()));
+        const bool retrySigned = !this->preview_ && this->updater_.canRetrySignedCheck();
+        this->retrySigned_->setVisible(retrySigned);
         this->primary_->setEnabled(this->preview_ || !this->updater_.isChecking());
         this->secondary_->setText(
             blocked     ? QStringLiteral("Details")
             : downloading ? QStringLiteral("Cancel download")
-            : ready     ? QStringLiteral("Discard download")
+            : (ready || verifying) ? QStringLiteral("Discard download")
                         : QStringLiteral("Check for updates"));
         this->secondary_->setVisible(blocked || (!restarting && !needsRelaunch &&
                                                 this->updater_.isConfigured()));
         this->secondary_->setEnabled(this->preview_ || !this->updater_.isChecking());
-        this->close_->setText(downloading        ? QStringLiteral("Hide")
+        this->close_->setText((downloading || verifying) ? QStringLiteral("Hide")
                               : version.isEmpty() ? QStringLiteral("Close")
                                                   : QStringLiteral("Later"));
         if (this->isVisible() &&
             (compact != this->compact_ || blocked != this->blocked_ ||
+             retrySigned != this->showedRetrySigned_ ||
              (!blocked && !compact && notesChanged && this->height() < 330)))
         {
             this->resize(this->width(), this->preferredHeight());
         }
         this->compact_ = compact;
         this->blocked_ = blocked;
+        this->showedRetrySigned_ = retrySigned;
     }
 
     QString primaryLabel(const QUrl &download, PackageStatus stage) const
@@ -409,6 +441,17 @@ private:
                                         detail, QMessageBox::Ok, this);
         message->setTextFormat(Qt::PlainText);
         message->setAttribute(Qt::WA_DeleteOnClose);
+        if (!this->preview_)
+        {
+            auto *copy = message->addButton(QStringLiteral("Copy details"),
+                                            QMessageBox::ActionRole);
+            const auto issue = this->updater_.signedRecordWasRejected()
+                                   ? MuggyRinoIssue::SignedRecordBlocked
+                                   : MuggyRinoIssue::DownloadBlocked;
+            QObject::connect(copy, &QPushButton::clicked, message, [issue] {
+                copyMuggyRinoIssueDetails(issue);
+            });
+        }
         message->open();
     }
 
@@ -420,12 +463,14 @@ private:
     QPlainTextEdit *notes_ = nullptr;
     QProgressBar *progress_ = nullptr;
     QPushButton *primary_ = nullptr;
+    QPushButton *retrySigned_ = nullptr;
     QPushButton *secondary_ = nullptr;
     QPushButton *close_ = nullptr;
     QString displayedNotes_;
     QString actionError_;
     bool compact_ = false;
     bool blocked_ = false;
+    bool showedRetrySigned_ = false;
     pajlada::Signals::SignalHolder connections_;
 };
 

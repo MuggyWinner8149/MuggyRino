@@ -19,6 +19,7 @@ class QWidget;
 namespace chatterino {
 
 class MuggyRinoPackageUpdate;
+class MuggyRinoAttestationCheck;
 
 enum class MuggyRinoPackageTarget {
     MacUniversal,
@@ -54,6 +55,7 @@ public:
     enum class PackageStatus {
         Idle,
         Downloading,
+        Verifying,
         Ready,
         Restarting,
         NeedsRelaunch,
@@ -82,9 +84,13 @@ public:
     [[nodiscard]] PackageStatus packageStatus() const;
     [[nodiscard]] int downloadPercent() const;
     [[nodiscard]] QString packageMessage() const;
+    [[nodiscard]] QString signedCheckMessage() const;
+    [[nodiscard]] bool canRetrySignedCheck() const;
+    [[nodiscard]] bool signedRecordWasRejected() const;
     [[nodiscard]] QString indicatorText() const;
     [[nodiscard]] QString indicatorTooltip() const;
     void downloadPackage();
+    void retrySignedCheck();
     void cancelPackage();
     void openDownloadedPackage();
     bool restartToApply();
@@ -105,14 +111,21 @@ private:
     };
 
     void setStatus(Status status, QString detail);
+    void verifyDownloadedPackage();
+    void resetSignedCheck();
+
+    enum class SignedCheck { NotChecked, Verified, Unavailable, Rejected };
 
     Status status_ = Status::NotChecked;
     PackageStatus packageStatus_ = PackageStatus::Idle;
     QString detail_;
     QString packageMessage_;
+    SignedCheck signedCheck_ = SignedCheck::NotChecked;
+    QString signedCheckMessage_;
     int downloadPercent_ = 0;
     std::optional<MuggyRinoRelease> release_;
     std::unique_ptr<MuggyRinoPackageUpdate> package_;
+    std::unique_ptr<MuggyRinoAttestationCheck> attestation_;
     QPointer<QDialog> dialog_;
 };
 

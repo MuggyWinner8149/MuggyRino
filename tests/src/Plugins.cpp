@@ -317,13 +317,32 @@ TEST(PluginReview, ModifiedFilesPauseOnlyTheirOwnerUntilReviewed)
     const auto reviewed = app.plugins.filesForReview(QStringLiteral("test"));
     EXPECT_TRUE(reviewed.contains(QStringLiteral("module.lua")));
     EXPECT_FALSE(reviewed.contains(QStringLiteral("data/preferences.txt")));
+    ASSERT_TRUE(app.plugins.hasApprovedCopy(QStringLiteral("test")));
+    ASSERT_TRUE(app.plugins.restoreApprovedCopy(QStringLiteral("test")));
+    EXPECT_FALSE(app.plugins.isPausedForReview(QStringLiteral("test")));
+    EXPECT_TRUE(app.plugins.needsReview(QStringLiteral("test")));
+    ASSERT_TRUE(app.plugins.isRunningApprovedCopy(QStringLiteral("test")));
+    auto *restored = std::get<PluginPtr>(plugins.at(QStringLiteral("test"))).get();
+    EXPECT_EQ(restored->dataDirectory().absolutePath(), folder.filePath(QStringLiteral("data")));
+    auto *lua = PluginControllerAccess::state(restored);
+    ASSERT_EQ(restored->loadLuaFile(lua, restored->loadDirectory().filePath(QStringLiteral("module.lua")), "t"), LUA_OK);
+    ASSERT_EQ(lua_pcall(lua, 0, 1, 0), LUA_OK);
+    EXPECT_EQ(lua_tointeger(lua, -1), 2);
+    lua_pop(lua, 1);
+    QFile edited(folder.filePath(QStringLiteral("module.lua")));
+    ASSERT_TRUE(edited.open(QIODevice::ReadOnly));
+    EXPECT_EQ(edited.readAll(), QByteArray("return 3\n"));
+    edited.close();
+    ASSERT_TRUE(app.plugins.reload(QStringLiteral("test")));
+    EXPECT_TRUE(app.plugins.isRunningApprovedCopy(QStringLiteral("test")));
     ASSERT_TRUE(write(folder.filePath(QStringLiteral("module.lua")), "return 4\n"));
     EXPECT_FALSE(app.plugins.approveChanges(QStringLiteral("test"), reviewed));
-    EXPECT_TRUE(app.plugins.isPausedForReview(QStringLiteral("test")));
+    EXPECT_TRUE(app.plugins.isRunningApprovedCopy(QStringLiteral("test")));
 
     EXPECT_TRUE(app.plugins.approveChanges(
         QStringLiteral("test"), app.plugins.filesForReview(QStringLiteral("test"))));
     EXPECT_FALSE(app.plugins.isPausedForReview(QStringLiteral("test")));
+    EXPECT_FALSE(app.plugins.isRunningApprovedCopy(QStringLiteral("test")));
     EXPECT_TRUE(std::holds_alternative<PluginPtr>(plugins.at(QStringLiteral("test"))));
     EXPECT_EQ(std::get<PluginPtr>(plugins.at(QStringLiteral("other"))).get(), other);
 

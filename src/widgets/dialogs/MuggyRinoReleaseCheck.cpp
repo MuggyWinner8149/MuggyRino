@@ -4,69 +4,21 @@
 #include "widgets/dialogs/MuggyRinoReleaseCheck.hpp"
 
 #include "singletons/MuggyRinoUpdater.hpp"
+#include "util/MuggyRinoAttestationCheck.hpp"
 
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLabel>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QProgressBar>
 #include <QPushButton>
-#include <QRegularExpression>
 #include <QStandardPaths>
-#include <QTemporaryDir>
-#include <QTimer>
 #include <QVBoxLayout>
 
 namespace chatterino {
 namespace {
-
-constexpr qsizetype MAX_VERIFIER_OUTPUT = 256 * 1024;
-constexpr int VERIFICATION_DEADLINE_MS = 120000;
-
-QString findVerifier()
-{
-#if defined(Q_OS_MACOS)
-    const auto installed = QStandardPaths::findExecutable(
-        QStringLiteral("gh"), {QStringLiteral("/opt/homebrew/bin"),
-                               QStringLiteral("/usr/local/bin")});
-    if (!installed.isEmpty())
-    {
-        return installed;
-    }
-#elif defined(Q_OS_WIN)
-    const auto programFiles = qEnvironmentVariable("ProgramFiles");
-    if (!programFiles.isEmpty())
-    {
-        const auto installed = QStandardPaths::findExecutable(
-            QStringLiteral("gh.exe"),
-            {QDir(programFiles).filePath(QStringLiteral("GitHub CLI"))});
-        if (!installed.isEmpty())
-        {
-            return installed;
-        }
-    }
-#endif
-    return QStandardPaths::findExecutable(QStringLiteral("gh"));
-}
-
-QString verifiedReleaseVersion(const QJsonObject &verification)
-{
-    const auto result = verification.value(QStringLiteral("verificationResult")).toObject();
-    const auto signature = result.value(QStringLiteral("signature")).toObject();
-    const auto certificate = signature.value(QStringLiteral("certificate")).toObject();
-    const auto ref = certificate.value(QStringLiteral("sourceRepositoryRef")).toString();
-    static const QRegularExpression tag(QStringLiteral(
-        R"(\Arefs/tags/v([0-9]+\.[0-9]+\.[0-9]+)\z)"));
-    return tag.match(ref).captured(1);
-}
 
 class ReleaseCheck final : public QDialog
 {
@@ -125,46 +77,12 @@ public:
             this->chooseInstaller();
         });
 
-        this->timer_.setSingleShot(true);
-        QObject::connect(&this->timer_, &QTimer::timeout, this, [this] {
-            this->abortWithMessage(QStringLiteral(
-                "Verification timed out. Check your connection and try again."));
-        });
-        QObject::connect(&this->verifier_, &QProcess::readyReadStandardOutput,
-                         this, [this] { this->readOutput(); });
-        QObject::connect(&this->verifier_, &QProcess::readyReadStandardError,
-                         this, [this] { this->readOutput(); });
-        QObject::connect(&this->verifier_, &QProcess::finished, this,
-                         [this](int code, QProcess::ExitStatus exit) {
-            this->verificationFinished(code, exit);
-        });
-        QObject::connect(&this->verifier_, &QProcess::errorOccurred,
-                         this, [this](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart)
-            {
-                this->setBusy(false);
-                this->status_->setText(QStringLiteral(
-                    "GitHub CLI couldn’t start. Install or update it, then try again."));
-                this->installCli_->show();
-            }
-        });
-
-        const bool available = !findVerifier().isEmpty();
+        const bool available = MuggyRinoAttestationCheck::verifierAvailable();
         this->installCli_->setVisible(!available);
         this->status_->setText(
             available ? QStringLiteral("Ready to verify a package.")
                       : QStringLiteral("Install GitHub CLI to check signed build records, then choose the installer here."));
         this->resize(460, this->sizeHint().height());
-    }
-
-    ~ReleaseCheck() override
-    {
-        this->verifier_.disconnect(this);
-        if (this->verifier_.state() != QProcess::NotRunning)
-        {
-            this->verifier_.kill();
-            this->verifier_.waitForFinished(1000);
-        }
     }
 
 private:
@@ -179,28 +97,20 @@ private:
 
     void setBusy(bool busy)
     {
-        if (!busy)
-        {
-            this->timer_.stop();
-        }
         this->choose_->setEnabled(!busy);
         this->progress_->setVisible(busy);
     }
 
     void chooseInstaller()
     {
-        if (this->verifier_.state() != QProcess::NotRunning)
+        if (!MuggyRinoAttestationCheck::verifierAvailable())
         {
-            return;
-        }
-        const auto executable = findVerifier();
-        this->installCli_->setVisible(executable.isEmpty());
-        if (executable.isEmpty())
-        {
+            this->installCli_->show();
             this->status_->setText(QStringLiteral(
                 "Install GitHub CLI first, then choose the installer again."));
             return;
         }
+        this->installCli_->hide();
         const auto selected = QFileDialog::getOpenFileName(
             this, QStringLiteral("Choose MuggyRino installer"),
             QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
@@ -216,103 +126,23 @@ private:
             this->status_->setText(QStringLiteral("Choose a readable package file."));
             return;
         }
-        if (!this->verifierConfig_.isValid())
-        {
-            this->status_->setText(QStringLiteral("MuggyRino couldn’t prepare verification. Try opening this window again."));
-            return;
-        }
         this->file_->setText(file.fileName());
         this->file_->show();
         this->status_->setText(QStringLiteral("Checking the signed build record…"));
-        this->output_.clear();
-        this->errors_.clear();
-        this->interrupted_ = false;
         this->setBusy(true);
-
-        // Public attestation lookup uses an isolated GitHub CLI profile.
-        auto env = QProcessEnvironment::systemEnvironment();
-        for (const auto *key : {"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
-                                "GITHUB_ENTERPRISE_TOKEN", "GH_DEBUG"})
-        {
-            env.remove(QString::fromLatin1(key));
-        }
-        env.insert(QStringLiteral("GH_CONFIG_DIR"), this->verifierConfig_.path());
-        env.insert(QStringLiteral("GH_HOST"), QStringLiteral("github.com"));
-        env.insert(QStringLiteral("GH_PROMPT_DISABLED"), QStringLiteral("1"));
-        env.insert(QStringLiteral("GH_NO_UPDATE_NOTIFIER"), QStringLiteral("1"));
-        this->verifier_.setProcessEnvironment(env);
-        const auto identity = QStringLiteral(
-            R"(^https://github\.com/%1/\.github/workflows/build\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$)")
-                                  .arg(QRegularExpression::escape(this->repository_));
-        this->timer_.start(VERIFICATION_DEADLINE_MS);
-        this->verifier_.start(
-            executable,
-            {QStringLiteral("attestation"), QStringLiteral("verify"),
-             QStringLiteral("--hostname"), QStringLiteral("github.com"),
-             QStringLiteral("--repo"), this->repository_,
-             QStringLiteral("--cert-identity-regex"), identity,
-             QStringLiteral("--deny-self-hosted-runners"),
-             QStringLiteral("--format"), QStringLiteral("json"),
-             QStringLiteral("--"), path});
-    }
-
-    void readOutput()
-    {
-        this->output_.append(this->verifier_.readAllStandardOutput());
-        this->errors_.append(this->verifier_.readAllStandardError());
-        if (this->output_.size() + this->errors_.size() > MAX_VERIFIER_OUTPUT)
-        {
-            this->abortWithMessage(QStringLiteral("MuggyRino couldn’t read the verifier’s response. Try again."));
-        }
-    }
-
-    void abortWithMessage(const QString &message)
-    {
-        if (this->interrupted_)
-        {
-            return;
-        }
-        this->interrupted_ = true;
-        this->verifier_.kill();
-        this->status_->setText(message);
-    }
-
-    void verificationFinished(int code, QProcess::ExitStatus exit)
-    {
-        this->readOutput();
-        this->setBusy(false);
-        if (this->interrupted_)
-        {
-            return;
-        }
-        const auto records = QJsonDocument::fromJson(this->output_).array();
-        if (exit == QProcess::NormalExit && code == 0 && !records.isEmpty() &&
-            records.first().toObject().value(QStringLiteral("verificationResult")).isObject())
-        {
-            const auto version = verifiedReleaseVersion(records.first().toObject());
+        this->checker_.start(path, this->repository_, {},
+                             [this](MuggyRinoAttestationCheck::Result result) {
+            this->setBusy(false);
             this->status_->setText(
-                version.isEmpty()
-                    ? QStringLiteral("Verified · This installer matches a signed MuggyRino release build.")
-                    : QStringLiteral("Verified · This installer matches the signed MuggyRino %1 release build.")
-                          .arg(version));
-            return;
-        }
-        const bool missingRecord = this->errors_.contains("no attestations found") ||
-                                   (this->errors_.contains("HTTP 404:") &&
-                                    this->errors_.contains("/attestations/"));
-        this->status_->setText(
-            missingRecord
-                ? QStringLiteral("No signed MuggyRino build record was found for this file.")
-                : QStringLiteral("MuggyRino couldn’t verify this installer. Check your connection and GitHub CLI version, then try again."));
+                result.outcome == MuggyRinoAttestationCheck::Outcome::Verified
+                    ? QStringLiteral("Verified · This installer matches the signed MuggyRino %1 release build.")
+                          .arg(result.version)
+                    : result.message);
+        });
     }
 
     const QString repository_;
-    QTemporaryDir verifierConfig_;
-    QProcess verifier_;
-    QTimer timer_;
-    QByteArray output_;
-    QByteArray errors_;
-    bool interrupted_ = false;
+    MuggyRinoAttestationCheck checker_;
     QLabel *file_ = nullptr;
     QLabel *status_ = nullptr;
     QProgressBar *progress_ = nullptr;

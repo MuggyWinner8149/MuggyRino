@@ -44,6 +44,8 @@
 #    include <QDirIterator>
 #    include <QFile>
 #    include <QJsonDocument>
+#    include <QRegularExpression>
+#    include <QTemporaryDir>
 #    include <sol/overload.hpp>
 #    include <sol/sol.hpp>
 #    include <sol/types.hpp>
@@ -58,6 +60,9 @@
 namespace chatterino {
 namespace {
 
+constexpr qint64 MAX_PLUGIN_BYTES = 128 * 1024 * 1024;
+constexpr qint64 MAX_METADATA_BYTES = 2 * 1024 * 1024;
+
 struct PluginFiles {
     QJsonObject revision;
     QStringList watchedPaths;
@@ -65,7 +70,6 @@ struct PluginFiles {
 
 std::optional<PluginFiles> snapshotFiles(const QDir &pluginDir)
 {
-    constexpr qint64 MAX_BYTES = 128 * 1024 * 1024;
     constexpr qsizetype MAX_PATHS = 4096;
     const auto root = pluginDir.absolutePath();
     const QFileInfo rootInfo(root);
@@ -76,7 +80,7 @@ std::optional<PluginFiles> snapshotFiles(const QDir &pluginDir)
 
     PluginFiles snapshot;
     QStringList directories{root};
-    qint64 bytesRemaining = MAX_BYTES;
+    qint64 bytesRemaining = MAX_PLUGIN_BYTES;
     for (qsizetype next = 0; next < directories.size(); ++next)
     {
         const auto directory = directories.at(next);
@@ -139,9 +143,139 @@ std::optional<PluginFiles> snapshotFiles(const QDir &pluginDir)
 QDir pluginDirectory(const AnyPlugin &plugin)
 {
     return std::visit(variant::Overloaded{
-        [](const PluginPtr &entry) { return entry->loadDirectory(); },
+        [](const PluginPtr &entry) { return entry->installedDirectory(); },
         [](const UnloadedPlugin &entry) { return entry.loadDirectory; },
     }, plugin);
+}
+
+QString sha256Hex(QByteArrayView data)
+{
+    return QString::fromLatin1(
+        QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+
+QDir approvedCopyDirectory(const Paths &paths, const QString &id,
+                            const QJsonObject &revision)
+{
+    const auto key = sha256Hex(id.toUtf8());
+    const auto digest = sha256Hex(QJsonDocument(revision).toJson(QJsonDocument::Compact));
+    return QDir(QDir(paths.miscDirectory).absoluteFilePath(
+        QStringLiteral("ApprovedPlugins/%1/%2").arg(key, digest)));
+}
+
+std::optional<PluginMeta> readPluginMetadata(const QDir &directory,
+                                             const QJsonObject &revision)
+{
+    QFile file(directory.filePath(QStringLiteral("info.json")));
+    if (!file.open(QIODevice::ReadOnly) || file.size() > MAX_METADATA_BYTES)
+    {
+        return std::nullopt;
+    }
+    const auto content = file.read(MAX_METADATA_BYTES + 1);
+    if (!file.atEnd() || file.error() != QFileDevice::NoError ||
+        content.size() > MAX_METADATA_BYTES ||
+        (!revision.isEmpty() &&
+         revision.value(QStringLiteral("info.json")).toString() != sha256Hex(content)))
+    {
+        return std::nullopt;
+    }
+    const auto doc = QJsonDocument::fromJson(content);
+    return doc.isObject() ? std::optional{PluginMeta(doc.object())} : std::nullopt;
+}
+
+bool saveApprovedCopy(const QDir &source, const QDir &destination,
+                      const QJsonObject &revision)
+{
+    QDir root(QFileInfo(destination.absolutePath()).absolutePath());
+    if (QFileInfo(root.absolutePath()).isSymLink() ||
+        QFileInfo(QFileInfo(root.absolutePath()).absolutePath()).isSymLink())
+    {
+        return false;
+    }
+    if (const auto existing = snapshotFiles(destination);
+        existing && existing->revision == revision)
+    {
+        return true;
+    }
+
+    if (!root.mkpath(QStringLiteral(".")))
+    {
+        return false;
+    }
+    QTemporaryDir staging(root.filePath(QStringLiteral("Pending-XXXXXX")));
+    if (!staging.isValid())
+    {
+        return false;
+    }
+
+    const QDir copied(staging.path());
+    qint64 remaining = MAX_PLUGIN_BYTES;
+    for (auto it = revision.begin(); it != revision.end(); ++it)
+    {
+        const auto name = it.key();
+        const QFileInfo info(source.absoluteFilePath(name));
+        if (!info.isFile() || info.isSymLink() ||
+            info.canonicalFilePath() != QDir(source.canonicalPath()).filePath(name))
+        {
+            return false;
+        }
+        const QDir destinationParent(QFileInfo(copied.filePath(name)).absolutePath());
+        QFile input(info.absoluteFilePath());
+        QFile output(copied.filePath(name));
+        if (!destinationParent.mkpath(QStringLiteral(".")) ||
+            !input.open(QIODevice::ReadOnly) || input.size() > remaining ||
+            !output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        {
+            return false;
+        }
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        while (!input.atEnd())
+        {
+            const auto chunk = input.read(64 * 1024);
+            if (chunk.isEmpty() || chunk.size() > remaining ||
+                output.write(chunk) != chunk.size())
+            {
+                return false;
+            }
+            remaining -= chunk.size();
+            hash.addData(chunk);
+        }
+        if (!output.flush() || input.error() != QFileDevice::NoError ||
+            hash.result().toHex() != it.value().toString().toLatin1())
+        {
+            return false;
+        }
+    }
+
+    // Promote the checked copy as one directory, so a partial copy is never used.
+    if (destination.exists())
+    {
+        const QFileInfo existing(destination.absolutePath());
+        if (existing.isSymLink() || !QDir(destination).removeRecursively())
+        {
+            return false;
+        }
+    }
+    if (!root.rename(QFileInfo(staging.path()).fileName(), destination.dirName()))
+    {
+        return false;
+    }
+    staging.setAutoRemove(false);
+    return true;
+}
+
+void pruneApprovedCopies(const QDir &current, const QDir &previous)
+{
+    const QDir root(QFileInfo(current.absolutePath()).absolutePath());
+    static const QRegularExpression snapshotName(QStringLiteral("^[a-f0-9]{64}$"));
+    for (const auto &dir : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
+    {
+        if (dir.fileName() != current.dirName() && dir.fileName() != previous.dirName() &&
+            snapshotName.match(dir.fileName()).hasMatch())
+        {
+            QDir(dir.absoluteFilePath()).removeRecursively();
+        }
+    }
 }
 
 }  // namespace
@@ -218,6 +352,16 @@ void PluginController::loadPlugins()
         auto pluginDir = QDir(info.absoluteFilePath());
         this->tryLoadFromDir(pluginDir);
     }
+    for (const auto &id : getSettings()->enabledPlugins.getValue())
+    {
+        if (!this->plugins_.contains(id) && !id.isEmpty() &&
+            id != QStringLiteral(".") && id != QStringLiteral("..") &&
+            QFileInfo(id).fileName() == id && !id.contains(u'\\') && !id.contains(u':') &&
+            this->hasApprovedCopy(id))
+        {
+            this->tryLoadFromDir(QDir(dir.filePath(id)));
+        }
+    }
     this->queueChangeNotification();
 }
 
@@ -235,84 +379,34 @@ bool PluginController::tryLoadFromDir(const QDir &pluginDir)
             (!approved.isEmpty() && files->revision != approved))
         {
             this->pauseForReview(id, pluginDir);
-            return false;
+            return getSettings()->restoredPlugins.getValue().contains(id) &&
+                   this->loadApprovedCopy(id, pluginDir);
         }
     }
-    auto index = QFileInfo(pluginDir.filePath("init.lua"));
-    qCDebug(chatterinoLua) << "Looking for init.lua and info.json in"
-                           << pluginDir.path();
-    if (!index.exists())
+    const QFileInfo index(pluginDir.filePath(QStringLiteral("init.lua")));
+    const auto meta = readPluginMetadata(pluginDir, files ? files->revision : QJsonObject{});
+    if (!index.isFile() || !meta)
     {
-        qCWarning(chatterinoLua)
-            << "Missing init.lua in plugin directory:" << pluginDir.path();
+        qCWarning(chatterinoLua) << "Could not read plug-in files in" << pluginDir.path();
         if (willRun)
         {
             this->pauseForReview(id, pluginDir);
         }
-        return false;
-    }
-    qCDebug(chatterinoLua) << "Found init.lua, now looking for info.json!";
-    auto infojson = QFileInfo(pluginDir.filePath("info.json"));
-    if (!infojson.exists())
-    {
-        qCWarning(chatterinoLua)
-            << "Missing info.json in plugin directory" << pluginDir.path();
-        if (willRun)
-        {
-            this->pauseForReview(id, pluginDir);
-        }
-        return false;
-    }
-    QFile infoFile(infojson.absoluteFilePath());
-    if (!infoFile.open(QIODevice::ReadOnly))
-    {
-        qCWarning(chatterinoLua)
-            << "Could not open info.json" << infoFile.errorString();
-        if (willRun)
-        {
-            this->pauseForReview(id, pluginDir);
-        }
-        return false;
-    }
-    constexpr qint64 MAX_METADATA_BYTES = 2 * 1024 * 1024;
-    auto everything = infoFile.read(MAX_METADATA_BYTES + 1);
-    if (!infoFile.atEnd() || infoFile.error() != QFileDevice::NoError ||
-        everything.size() > MAX_METADATA_BYTES)
-    {
-        if (willRun)
-        {
-            this->pauseForReview(id, pluginDir);
-        }
-        return false;
-    }
-    if (files && files->revision.value(QStringLiteral("info.json")).toString() !=
-                     QString::fromLatin1(QCryptographicHash::hash(
-                         everything, QCryptographicHash::Sha256).toHex()))
-    {
-        this->pauseForReview(id, pluginDir);
-        return false;
-    }
-    auto doc = QJsonDocument::fromJson(everything);
-    if (!doc.isObject())
-    {
-        qCWarning(chatterinoLua)
-            << "info.json root is not an object" << pluginDir.path();
         return false;
     }
 
-    auto meta = PluginMeta(doc.object());
-    if (!meta.isValid())
+    if (!meta->isValid())
     {
         qCWarning(chatterinoLua)
             << "Plugin from" << pluginDir << "is invalid because:";
-        for (const auto &why : meta.errors)
+        for (const auto &why : meta->errors)
         {
             qCWarning(chatterinoLua) << "- " << why;
         }
 
         this->plugins_.insert(
             {pluginDir.dirName(),
-             UnloadedPlugin{pluginDir.dirName(), meta, pluginDir}});
+             UnloadedPlugin{pluginDir.dirName(), *meta, pluginDir}});
         this->queueChangeNotification();
         return false;
     }
@@ -328,8 +422,13 @@ bool PluginController::tryLoadFromDir(const QDir &pluginDir)
             approved = files->revision;
             this->rememberApproval(id, approved);
         }
+        const auto backup = approvedCopyDirectory(this->paths, id, approved);
+        if (!backup.exists() && !saveApprovedCopy(pluginDir, backup, approved))
+        {
+            qCWarning(chatterinoLua) << "Could not save the last approved copy for" << id;
+        }
     }
-    this->load(index, pluginDir, meta, approved);
+    this->load(index, pluginDir, *meta, approved);
     return true;
 }
 
@@ -488,7 +587,8 @@ void PluginController::load(const QFileInfo &index, const QDir &pluginDir,
 {
     auto pluginName = pluginDir.dirName();
     lua_State *l = luaL_newstate();
-    auto plugin = std::make_unique<Plugin>(pluginName, l, meta, pluginDir);
+    auto plugin = std::make_unique<Plugin>(pluginName, l, meta, index.absoluteDir());
+    plugin->installedDirectory_ = pluginDir;
     plugin->approvedFiles_ = approved;
     auto *temp = plugin.get();
     this->plugins_.insert({pluginName, std::move(plugin)});
@@ -599,7 +699,7 @@ void PluginController::checkChangedPlugins()
             continue;
         }
         const auto directory = pluginDirectory(it->second);
-        const auto files = snapshotFiles(directory);
+        const auto files = snapshotFiles(std::get<PluginPtr>(it->second)->loadDirectory());
         if (!files || files->revision != this->approvedFiles(id) ||
             !this->watchFiles(id, files->watchedPaths))
         {
@@ -640,15 +740,34 @@ void PluginController::pauseForReview(const QString &id, const QDir &directory)
 
 bool PluginController::isPausedForReview(const QString &id) const
 {
+    return this->needsReview(id) && !this->isRunningApprovedCopy(id);
+}
+
+bool PluginController::needsReview(const QString &id) const
+{
     return this->pausedPlugins_.contains(id) && this->plugins_.contains(id) &&
            PluginController::isPluginEnabled(id);
+}
+
+bool PluginController::isRunningApprovedCopy(const QString &id) const
+{
+    const auto it = this->plugins_.find(id);
+    if (it != this->plugins_.end())
+    {
+        if (const auto *loaded = std::get_if<PluginPtr>(&it->second))
+        {
+            return (*loaded)->loadDirectory().absolutePath() !=
+                   (*loaded)->installedDirectory().absolutePath();
+        }
+    }
+    return false;
 }
 
 int PluginController::pendingReviewCount() const
 {
     return static_cast<int>(std::ranges::count_if(
         this->pausedPlugins_, [this](const auto &id) {
-            return this->isPausedForReview(id);
+            return this->needsReview(id);
         }));
 }
 
@@ -665,16 +784,99 @@ QJsonObject PluginController::filesForReview(const QString &id) const
     return {};
 }
 
+bool PluginController::hasApprovedCopy(const QString &id) const
+{
+    const auto revision = this->approvedFiles(id);
+    return !revision.isEmpty() && approvedCopyDirectory(this->paths, id, revision).exists();
+}
+
+bool PluginController::loadApprovedCopy(const QString &id, const QDir &installedDirectory)
+{
+    if (!PluginController::isPluginEnabled(id) || !getSettings()->pluginsEnabled ||
+        getApp()->getArgs().safeMode)
+    {
+        return false;
+    }
+    const auto approved = this->approvedFiles(id);
+    if (approved.isEmpty())
+    {
+        return false;
+    }
+    const auto backup = approvedCopyDirectory(this->paths, id, approved);
+    const auto files = snapshotFiles(backup);
+    if (!files || files->revision != approved)
+    {
+        return false;
+    }
+    const auto meta = readPluginMetadata(backup, approved);
+    if (!meta || !meta->isValid() || !this->watchFiles(id, files->watchedPaths))
+    {
+        this->watchFiles(id, {});
+        return false;
+    }
+    if (const auto it = this->plugins_.find(id); it != this->plugins_.end())
+    {
+        this->unregisterPluginCommands(it->second);
+        this->plugins_.erase(it);
+    }
+    this->load(QFileInfo(backup.filePath(QStringLiteral("init.lua"))),
+               installedDirectory, *meta, approved);
+    const auto loaded = this->plugins_.find(id);
+    if (loaded == this->plugins_.end() ||
+        !std::holds_alternative<PluginPtr>(loaded->second) ||
+        !std::get<PluginPtr>(loaded->second)->error().isNull())
+    {
+        this->pauseForReview(id, installedDirectory);
+        return false;
+    }
+    return true;
+}
+
+bool PluginController::restoreApprovedCopy(const QString &id)
+{
+    if (!this->isPausedForReview(id) ||
+        !this->loadApprovedCopy(id, pluginDirectory(this->plugins_.at(id))))
+    {
+        return false;
+    }
+    auto restored = getSettings()->restoredPlugins.getValue();
+    if (!restored.contains(id))
+    {
+        restored.append(id);
+        getSettings()->restoredPlugins = std::move(restored);
+        getSettings()->requestSave();
+    }
+    return true;
+}
+
 bool PluginController::approveChanges(const QString &id, const QJsonObject &reviewedFiles)
 {
-    if (!this->isPausedForReview(id) || reviewedFiles.isEmpty() ||
+    if (!this->needsReview(id) || reviewedFiles.isEmpty() ||
         reviewedFiles != this->filesForReview(id))
     {
         return false;
     }
+    const auto directory = pluginDirectory(this->plugins_.at(id));
+    const auto meta = readPluginMetadata(directory, reviewedFiles);
+    const auto previous = approvedCopyDirectory(this->paths, id, this->approvedFiles(id));
+    const auto backup = approvedCopyDirectory(this->paths, id, reviewedFiles);
+    if (!meta || !meta->isValid() || !saveApprovedCopy(directory, backup, reviewedFiles))
+    {
+        return false;
+    }
+    auto restored = getSettings()->restoredPlugins.getValue();
+    if (restored.removeAll(id) > 0)
+    {
+        getSettings()->restoredPlugins = std::move(restored);
+    }
     this->rememberApproval(id, reviewedFiles);
     this->pausedPlugins_.remove(id);
-    return this->reload(id) && !this->isPausedForReview(id);
+    const bool loaded = this->reload(id) && !this->needsReview(id);
+    if (loaded)
+    {
+        pruneApprovedCopies(backup, previous);
+    }
+    return loaded;
 }
 
 bool PluginController::reload(const QString &id)

@@ -71,6 +71,7 @@ public:
         : id(std::move(id))
         , meta(std::move(meta))
         , loadDirectory_(loadDirectory)
+        , installedDirectory_(loadDirectory)
         , state_(state)
         , selfRef_(this)
     {
@@ -98,9 +99,14 @@ public:
 
     int loadLuaFile(lua_State *state, const QString &filename, const char *mode);
 
+    const QDir &installedDirectory() const
+    {
+        return this->installedDirectory_;
+    }
+
     QDir dataDirectory() const
     {
-        return this->loadDirectory_.absoluteFilePath("data");
+        return this->installedDirectory_.absoluteFilePath("data");
     }
 
     std::optional<sol::protected_function> getCompletionCallback()
@@ -150,6 +156,7 @@ public:
 private:
     QJsonObject approvedFiles_;
     QDir loadDirectory_;
+    QDir installedDirectory_;
     lua_State *state_;
 
     lua::PluginRef selfRef_;

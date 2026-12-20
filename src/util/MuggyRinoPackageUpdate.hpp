@@ -29,6 +29,7 @@ public:
 
     bool replacesAppImage() const;
     QString downloadedPath() const;
+    bool verifyPreparedFile() const;
     void keepDownload();
 
     RestartResult restart();

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "singletons/MuggyRinoUpdater.hpp"
+#include "util/Clipboard.hpp"
 #include "widgets/settingspages/AboutHero.hpp"
 
 #include <gtest/gtest.h>
@@ -40,6 +41,12 @@ struct MuggyRinoUpdatesUiFixture {
         updater.packageStatus_ = status;
         updater.downloadPercent_ = percent;
         updater.changed.invoke();
+    }
+
+    static void showVerified(MuggyRinoUpdater &updater)
+    {
+        updater.signedCheckMessage_ = QStringLiteral("Verified from MuggyRino’s GitHub build.");
+        setProgress(updater, MuggyRinoUpdater::PackageStatus::Ready, 100);
     }
 };
 
@@ -196,6 +203,58 @@ TEST(MuggyRinoUpdatesUi, FifthRainbowClickUnlocksOnlyThePreview)
     ASSERT_NE(retry, buttons.end());
     (*retry)->click();
     EXPECT_EQ(updater.packageStatus(), previous);
+}
+
+TEST(MuggyRinoUpdatesUi, InstallerActionWaitsForSignedCheckAndShowsResult)
+{
+    MuggyRinoUpdater updater;
+    QWidget parent;
+    MuggyRinoUpdatesUiFixture::offer(
+        updater, QUrl(QStringLiteral(
+                     "https://github.com/example/MuggyRino/releases/download/"
+                     "v1.42.3/MuggyRino-macos-universal.dmg")));
+    MuggyRinoUpdatesUiFixture::setProgress(
+        updater, MuggyRinoUpdater::PackageStatus::Verifying, 100);
+    updater.showDialog(&parent, false);
+    auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    dialog->resize(350, dialog->height());
+    QApplication::processEvents();
+
+    const auto *progress = dialog->findChild<QProgressBar *>();
+    ASSERT_NE(progress, nullptr);
+    EXPECT_TRUE(progress->isVisible());
+    EXPECT_EQ(progress->maximum(), 0);
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    const auto openInstaller = [&] {
+        return std::ranges::find_if(buttons, [](const auto *button) {
+            return button->isVisible() && button->text() == QStringLiteral("Open disk image");
+        });
+    };
+    EXPECT_EQ(openInstaller(), buttons.end());
+
+    MuggyRinoUpdatesUiFixture::showVerified(updater);
+    QApplication::processEvents();
+    EXPECT_FALSE(progress->isVisible());
+    const auto open = openInstaller();
+    ASSERT_NE(open, buttons.end());
+    EXPECT_TRUE(dialog->rect().contains((*open)->geometry()));
+    const auto labels = dialog->findChildren<QLabel *>();
+    EXPECT_TRUE(std::ranges::any_of(labels, [](const auto *label) {
+        return label->text().contains(QStringLiteral("Verified from MuggyRino’s GitHub build."));
+    }));
+}
+
+TEST(MuggyRinoUpdatesUi, FailureReportsIdentifyTheCheckAndResult)
+{
+    const auto download = muggyRinoIssueDetails(MuggyRinoIssue::DownloadBlocked);
+    EXPECT_TRUE(download.contains(QStringLiteral("Check · Update download verification")));
+    EXPECT_TRUE(download.contains(QStringLiteral("Result · Update blocked")));
+    const auto plugin = muggyRinoIssueDetails(MuggyRinoIssue::PlugInReview);
+    EXPECT_TRUE(plugin.contains(QStringLiteral("Check · Approved Lua plug-in files")));
+    const auto history = muggyRinoIssueDetails(MuggyRinoIssue::HistoryIncomplete);
+    EXPECT_TRUE(history.contains(QStringLiteral("Check · Twitch message history")));
+    EXPECT_TRUE(history.contains(QStringLiteral("Result · History may be incomplete")));
 }
 
 }  // namespace chatterino

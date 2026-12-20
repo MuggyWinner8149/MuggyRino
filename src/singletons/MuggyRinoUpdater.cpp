@@ -7,6 +7,7 @@
 #include "common/network/NetworkResult.hpp"
 #include "common/Version.hpp"
 #include "util/MuggyRinoPackageUpdate.hpp"
+#include "util/MuggyRinoAttestationCheck.hpp"
 
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -272,6 +273,7 @@ bool MuggyRinoUpdater::canDownloadPackage() const
 bool MuggyRinoUpdater::hasActivePackage() const
 {
     return this->packageStatus_ == PackageStatus::Downloading ||
+           this->packageStatus_ == PackageStatus::Verifying ||
            this->packageStatus_ == PackageStatus::Ready ||
            this->packageStatus_ == PackageStatus::Restarting ||
            this->packageStatus_ == PackageStatus::NeedsRelaunch;
@@ -297,12 +299,30 @@ QString MuggyRinoUpdater::packageMessage() const
     return this->packageMessage_;
 }
 
+QString MuggyRinoUpdater::signedCheckMessage() const
+{
+    return this->signedCheckMessage_;
+}
+
+bool MuggyRinoUpdater::canRetrySignedCheck() const
+{
+    return this->packageStatus_ == PackageStatus::Ready && this->package_ &&
+           this->signedCheck_ == SignedCheck::Unavailable;
+}
+
+bool MuggyRinoUpdater::signedRecordWasRejected() const
+{
+    return this->signedCheck_ == SignedCheck::Rejected;
+}
+
 QString MuggyRinoUpdater::indicatorText() const
 {
     switch (this->packageStatus_)
     {
         case PackageStatus::Downloading:
             return u"%1%"_s.arg(this->downloadPercent_);
+        case PackageStatus::Verifying:
+            return u"Checking build record…"_s;
         case PackageStatus::Ready:
             return this->canRestartToApply() ? u"Restart"_s : u"Update ready"_s;
         case PackageStatus::Restarting:
@@ -341,6 +361,7 @@ void MuggyRinoUpdater::downloadPackage()
         this->package_ = std::make_unique<MuggyRinoPackageUpdate>();
     }
     this->downloadPercent_ = 0;
+    this->resetSignedCheck();
     this->packageMessage_.clear();
     this->packageStatus_ = PackageStatus::Downloading;
     const bool started = this->package_->start(
@@ -355,17 +376,16 @@ void MuggyRinoUpdater::downloadPackage()
             }
         },
         [this](const QString &error, MuggyRinoPackageUpdate::Failure failure) {
-            this->packageMessage_ = error;
-            this->packageStatus_ =
-                error.isEmpty()
-                    ? PackageStatus::Ready
-                    : failure == MuggyRinoPackageUpdate::Failure::Verification
-                          ? PackageStatus::VerificationFailed
-                          : PackageStatus::Failed;
             if (error.isEmpty())
             {
                 this->downloadPercent_ = 100;
+                this->verifyDownloadedPackage();
+                return;
             }
+            this->packageMessage_ = error;
+            this->packageStatus_ =
+                failure == MuggyRinoPackageUpdate::Failure::Verification
+                    ? PackageStatus::VerificationFailed : PackageStatus::Failed;
             this->changed.invoke();
         });
     if (!started)
@@ -376,8 +396,71 @@ void MuggyRinoUpdater::downloadPackage()
     this->changed.invoke();
 }
 
+void MuggyRinoUpdater::resetSignedCheck()
+{
+    this->attestation_.reset();
+    this->signedCheck_ = SignedCheck::NotChecked;
+    this->signedCheckMessage_.clear();
+}
+
+void MuggyRinoUpdater::verifyDownloadedPackage()
+{
+    if (!this->package_ || this->package_->downloadedPath().isEmpty())
+    {
+        return;
+    }
+    this->signedCheck_ = SignedCheck::NotChecked;
+    this->signedCheckMessage_.clear();
+    this->packageStatus_ = PackageStatus::Verifying;
+    if (!this->attestation_)
+    {
+        this->attestation_ = std::make_unique<MuggyRinoAttestationCheck>();
+    }
+    this->changed.invoke();
+    if (this->packageStatus_ != PackageStatus::Verifying)
+    {
+        return;
+    }
+    this->attestation_->start(
+        this->package_->downloadedPath(), muggyRinoReleaseRepository(),
+        this->availableVersion(), [this](MuggyRinoAttestationCheck::Result result) {
+        using Outcome = MuggyRinoAttestationCheck::Outcome;
+        if (result.outcome == Outcome::Rejected)
+        {
+            this->signedCheck_ = SignedCheck::Rejected;
+            this->package_.reset();
+            this->packageMessage_ = std::move(result.message);
+            this->packageStatus_ = PackageStatus::VerificationFailed;
+        }
+        else
+        {
+            this->packageStatus_ = PackageStatus::Ready;
+            if (result.outcome == Outcome::Verified)
+            {
+                this->signedCheck_ = SignedCheck::Verified;
+                this->signedCheckMessage_ = u"Verified from MuggyRino’s GitHub build."_s;
+            }
+            else
+            {
+                this->signedCheck_ = SignedCheck::Unavailable;
+                this->signedCheckMessage_ = u"Download checksum matched. %1"_s.arg(result.message);
+            }
+        }
+        this->changed.invoke();
+    });
+}
+
+void MuggyRinoUpdater::retrySignedCheck()
+{
+    if (this->canRetrySignedCheck())
+    {
+        this->verifyDownloadedPackage();
+    }
+}
+
 void MuggyRinoUpdater::cancelPackage()
 {
+    this->resetSignedCheck();
     this->package_.reset();
     this->packageStatus_ = PackageStatus::Idle;
     this->downloadPercent_ = 0;
@@ -393,11 +476,12 @@ void MuggyRinoUpdater::openDownloadedPackage()
         return;
     }
     const QFileInfo package(this->package_->downloadedPath());
-    if (!package.isFile())
+    if (!this->package_->verifyPreparedFile())
     {
+        this->resetSignedCheck();
         this->package_.reset();
-        this->packageStatus_ = PackageStatus::Failed;
-        this->packageMessage_ = u"The downloaded file is missing. Download the update again."_s;
+        this->packageStatus_ = PackageStatus::VerificationFailed;
+        this->packageMessage_ = u"The saved download is missing or has changed. Download it again."_s;
         this->changed.invoke();
         return;
     }
@@ -468,6 +552,7 @@ void MuggyRinoUpdater::check()
     }
 
     this->packageStatus_ = PackageStatus::Idle;
+    this->resetSignedCheck();
     this->packageMessage_.clear();
     this->setStatus(Status::Checking, u"Checking for MuggyRino releases…"_s);
     const QUrl endpoint(

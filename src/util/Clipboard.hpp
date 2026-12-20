@@ -14,4 +14,15 @@ void copyToSelection(const QString &text);
 
 QString getClipboardText();
 
+enum class MuggyRinoIssue {
+    DownloadBlocked,
+    SignedRecordBlocked,
+    PlugInReview,
+    HistoryUnavailable,
+    HistoryIncomplete,
+};
+
+QString muggyRinoIssueDetails(MuggyRinoIssue issue);
+void copyMuggyRinoIssueDetails(MuggyRinoIssue issue);
+
 }
