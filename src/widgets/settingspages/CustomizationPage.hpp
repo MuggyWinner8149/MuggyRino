@@ -16,6 +16,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSlider;
+class QSplitter;
 class QTabWidget;
 class QTimer;
 
@@ -37,10 +38,12 @@ public:
     void flushThemeEdits();
 
 protected:
+    bool event(QEvent *event) override;
     void hideEvent(QHideEvent *event) override;
 
 private:
     void buildUi();
+    void updatePreviewLayout();
     QWidget *buildColorsTab();
     QWidget *buildChatTab();
     QWidget *buildInterfaceTab();
@@ -114,7 +117,10 @@ private:
     QPushButton *deleteButton_{};
     QPushButton *resetButton_{};
     QPushButton *cancelWallpaperButton_{};
+    QSplitter *workspace_{};
+    QTabWidget *editorTabs_{};
     ThemePreviewWidget *preview_{};
+    QLineEdit *previewSample_{};
     QWidget *colorsEditor_{};
     QWidget *chatEditor_{};
     QWidget *interfaceEditor_{};

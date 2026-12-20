@@ -12,6 +12,8 @@
 #include "widgets/helper/SettingsTheme.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
 
+#include <QEvent>
+#include <QMenu>
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -56,15 +58,27 @@ GeneralPageView *GeneralPageView::withNavigation(QWidget *parent)
 
     auto *navigation =
         wrapLayout(view->navigationLayout_ = makeLayout<QVBoxLayout>({}));
+    view->navigationPanel_ = navigation;
     navigation->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Minimum);
     view->navigationLayout_->setAlignment(Qt::AlignTop);
+    view->navigationLayout_->setContentsMargins(16, 0, 0, 0);
     view->navigationLayout_->addSpacing(6);
 
-    view->setLayout(makeLayout<QHBoxLayout>({
+    auto *compactNavigation = new QPushButton("Jump to section");
+    view->compactNavigation_ = compactNavigation;
+    compactNavigation->setObjectName("compactSettingsNavigation");
+    compactNavigation->setFocusPolicy(Qt::StrongFocus);
+    compactNavigation->setMenu(new QMenu(compactNavigation));
+    compactNavigation->hide();
+    auto *content = makeLayout<QVBoxLayout>({
+        compactNavigation,
         view->contentScrollArea_,
-        new QSpacerItem(16, 1),
-        navigation,
-    }));
+    });
+    content->setAlignment(compactNavigation, Qt::AlignLeft);
+    auto *row = new QHBoxLayout(view);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->addLayout(content, 1);
+    row->addWidget(navigation);
 
     QObject::connect(view->contentScrollArea_->verticalScrollBar(),
                      &QScrollBar::valueChanged, view, [view] {
@@ -141,6 +155,7 @@ TitleLabel *GeneralPageView::addTitle(const QString &title)
     this->addWidget(label);
 
     NavigationLabel *navLabel = nullptr;
+    QAction *navAction = nullptr;
 
     if (this->navigationLayout_ != nullptr)
     {
@@ -148,14 +163,15 @@ TitleLabel *GeneralPageView::addTitle(const QString &title)
         navLabel->setCursor(Qt::PointingHandCursor);
         this->navigationLayout_->addWidget(navLabel);
 
-        QObject::connect(
-            navLabel, &NavigationLabel::leftMouseUp, label, [this, label] {
-                this->contentScrollArea_->verticalScrollBar()->setValue(
-                    label->y());
-            });
+        const auto jump = [this, label] {
+            this->contentScrollArea_->verticalScrollBar()->setValue(label->y());
+        };
+        QObject::connect(navLabel, &NavigationLabel::leftMouseUp, label, jump);
+        navAction =
+            this->compactNavigation_->menu()->addAction(title, label, jump);
     }
 
-    this->groups_.push_back(Group{title, label, navLabel, nullptr, {}});
+    this->groups_.push_back({title, label, navLabel, navAction, nullptr, {}});
 
     if (this->groups_.size() == 1)
     {
@@ -268,6 +284,7 @@ bool GeneralPageView::filterElements(const QString &query)
             if (group.navigationLink != nullptr)
             {
                 group.navigationLink->show();
+                group.navigationAction->setVisible(true);
             }
             any = true;
         }
@@ -343,12 +360,45 @@ bool GeneralPageView::filterElements(const QString &query)
             if (group.navigationLink != nullptr)
             {
                 group.navigationLink->setVisible(groupAny);
+                group.navigationAction->setVisible(groupAny);
             }
             any |= groupAny;
         }
     }
 
+    this->updateNavigationLayout();
     return any;
+}
+
+bool GeneralPageView::event(QEvent *event)
+{
+    const auto type = event->type();
+    const bool result = QWidget::event(event);
+    if (type == QEvent::Resize || type == QEvent::LayoutRequest ||
+        type == QEvent::FontChange || type == QEvent::StyleChange)
+    {
+        this->updateNavigationLayout();
+    }
+    return result;
+}
+
+void GeneralPageView::updateNavigationLayout()
+{
+    if (this->navigationPanel_ == nullptr)
+    {
+        return;
+    }
+
+    const auto *area = this->contentScrollArea_;
+    const int formWidth = area->widget()->minimumSizeHint().width() +
+                          2 * area->frameWidth() +
+                          area->verticalScrollBar()->sizeHint().width();
+    const int widthWithSidebar = formWidth + this->layout()->spacing() +
+                                this->navigationPanel_->sizeHint().width();
+    const bool compact = this->width() < widthWithSidebar;
+    this->navigationPanel_->setHidden(compact);
+    this->compactNavigation_->setHidden(
+        !compact || this->compactNavigation_->menu()->isEmpty());
 }
 
 void GeneralPageView::updateNavigationHighlighting()

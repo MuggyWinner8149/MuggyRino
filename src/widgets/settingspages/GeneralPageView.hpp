@@ -20,6 +20,7 @@
 
 #include <utility>
 
+class QAction;
 class QScrollArea;
 
 namespace chatterino {
@@ -249,13 +250,11 @@ public:
     bool filterElements(const QString &query);
 
 protected:
-    void resizeEvent(QResizeEvent *event) override
-    {
-        (void)event;
-    }
+    bool event(QEvent *event) override;
 
 private:
     void updateNavigationHighlighting();
+    void updateNavigationLayout();
     void addToolTip(QWidget &widget, QString text) const;
 
     struct Widget {
@@ -270,6 +269,7 @@ private:
         QString name;
         QWidget *title{};
         QWidget *navigationLink{};
+        QAction *navigationAction{};
         Space *space{};
         std::vector<Widget> widgets;
     };
@@ -277,6 +277,8 @@ private:
     QScrollArea *contentScrollArea_ = nullptr;
     QVBoxLayout *contentLayout_ = nullptr;
     QVBoxLayout *navigationLayout_ = nullptr;
+    QWidget *navigationPanel_ = nullptr;
+    QPushButton *compactNavigation_ = nullptr;
 
     std::vector<Group> groups_;
     pajlada::Signals::SignalHolder managedConnections_;

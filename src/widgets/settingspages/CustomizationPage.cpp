@@ -53,6 +53,7 @@
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSet>
 #include <QShowEvent>
 #include <QSignalBlocker>
@@ -1191,7 +1192,7 @@ public:
     explicit ThemePreviewWidget(QWidget *parent = nullptr)
         : QWidget(parent)
     {
-        this->setMinimumSize(290, 420);
+        this->setMinimumSize(290, 220);
         this->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         this->setToolTip(u"Try a preview tab with the mouse or arrow keys."_s);
         this->setAccessibleName(u"Interactive sample chat"_s);
@@ -2451,6 +2452,7 @@ void CustomizationPage::buildUi()
     outer->addLayout(profileRow);
 
     auto *workspace = new QSplitter(Qt::Horizontal, this);
+    this->workspace_ = workspace;
     workspace->setChildrenCollapsible(false);
     workspace->setHandleWidth(7);
     this->preview_ = new ThemePreviewWidget;
@@ -2460,6 +2462,7 @@ void CustomizationPage::buildUi()
     previewLayout->setContentsMargins(0, 0, 0, 0);
     previewLayout->addWidget(this->preview_, 1);
     auto *sample = new QLineEdit(previewColumn);
+    this->previewSample_ = sample;
     sample->setPlaceholderText(u"Type a sample message"_s);
     sample->setAccessibleName(u"Preview message text"_s);
     sample->setClearButtonEnabled(true);
@@ -2470,6 +2473,7 @@ void CustomizationPage::buildUi()
     workspace->addWidget(previewColumn);
 
     auto *tabs = new QTabWidget;
+    this->editorTabs_ = tabs;
     const auto addScrollableTab = [tabs](QWidget *editor, const QString &title) {
         auto *scroll = new QScrollArea(tabs);
         scroll->setWidgetResizable(true);
@@ -2551,6 +2555,71 @@ void CustomizationPage::buildUi()
                      &CustomizationPage::deleteProfile);
     QObject::connect(this->resetButton_, &QPushButton::clicked, this,
                      &CustomizationPage::resetDraft);
+}
+
+bool CustomizationPage::event(QEvent *event)
+{
+    const auto type = event->type();
+    const bool result = SettingsPage::event(event);
+    if (type == QEvent::Resize || type == QEvent::LayoutRequest ||
+        type == QEvent::FontChange || type == QEvent::StyleChange)
+    {
+        this->updatePreviewLayout();
+    }
+    return result;
+}
+
+void CustomizationPage::updatePreviewLayout()
+{
+    if (this->editorTabs_ == nullptr || this->workspace_ == nullptr)
+    {
+        return;
+    }
+
+    int editorWidth = 0;
+    for (int i = 0; i < this->editorTabs_->count(); ++i)
+    {
+        if (const auto *scroll =
+                qobject_cast<QScrollArea *>(this->editorTabs_->widget(i)))
+        {
+            editorWidth = std::max(
+                editorWidth,
+                scroll->widget()->minimumSizeHint().width() +
+                    scroll->verticalScrollBar()->sizeHint().width());
+        }
+    }
+    const int requiredWidth = this->preview_->minimumWidth() + editorWidth +
+                              this->workspace_->handleWidth();
+    const auto margins = this->layout()->contentsMargins();
+    const bool compact = this->width() - margins.left() - margins.right() <
+                         requiredWidth;
+    auto *previewPane = this->preview_->parentWidget();
+    const int previewIndex = this->editorTabs_->indexOf(previewPane);
+    if (compact == (previewIndex != -1))
+    {
+        return;
+    }
+
+    auto *previewLayout = static_cast<QVBoxLayout *>(previewPane->layout());
+    previewLayout->removeWidget(this->previewSample_);
+    previewLayout->insertWidget(compact ? 0 : 1, this->previewSample_);
+    if (compact)
+    {
+        this->editorTabs_->addTab(previewPane, u"Live preview"_s);
+    }
+    else
+    {
+        if (this->editorTabs_->currentIndex() == previewIndex)
+        {
+            this->editorTabs_->setCurrentIndex(0);
+        }
+        this->editorTabs_->removeTab(previewIndex);
+        this->workspace_->insertWidget(0, previewPane);
+        previewPane->show();
+        this->workspace_->setStretchFactor(0, 2);
+        this->workspace_->setStretchFactor(1, 3);
+        this->workspace_->setSizes({340, 620});
+    }
 }
 
 QWidget *CustomizationPage::buildColorsTab()

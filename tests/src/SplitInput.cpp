@@ -27,6 +27,7 @@
 #include "widgets/helper/ResizingTextEdit.hpp"
 #include "widgets/helper/SettingsDialogTab.hpp"
 #include "widgets/Notebook.hpp"
+#include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/SettingsPage.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
 #include "widgets/splits/Split.hpp"
@@ -47,6 +48,8 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QString>
 #include <QToolButton>
 #include <QTimer>
@@ -633,6 +636,46 @@ TEST(SplitAppearanceTest, PrivateFeatureFitsNarrowChatAndUnfeatures)
     ASSERT_NE(remove, buttons.end());
     (*remove)->click();
     EXPECT_TRUE(bar->isHidden());
+}
+
+TEST(SettingsLayout, ReflowsTheSectionListWhenTheFormNeedsRoom)
+{
+    MockApplication app;
+    QWidget host;
+    host.resize(800, 320);
+    auto *view = GeneralPageView::withNavigation(&host);
+    view->resize(760, 300);
+    view->addTitle("Interface options");
+    auto *form = new QWidget;
+    form->setMinimumSize(400, 440);
+    view->addWidget(form);
+    view->addTitle("Chat options");
+    view->addWidget(new QWidget);
+    host.show();
+    QCoreApplication::processEvents();
+
+    auto *jump = view->findChild<QPushButton *>("compactSettingsNavigation");
+    auto *scroll = view->findChild<QScrollArea *>("generalSettingsScrollContent");
+    ASSERT_NE(jump, nullptr);
+    ASSERT_NE(scroll, nullptr);
+    EXPECT_FALSE(jump->isVisible());
+
+    view->resize(490, 280);
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(jump->isVisible());
+    EXPECT_GE(scroll->viewport()->width(), form->minimumWidth());
+    const auto actions = jump->menu()->actions();
+    ASSERT_EQ(actions.size(), 2);
+    actions.at(1)->trigger();
+    EXPECT_GT(scroll->verticalScrollBar()->value(), 0);
+
+    EXPECT_TRUE(view->filterElements("Chat options"));
+    EXPECT_FALSE(actions.at(0)->isVisible());
+    EXPECT_TRUE(actions.at(1)->isVisible());
+    view->filterElements({});
+    view->resize(760, 300);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(jump->isVisible());
 }
 
 TEST(FavoriteSettings, ContextActionPinsAndUnpinsWithoutChangingTheSetting)
