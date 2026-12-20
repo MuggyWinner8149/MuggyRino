@@ -3012,15 +3012,14 @@ void Helix::getChannelBadges(
     urlQuery.addQueryItem("broadcaster_id", broadcasterID);
 
     this->makeGet("chat/badges", urlQuery)
-        .onSuccess([successCallback](auto result) {
-            if (result.status() != 200)
+        .onSuccess([successCallback, failureCallback](const auto &result) {
+            const auto response = result.parseJson();
+            if (result.status() != 200 || !response.value("data").isArray())
             {
-                qCWarning(chatterinoTwitch)
-                    << "Success result for getting badges was "
-                    << result.formatError() << "but we expected it to be 200";
+                failureCallback(Error::Unknown, QStringLiteral("Invalid badge response"));
+                return;
             }
 
-            auto response = result.parseJson();
             successCallback(HelixChannelBadges(response));
         })
         .onError([failureCallback](const auto &result) -> void {
@@ -3035,8 +3034,11 @@ void Helix::getChannelBadges(
 
             switch (*result.status())
             {
-                case 400:
                 case 401: {
+                    failureCallback(Error::NotAuthenticated, message);
+                }
+                break;
+                case 400: {
                     failureCallback(Error::Forwarded, message);
                 }
                 break;

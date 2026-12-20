@@ -103,7 +103,7 @@ public:
         {
             if (!this->messageBatches.empty())
             {
-                this->finishWithMessages();
+                this->finishWithMessages(true);
             }
             else
             {
@@ -218,15 +218,15 @@ private:
 
         if (this->messageBatches.empty())
         {
-            this->buildAndPostLoadedMessages(messageValues, 1);
+            this->buildAndPostLoadedMessages(messageValues, 1, false);
             return;
         }
 
         this->messageBatches.emplace_back(messageValues);
-        this->finishWithMessages();
+        this->finishWithMessages(false);
     }
 
-    void finishWithMessages()
+    void finishWithMessages(bool partial)
     {
         auto shared = this->channelPtr.lock();
         if (!shared || isAppAboutToQuit())
@@ -239,35 +239,35 @@ private:
         const auto providerResponseCount = this->messageBatches.size();
         this->messageBatches.clear();
         this->buildAndPostLoadedMessages(std::move(messages),
-                                         providerResponseCount);
+                                          providerResponseCount, partial);
     }
 
     void buildAndPostLoadedMessages(QJsonArray messages,
-                                    size_t providerResponseCount)
+                                    size_t providerResponseCount, bool partial)
     {
         auto self = this->shared_from_this();
         buildRecentMessagesBatched(
             std::move(messages), this->channelPtr,
-            [self, providerResponseCount](
+            [self, providerResponseCount, partial](
                 std::vector<MessagePtr> builtMessages) mutable {
                 self->postLoadedMessages(std::move(builtMessages),
-                                         providerResponseCount);
+                                         providerResponseCount, partial);
             });
     }
 
     void postLoadedMessages(std::vector<MessagePtr> messages,
-                            size_t providerResponseCount)
+                            size_t providerResponseCount, bool partial)
     {
         qCDebug(LOG) << "Using" << messages.size() << "recent messages for"
                      << this->channelName << "from" << providerResponseCount
                      << "provider response(s)";
 
         auto onLoaded = this->onLoaded;
-        postToThread([messages = std::move(messages),
+        postToThread([result = LoadResult{std::move(messages), partial},
                       onLoaded = std::move(onLoaded)]() mutable {
             if (!isAppAboutToQuit())
             {
-                onLoaded(messages);
+                onLoaded(result);
             }
         });
     }
@@ -276,22 +276,15 @@ private:
     {
         auto channelPtr = this->channelPtr;
         auto onError = this->onError;
-        auto lastError = this->lastError;
-        postToThread([channelPtr, onError = std::move(onError),
-                      lastError = std::move(lastError)] {
+        qCDebug(LOG) << "No recent-message provider returned history for"
+                     << this->channelName << this->lastError;
+        postToThread([channelPtr, onError = std::move(onError)] {
             auto shared = channelPtr.lock();
             if (!shared || isAppAboutToQuit())
             {
                 return;
             }
 
-            const auto detail = lastError.trimmed().isEmpty()
-                                    ? QStringLiteral("all providers failed")
-                                    : lastError;
-            shared->addSystemMessage(
-                QStringLiteral(
-                    "Message history services unavailable (Error: %1)")
-                    .arg(detail));
             onError();
         });
     }

@@ -505,6 +505,8 @@ SplitHeader *Split::ensureHeader()
     this->applyScaleToLazyChild(this->header_);
     this->header_->setControlIconScale(this->chatControlIconScale());
     this->vbox_->insertWidget(0, this->header_);
+    this->applyScaleToLazyChild(this->header_->chatStatusWidget());
+    this->vbox_->insertWidget(1, this->header_->chatStatusWidget());
     this->header_->setAddButtonVisible(this->isTopRightSplit_);
     this->header_->updateRoomModes();
     if (this->autoModReviewBar_ != nullptr)

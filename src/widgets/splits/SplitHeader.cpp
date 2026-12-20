@@ -60,6 +60,7 @@
 #include "widgets/Label.hpp"
 #include "widgets/settingspages/BackendBindings.hpp"
 #include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitChatStatus.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 #include "widgets/TooltipWidget.hpp"
 #include "widgets/Window.hpp"
@@ -896,6 +897,7 @@ namespace chatterino {
 SplitHeader::SplitHeader(Split *split)
     : BaseWidget(split)
     , split_(split)
+    , chatStatus_(new SplitChatStatus(*split))
 {
     this->initializeLayout();
 
@@ -1054,6 +1056,11 @@ SplitHeader::SplitHeader(Split *split)
     }
 
     this->scaleChangedEvent(this->scale());
+}
+
+BaseWidget *SplitHeader::chatStatusWidget() const
+{
+    return this->chatStatus_;
 }
 
 SplitHeader::~SplitHeader()
@@ -1312,6 +1319,7 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     auto menu = std::make_unique<QMenu>();
     menu->setToolTipsVisible(true);
     addFeaturedToolsMenu(*menu, this->split_);
+    this->chatStatus_->addToMenu(*menu);
     if (auto *recordings = getApp()->getChatRecordings())
     {
         auto *tab = recordingTabFor(this->split_);
@@ -2167,6 +2175,7 @@ void SplitHeader::resetThumbnail()
 void SplitHeader::handleChannelChanged()
 {
     this->resetThumbnail();
+    this->chatStatus_->setChannel(this->split_->getSelectedChannel());
 
     this->updateChannelText();
     this->updateAutoModLayout();

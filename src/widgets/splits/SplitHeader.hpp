@@ -24,6 +24,7 @@ class DrawnButton;
 class LabelButton;
 class Label;
 class Split;
+class SplitChatStatus;
 class AutoModReviewBar;
 struct Message;
 struct TwitchUser;
@@ -42,6 +43,7 @@ public:
     void setAddButtonVisible(bool value);
     void setControlIconScale(qreal scale);
     void setAutoModReviewBar(AutoModReviewBar *bar);
+    BaseWidget *chatStatusWidget() const;
 
     void updateChannelText();
     void updateIcons();
@@ -98,6 +100,7 @@ private:
     std::chrono::steady_clock::time_point lastReloadedSubEmotes_;
 
     DrawnButton *dropdownButton_{};
+    SplitChatStatus *chatStatus_{};
     Label *titleLabel_{};
     QSpacerItem *autoModHeaderBalance_{};
 

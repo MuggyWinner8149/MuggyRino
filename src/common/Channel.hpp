@@ -123,8 +123,10 @@ public:
     void addSystemMessage(const QString &contents,
                           MessageFlags extraFlags = {});
 
-    /// Inserts the given messages in order by Message::serverReceivedTime.
-    void fillInMissingMessages(const std::vector<MessagePtr> &messages);
+    /// Inserts by server receipt time and returns the new messages that fit
+    /// in the buffer.
+    std::vector<MessagePtr> fillInMissingMessages(
+        const std::vector<MessagePtr> &messages);
 
     void addOrReplaceTimeout(MessagePtr message, const QDateTime &now) final;
     void addOrReplaceClearChat(MessagePtr message, const QDateTime &now) final;

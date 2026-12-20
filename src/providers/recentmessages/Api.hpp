@@ -24,7 +24,12 @@ using MessagePtr = std::shared_ptr<const Message>;
 
 namespace chatterino::recentmessages {
 
-using ResultCallback = std::function<void(const std::vector<MessagePtr> &)>;
+struct LoadResult {
+    std::vector<MessagePtr> messages;
+    bool partial = false;
+};
+
+using ResultCallback = std::function<void(const LoadResult &)>;
 using ErrorCallback = std::function<void()>;
 
 struct Provider {

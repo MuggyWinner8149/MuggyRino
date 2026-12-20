@@ -253,17 +253,18 @@ void Channel::addMessagesAtStart(const std::vector<MessagePtr> &_messages)
     }
 }
 
-void Channel::fillInMissingMessages(const std::vector<MessagePtr> &messages)
+std::vector<MessagePtr> Channel::fillInMissingMessages(
+    const std::vector<MessagePtr> &messages)
 {
     if (messages.empty())
     {
-        return;
+        return {};
     }
 
     RecursionGuard g{&this->recursionCount_};
     if (!this->canRecurse())
     {
-        return;
+        return {};
     }
 
     for (const auto &msg : messages)
@@ -278,9 +279,12 @@ void Channel::fillInMissingMessages(const std::vector<MessagePtr> &messages)
         {
             // There are no messages in this channel yet so we can just insert them
             // at the front in order
-            this->messages_.pushFront(messages);
-            this->filledInMessages.invoke(messages);
-            return;
+            auto added = this->messages_.pushFront(messages);
+            if (!added.empty())
+            {
+                this->filledInMessages.invoke(messages);
+            }
+            return added;
         }
 
         std::unordered_set<QString> existingMessageIds;
@@ -298,18 +302,26 @@ void Channel::fillInMissingMessages(const std::vector<MessagePtr> &messages)
         missing.reserve(messages.size());
         for (const auto &msg : messages)
         {
-            if (existingMessageIds.count(msg->id) == 0)
+            if (msg->id.isEmpty() || existingMessageIds.insert(msg->id).second)
             {
                 missing.push_back(msg);
             }
         }
         if (missing.empty())
         {
-            return;
+            return {};
         }
 
         std::vector<MessagePtr> merged;
-        merged.reserve(snapshot.size() + missing.size());
+        const auto mergedSize = snapshot.size() + missing.size();
+        merged.reserve(mergedSize);
+        const auto retained = std::min(mergedSize, this->messages_.limit());
+        const auto firstRetained = mergedSize - retained;
+        size_t dropped = 0;
+        const auto appendMissing = [&](const MessagePtr &message) {
+            dropped += merged.size() < firstRetained;
+            merged.push_back(message);
+        };
         auto nextMissing = missing.begin();
         for (const auto &current : snapshot)
         {
@@ -319,20 +331,18 @@ void Channel::fillInMissingMessages(const std::vector<MessagePtr> &messages)
                        (*nextMissing)->serverReceivedTime <
                            current->serverReceivedTime)
                 {
-                    merged.push_back(*nextMissing++);
+                    appendMissing(*nextMissing++);
                 }
             }
             merged.push_back(current);
         }
-        merged.insert(merged.end(), nextMissing, missing.end());
+        std::for_each(nextMissing, missing.end(), appendMissing);
 
-        const auto retained =
-            std::min(merged.size(), this->messages_.limit());
-        const auto retainedBegin = merged.end() - retained;
+        const auto retainedBegin = merged.begin() + firstRetained;
         if (retained == snapshot.size() &&
             std::equal(retainedBegin, merged.end(), snapshot.begin()))
         {
-            return;
+            return {};
         }
 
         if (this->messages_.replaceContentsIfUnchanged(snapshot,
@@ -341,7 +351,8 @@ void Channel::fillInMissingMessages(const std::vector<MessagePtr> &messages)
             // We only invoke a signal once at the end of filling all messages to
             // prevent doing any unnecessary repaints.
             this->filledInMessages.invoke(messages);
-            return;
+            missing.erase(missing.begin(), missing.begin() + dropped);
+            return missing;
         }
     }
 }

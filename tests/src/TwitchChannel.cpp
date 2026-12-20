@@ -9,11 +9,14 @@
 #include "controllers/highlights/HighlightController.hpp"
 #include "messages/Message.hpp"
 #include "mocks/BaseApplication.hpp"
+#include "mocks/Helix.hpp"
 #include "mocks/Logging.hpp"
 #include "mocks/TwitchIrcServer.hpp"
+#include "providers/recentmessages/Api.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/ChannelPointReward.hpp"
 #include "providers/twitch/PubSubManager.hpp"
+#include "providers/twitch/TwitchAccount.hpp"
 #include "Test.hpp"
 
 #include <QJsonArray>
@@ -107,6 +110,37 @@ public:
     static void setRoomId(TwitchChannel &channel, const QString &roomId)
     {
         channel.setRoomId(roomId);
+    }
+
+    static void completeHistory(
+        TwitchChannel &channel, std::chrono::system_clock::time_point from,
+        std::chrono::system_clock::time_point to,
+        const recentmessages::LoadResult *result)
+    {
+        channel.activeHistoryRequest_ =
+            TwitchChannel::HistoryRequest{from, to, false, 20};
+        channel.updateChatService(channel.chatStatus_.history,
+                                  TwitchChannel::ChatService::Loading);
+        channel.finishRecentMessages(result);
+    }
+
+    static void checkQueuedRecovery(TwitchChannel &channel)
+    {
+        using namespace std::chrono_literals;
+        const auto start = std::chrono::system_clock::now();
+        channel.activeHistoryRequest_.emplace();
+        channel.loadRecentMessagesReconnect(start, start + 3s);
+        channel.loadRecentMessagesReconnect(start + 5s, start + 9s);
+
+        ASSERT_TRUE(channel.pendingHistoryRecovery_);
+        EXPECT_EQ(channel.pendingHistoryRecovery_->after, start);
+        EXPECT_EQ(channel.pendingHistoryRecovery_->before, start + 9s);
+        EXPECT_FALSE(channel.activeHistoryRequest_->after);
+    }
+
+    static void requestChannelBadges(TwitchChannel &channel)
+    {
+        channel.refreshBadges();
     }
 };
 
@@ -488,6 +522,120 @@ TEST(TwitchChannel, StalePinnedChatUnpinDoesNotClearNewerPin)
     ASSERT_TRUE(currentPin.has_value());
     EXPECT_EQ(currentPin->pinId, "pin-new");
     EXPECT_EQ(channel.getMessageSnapshot().size(), messageCountBefore);
+}
+
+MessagePtr historyTestMessage(const QString &id, qint64 timestamp)
+{
+    auto message = std::make_shared<Message>();
+    message->id = id;
+    message->serverReceivedTime = QDateTime::fromMSecsSinceEpoch(timestamp);
+    return message;
+}
+
+TEST(TwitchChannel, HistoryRecoveryCountsNewMessagesAndKeepsChatConnected)
+{
+    using namespace std::chrono_literals;
+    using Connection = TwitchChannel::ChatConnection;
+    using Service = TwitchChannel::ChatService;
+
+    MockApplication app;
+    TwitchChannel channel("recovery_fixture");
+    channel.joined.invoke();
+    const auto start = std::chrono::system_clock::time_point(5s);
+    const auto end = start + 5s;
+    const auto fromLive = historyTestMessage("from-live", 8000);
+    channel.addMessage(fromLive, MessageContext::Original);
+
+    TwitchChannelTestAccess::completeHistory(channel, start, end, nullptr);
+    EXPECT_EQ(channel.chatStatus().history.state, Service::Failed);
+    EXPECT_EQ(channel.chatStatus().badges.state, Service::Idle);
+    EXPECT_EQ(channel.chatStatus().connection, Connection::Connected);
+
+    const recentmessages::LoadResult partial{{
+        historyTestMessage("out-of-range", 3000),
+        historyTestMessage("first-recovered", 6500),
+        fromLive, historyTestMessage("latest", 9200),
+    }, true};
+    TwitchChannelTestAccess::completeHistory(channel, start, end, &partial);
+
+    EXPECT_EQ(channel.chatStatus().history.state, Service::Partial);
+    EXPECT_EQ(channel.chatStatus().recoveredMessages, 2);
+    EXPECT_EQ(channel.chatStatus().firstRecoveredMessage, "first-recovered");
+    EXPECT_EQ(channel.countMessages(), 3);
+    EXPECT_EQ(channel.findMessageByID(u"from-live"), fromLive);
+    EXPECT_FALSE(channel.findMessageByID(u"out-of-range"));
+
+    const recentmessages::LoadResult retried{partial.messages};
+    TwitchChannelTestAccess::completeHistory(channel, start, end, &retried);
+    EXPECT_EQ(channel.chatStatus().history.state, Service::Ready);
+    EXPECT_EQ(channel.chatStatus().badges.state, Service::Idle);
+    EXPECT_EQ(channel.chatStatus().recoveredMessages, 2);
+    EXPECT_EQ(channel.countMessages(), 3);
+}
+
+TEST(TwitchChannel, QueuesReconnectRecoveryBehindAnActiveRequest)
+{
+    MockApplication app;
+    app.settings.loadTwitchMessageHistoryOnConnect.setValue(true);
+    TwitchChannel channel("recovery_fixture");
+    TwitchChannelTestAccess::checkQueuedRecovery(channel);
+}
+
+TEST(TwitchChannel, BadgeRetryLeavesChatAndHistoryConnected)
+{
+    using namespace testing;
+    using Connection = TwitchChannel::ChatConnection;
+    using Service = TwitchChannel::ChatService;
+
+    NiceMock<mock::Helix> helix;
+    initializeHelix(&helix);
+    MockApplication app;
+    app.accounts.twitch.accounts.append(std::make_shared<TwitchAccount>(
+        "fixture", "fixture-token", "fixture-client", "123456"));
+    app.accounts.twitch.currentUsername = "fixture";
+    app.accounts.twitch.load();
+
+    const auto channel = std::make_shared<TwitchChannel>("recovery_fixture");
+    TwitchChannelTestAccess::setRoomId(*channel, "999999");
+    channel->joined.invoke();
+    std::function<void(HelixChannelBadges)> finish;
+    EXPECT_CALL(helix, getChannelBadges(QString("999999"), _, _))
+        .WillOnce([](const auto &, auto, auto failure) {
+            failure(HelixGetChannelBadgesError::Unknown, "Temporary error");
+        })
+        .WillOnce([&finish](const auto &, auto success, auto) {
+            finish = std::move(success);
+        });
+
+    TwitchChannelTestAccess::requestChannelBadges(*channel);
+    EXPECT_EQ(channel->chatStatus().badges.state, Service::Failed);
+    channel->retryChannelBadges();
+    EXPECT_EQ(channel->chatStatus().badges.state, Service::Loading);
+    channel->retryChannelBadges();
+
+    ASSERT_TRUE(finish);
+    finish(HelixChannelBadges(QJsonObject{{"data", QJsonArray{}}}));
+    EXPECT_EQ(channel->chatStatus().badges.state, Service::Ready);
+    EXPECT_EQ(channel->chatStatus().history.state, Service::Idle);
+    EXPECT_EQ(channel->chatStatus().connection, Connection::Connected);
+}
+
+TEST(TwitchChannel, ReportsOnlyHistoryThatFitsInTheMessageBuffer)
+{
+    MockApplication app;
+    Channel channel("recovery_fixture", Channel::Type::None, 3);
+    const auto live = historyTestMessage("live", 9000);
+    const auto old = historyTestMessage("old", 5000);
+    const auto recovered = historyTestMessage("recovered", 7500);
+    channel.addMessage(historyTestMessage("already-held", 8000),
+                       MessageContext::Original);
+    channel.addMessage(live, MessageContext::Original);
+
+    const auto added = channel.fillInMissingMessages({old, recovered, recovered, live});
+    ASSERT_EQ(added.size(), 1);
+    EXPECT_EQ(added.front(), recovered);
+    EXPECT_EQ(channel.countMessages(), 3);
+    EXPECT_FALSE(channel.findMessageByID(u"old"));
 }
 
 }  // namespace

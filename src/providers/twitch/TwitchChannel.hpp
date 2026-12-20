@@ -29,6 +29,7 @@
 #include <QRegularExpression>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -41,6 +42,9 @@ class TestEventSubMessagesP;
 namespace chatterino {
 
 class TwitchChannelTestAccess;
+namespace recentmessages {
+struct LoadResult;
+}
 
 enum class HighlightState;
 
@@ -399,6 +403,27 @@ public:
      */
     void markConnected();
 
+    enum class ChatConnection { Joining, Connected, Reconnecting };
+    enum class ChatService { Idle, Loading, Ready, Partial, Failed, SignIn };
+
+    struct ServiceStatus {
+        ChatService state = ChatService::Idle;
+        std::uint64_t revision = 0;
+    };
+
+    struct ChatStatus {
+        ChatConnection connection = ChatConnection::Joining;
+        ServiceStatus history;
+        ServiceStatus badges;
+        size_t recoveredMessages = 0;
+        QString firstRecoveredMessage;
+        std::uint64_t recoveryRevision = 0;
+    };
+
+    const ChatStatus &chatStatus() const;
+    void retryMessageHistory();
+    void retryChannelBadges();
+
     // Emotes
     std::optional<EmotePtr> twitchEmote(const EmoteName &name) const;
     std::optional<EmotePtr> bttvEmote(const EmoteName &name) const;
@@ -506,6 +531,7 @@ public:
      * This signal fires when the local user has joined the channel
      **/
     pajlada::Signals::NoArgSignal joined;
+    pajlada::Signals::NoArgSignal chatStatusChanged;
 
     // Only TwitchChannel may invoke this signal
     pajlada::Signals::NoArgSignal userStateChanged;
@@ -653,7 +679,17 @@ private:
     void refreshBadges();
     void refreshCheerEmotes();
     void loadRecentMessages();
-    void loadRecentMessagesReconnect();
+    using HistoryTime = std::chrono::system_clock::time_point;
+    struct HistoryRequest {
+        std::optional<HistoryTime> after;
+        std::optional<HistoryTime> before;
+        bool prepend = true;
+        int limit = 0;
+    };
+    void loadRecentMessagesReconnect(HistoryTime after, HistoryTime before);
+    void requestRecentMessages(HistoryRequest request, bool retry = false);
+    void finishRecentMessages(const recentmessages::LoadResult *result);
+    void updateChatService(ServiceStatus &service, ChatService state);
     void cleanUpReplyThreads();
     void showLoginMessage();
     void showAnonymousReadOnlyMessage();
@@ -800,7 +836,12 @@ private:
     std::atomic<std::uint64_t> expectedReconnectToken_{};
     std::optional<std::chrono::time_point<std::chrono::system_clock>>
         lastConnectedAt_{};
-    std::atomic_flag loadingRecentMessages_ = ATOMIC_FLAG_INIT;
+    ChatStatus chatStatus_;
+    std::optional<HistoryRequest> activeHistoryRequest_;
+    std::optional<HistoryRequest> pendingHistoryRecovery_;
+    std::optional<HistoryRequest> failedHistoryRequest_;
+    std::uint64_t historyRequestGeneration_ = 0;
+    std::uint64_t badgeRequestGeneration_ = 0;
     std::unordered_map<QString, std::weak_ptr<MessageThread>> threads_;
 
 protected:

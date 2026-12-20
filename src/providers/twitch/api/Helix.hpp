@@ -713,7 +713,11 @@ struct HelixError {
     }
 };
 
-using HelixGetChannelBadgesError = HelixGetGlobalBadgesError;
+enum class HelixGetChannelBadgesError {
+    NotAuthenticated,
+    Forwarded,
+    Unknown,
+};
 
 struct HelixPaginationState {
     bool done;

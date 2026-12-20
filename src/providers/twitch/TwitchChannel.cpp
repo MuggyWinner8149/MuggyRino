@@ -74,6 +74,7 @@
 #include <rapidjson/document.h>
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -973,10 +974,12 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
             this->refreshPubSub();
             this->refreshTwitchChannelEmotes(false);
 
+            ++this->badgeRequestGeneration_;
+            this->updateChatService(this->chatStatus_.badges, ChatService::Idle);
+            this->refreshBadges();
             auto account = getApp()->getAccounts()->twitch.getCurrent();
             if (account && !account->isAnon() && !this->roomId().isEmpty())
             {
-                this->refreshBadges();
                 auto shared =
                     std::dynamic_pointer_cast<TwitchChannel>(
                         this->weak_from_this().lock());
@@ -1025,11 +1028,18 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
     // We can safely ignore this signal connection this has no external dependencies - once the signal
     // is destroyed, it will no longer be able to fire
     std::ignore = this->joined.connect([this]() {
-        if (this->disconnected_)
+        const auto now = std::chrono::system_clock::now();
+        const auto lastConnected = this->lastConnectedAt_;
+        this->lastConnectedAt_ = now;
+        const bool recovering = std::exchange(this->disconnected_, false);
+        if (this->chatStatus_.connection != ChatConnection::Connected)
         {
-            this->loadRecentMessagesReconnect();
-            this->lastConnectedAt_ = std::chrono::system_clock::now();
-            this->disconnected_ = false;
+            this->chatStatus_.connection = ChatConnection::Connected;
+            this->chatStatusChanged.invoke();
+        }
+        if (recovering && lastConnected && *lastConnected < now)
+        {
+            this->loadRecentMessagesReconnect(*lastConnected, now);
         }
     });
 
@@ -2870,6 +2880,16 @@ void TwitchChannel::setRoomId(const QString &id)
     if (*this->roomID_.accessConst() != id)
     {
         *this->roomID_.access() = id;
+        ++this->historyRequestGeneration_;
+        ++this->badgeRequestGeneration_;
+        this->activeHistoryRequest_.reset();
+        this->failedHistoryRequest_.reset();
+        this->pendingHistoryRecovery_.reset();
+        this->chatStatus_.recoveredMessages = 0;
+        this->chatStatus_.firstRecoveredMessage.clear();
+        ++this->chatStatus_.recoveryRevision;
+        this->updateChatService(this->chatStatus_.history, ChatService::Idle);
+        this->updateChatService(this->chatStatus_.badges, ChatService::Idle);
         this->channelAvatar_->setTwitchUserId(id);
         this->roomIdChanged.invoke();
         // This is intended for tests and benchmarks. See comment in constructor.
@@ -3820,114 +3840,207 @@ void TwitchChannel::markDisconnected()
     this->lastLeadModRefreshAt_ = QDateTime();
     this->setLeadMod(false, false);
     this->disconnected_ = true;
+    if (this->chatStatus_.connection != ChatConnection::Reconnecting)
+    {
+        this->chatStatus_.connection = ChatConnection::Reconnecting;
+        this->chatStatus_.recoveredMessages = 0;
+        this->chatStatus_.firstRecoveredMessage.clear();
+        ++this->chatStatus_.recoveryRevision;
+        this->chatStatusChanged.invoke();
+    }
+}
+
+const TwitchChannel::ChatStatus &TwitchChannel::chatStatus() const
+{
+    return this->chatStatus_;
+}
+
+void TwitchChannel::updateChatService(ServiceStatus &service, ChatService state)
+{
+    if (service.state != state)
+    {
+        service.state = state;
+        ++service.revision;
+        this->chatStatusChanged.invoke();
+    }
 }
 
 void TwitchChannel::loadRecentMessages()
 {
-    if (!getSettings()->loadTwitchMessageHistoryOnConnect)
-    {
-        return;
-    }
-
-    if (this->loadingRecentMessages_.test_and_set())
-    {
-        return;  // already loading
-    }
-
-    auto weak = this->weakFromThis();
-    recentmessages::load(
-        this->getName(), weak,
-        [weak](const auto &messages) {
-            assert(!isAppAboutToQuit());
-            auto tc = weak.lock();
-            if (!tc)
-            {
-                return;
-            }
-
-            tc->addMessagesAtStart(messages);
-            tc->loadingRecentMessages_.clear();
-
-            std::vector<MessagePtr> msgs;
-            for (const auto &msg : messages)
-            {
-                const auto highlighted =
-                    msg->flags.has(MessageFlag::Highlighted);
-                const auto showInMentions =
-                    msg->flags.has(MessageFlag::ShowInMentions);
-                if (highlighted && showInMentions)
-                {
-                    msgs.push_back(msg);
-                }
-            }
-
-            getApp()->getTwitch()->getMentionsChannel()->fillInMissingMessages(
-                msgs);
-        },
-        [weak]() {
-            auto shared = weak.lock();
-            if (!shared)
-            {
-                return;
-            }
-
-            shared->loadingRecentMessages_.clear();
-        },
-        getSettings()->twitchMessageHistoryLimit.getValue(), std::nullopt,
-        std::nullopt, false);
+    this->requestRecentMessages({});
 }
 
-void TwitchChannel::loadRecentMessagesReconnect()
+void TwitchChannel::loadRecentMessagesReconnect(HistoryTime after,
+                                                HistoryTime before)
+{
+    this->requestRecentMessages({after, before, false});
+}
+
+void TwitchChannel::retryMessageHistory()
+{
+    if (!this->activeHistoryRequest_ && this->failedHistoryRequest_)
+    {
+        auto request = *this->failedHistoryRequest_;
+        request.prepend = false;
+        this->requestRecentMessages(request, true);
+    }
+}
+
+void TwitchChannel::retryChannelBadges()
+{
+    if (this->chatStatus_.badges.state == ChatService::Failed)
+    {
+        this->refreshBadges();
+    }
+}
+
+void TwitchChannel::requestRecentMessages(HistoryRequest request, bool retry)
 {
     if (!getSettings()->loadTwitchMessageHistoryOnConnect)
     {
         return;
     }
 
-    if (this->loadingRecentMessages_.test_and_set())
+    if (this->activeHistoryRequest_)
     {
-        return;  // already loading
+        if (request.after)
+        {
+            auto &pending = this->pendingHistoryRecovery_;
+            if (pending)
+            {
+                request.after = std::min(request.after, pending->after);
+                request.before = std::max(request.before, pending->before);
+            }
+            pending = request;
+        }
+        return;
     }
 
-    const auto now = std::chrono::system_clock::now();
-    int limit = getSettings()->twitchMessageHistoryLimit.getValue();
-    if (this->lastConnectedAt_.has_value())
+    if (request.after && this->failedHistoryRequest_ &&
+        this->failedHistoryRequest_->after)
     {
-        // calculate how many messages could have occurred
-        // while we were not connected to the channel
-        // assuming a maximum of 10 messages per second
-        const auto secondsSinceDisconnect =
+        request.after = std::min(request.after, this->failedHistoryRequest_->after);
+        request.before = std::max(request.before, this->failedHistoryRequest_->before);
+    }
+    request.limit = std::max(1, getSettings()->twitchMessageHistoryLimit.getValue());
+    if (request.after && !retry)
+    {
+        // Size the automatic request for the gap. An explicit retry can use
+        // the full history limit if chat was faster than this estimate.
+        const auto seconds =
             std::chrono::duration_cast<std::chrono::seconds>(
-                now - this->lastConnectedAt_.value())
-                .count();
-        limit = static_cast<int>(std::min<qint64>(
-            (std::clamp<qint64>(secondsSinceDisconnect, 0, limit) + 1) * 10,
-            limit));
+                *request.before - *request.after).count();
+        request.limit = static_cast<int>(std::min<qint64>(
+            (std::clamp<qint64>(seconds, 0, request.limit) + 1) * 10,
+            request.limit));
     }
 
-    auto weak = this->weakFromThis();
+    const auto generation = ++this->historyRequestGeneration_;
+    this->activeHistoryRequest_ = request;
+    this->updateChatService(this->chatStatus_.history, ChatService::Loading);
+    const auto weak = this->weakFromThis();
     recentmessages::load(
         this->getName(), weak,
-        [weak](const auto &messages) {
-            auto shared = weak.lock();
-            if (!shared)
+        [weak, generation](const auto &result) {
+            if (auto channel = weak.lock();
+                channel && channel->historyRequestGeneration_ == generation)
             {
-                return;
+                channel->finishRecentMessages(&result);
+            }
+        },
+        [weak, generation] {
+            if (auto channel = weak.lock();
+                channel && channel->historyRequestGeneration_ == generation)
+            {
+                channel->finishRecentMessages(nullptr);
+            }
+        },
+        request.limit, request.after, request.before,
+        request.after.has_value() && !retry);
+}
+
+void TwitchChannel::finishRecentMessages(const recentmessages::LoadResult *result)
+{
+    const auto request = *this->activeHistoryRequest_;
+    auto status = ChatService::Failed;
+    if (result != nullptr)
+    {
+        status = result->partial ? ChatService::Partial : ChatService::Ready;
+        if (request.after)
+        {
+            const auto millis = [](HistoryTime time) {
+                return std::chrono::duration_cast<std::chrono::milliseconds>(
+                    time.time_since_epoch()).count();
+            };
+            const auto begin = millis(*request.after);
+            const auto end = millis(*request.before);
+            std::vector<MessagePtr> inGap;
+            std::ranges::copy_if(
+                result->messages, std::back_inserter(inGap),
+                [begin, end](const MessagePtr &message) {
+                    const auto time = message->serverReceivedTime.toMSecsSinceEpoch();
+                    return time >= begin && time <= end;
+                });
+            if (static_cast<int>(inGap.size()) >= request.limit)
+            {
+                status = ChatService::Partial;
+            }
+            const auto inserted = this->fillInMissingMessages(inGap);
+            const auto isChat = [](const MessagePtr &message) {
+                return !message->id.isEmpty() && !message->flags.has(MessageFlag::System);
+            };
+            if (const auto first = std::ranges::find_if(inserted, isChat);
+                first != inserted.end())
+            {
+                const auto previous = this->findMessageByID(
+                    this->chatStatus_.firstRecoveredMessage);
+                if (!previous || (*first)->serverReceivedTime < previous->serverReceivedTime)
+                {
+                    this->chatStatus_.firstRecoveredMessage = (*first)->id;
+                }
+                this->chatStatus_.recoveredMessages += std::ranges::count_if(inserted, isChat);
+                ++this->chatStatus_.recoveryRevision;
+            }
+        }
+        else
+        {
+            if (request.prepend)
+            {
+                this->addMessagesAtStart(result->messages);
+            }
+            else
+            {
+                this->fillInMissingMessages(result->messages);
             }
 
-            shared->fillInMissingMessages(messages);
-            shared->loadingRecentMessages_.clear();
-        },
-        [weak]() {
-            auto shared = weak.lock();
-            if (!shared)
-            {
-                return;
-            }
+            std::vector<MessagePtr> mentions;
+            std::ranges::copy_if(
+                result->messages, std::back_inserter(mentions), [](const auto &message) {
+                    return message->flags.hasAll(MessageFlag::Highlighted,
+                                                 MessageFlag::ShowInMentions);
+                });
+            getApp()->getTwitch()->getMentionsChannel()->fillInMissingMessages(mentions);
+        }
+    }
 
-            shared->loadingRecentMessages_.clear();
-        },
-        limit, this->lastConnectedAt_, now, true);
+    this->activeHistoryRequest_.reset();
+    if (status == ChatService::Ready)
+    {
+        this->failedHistoryRequest_.reset();
+    }
+    else
+    {
+        this->failedHistoryRequest_ = request;
+    }
+    if (auto pending = std::exchange(this->pendingHistoryRecovery_, std::nullopt);
+        pending && getSettings()->loadTwitchMessageHistoryOnConnect)
+    {
+        this->requestRecentMessages(*pending);
+    }
+    else
+    {
+        this->updateChatService(this->chatStatus_.history, status);
+    }
 }
 
 void TwitchChannel::watchActivityFollows(bool watch)
@@ -4279,51 +4392,44 @@ void TwitchChannel::cleanUpReplyThreads()
 
 void TwitchChannel::refreshBadges()
 {
-    if (this->roomId().isEmpty())
+    const auto room = this->roomId();
+    if (room.isEmpty() || this->chatStatus_.badges.state == ChatService::Loading)
     {
         return;
     }
 
+    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    if (!account || account->isAnon())
+    {
+        this->updateChatService(this->chatStatus_.badges, ChatService::SignIn);
+        return;
+    }
+
+    const auto generation = ++this->badgeRequestGeneration_;
+    const auto weak = this->weakFromThis();
+    this->updateChatService(this->chatStatus_.badges, ChatService::Loading);
     getHelix()->getChannelBadges(
-        this->roomId(),
-        // successCallback
-        [weak = this->weakFromThis()](const auto &channelBadges) {
+        room,
+        [weak, generation](const auto &channelBadges) {
             auto shared = weak.lock();
-            if (!shared)
+            if (!shared || generation != shared->badgeRequestGeneration_)
             {
-                // The channel has been closed inbetween us making the request and the request finishing
                 return;
             }
 
             shared->addTwitchBadgeSets(channelBadges);
             chatbadges::notifyChanged();
+            shared->updateChatService(shared->chatStatus_.badges, ChatService::Ready);
         },
-        // failureCallback
-        [weak = this->weakFromThis()](auto error, const auto &message) {
+        [weak, generation](HelixGetChannelBadgesError error, const QString &) {
             auto shared = weak.lock();
-            if (!shared)
+            if (!shared || generation != shared->badgeRequestGeneration_)
             {
-                // The channel has been closed inbetween us making the request and the request finishing
                 return;
             }
-
-            QString errorMessage("Failed to load channel badges - ");
-
-            switch (error)
-            {
-                case HelixGetChannelBadgesError::Forwarded: {
-                    errorMessage += message;
-                }
-                break;
-
-                // This would most likely happen if the service is down, or if the JSON payload returned has changed format
-                case HelixGetChannelBadgesError::Unknown: {
-                    errorMessage += "An unknown error has occurred.";
-                }
-                break;
-            }
-
-            shared->addSystemMessage(errorMessage);
+            const auto state = error == HelixGetChannelBadgesError::NotAuthenticated
+                                   ? ChatService::SignIn : ChatService::Failed;
+            shared->updateChatService(shared->chatStatus_.badges, state);
         });
 }
 
@@ -4855,7 +4961,7 @@ void TwitchChannel::setSendWait(int seconds)
 
 bool TwitchChannel::isLoadingRecentMessages() const
 {
-    return this->loadingRecentMessages_.test();
+    return this->activeHistoryRequest_.has_value();
 }
 
 
