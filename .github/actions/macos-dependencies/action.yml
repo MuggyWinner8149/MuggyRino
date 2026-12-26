@@ -1,0 +1,79 @@
+# SPDX-FileCopyrightText: 2026 Contributors to MuggyRino
+# SPDX-License-Identifier: MIT
+name: MuggyRino macOS dependencies
+description: Restore or build the universal runtime and media libraries
+inputs:
+  deployment-target:
+    description: Minimum macOS version
+    required: true
+  warm-cache:
+    description: Save a verified build in the default branch cache
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode and identify the toolchain
+      id: toolchain
+      shell: bash
+      env:
+        MACOSX_DEPLOYMENT_TARGET: ${{ inputs.deployment-target }}
+      run: |
+        set -euo pipefail
+        export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+        xcodebuild -version
+        toolchain=$(
+          {
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            uname -m
+            printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
+          } | shasum -a 256 | cut -d ' ' -f 1
+        )
+        printf 'DEVELOPER_DIR=%s\n' "$DEVELOPER_DIR" >> "$GITHUB_ENV"
+        printf 'version=%s\n' "$toolchain" >> "$GITHUB_OUTPUT"
+
+    - name: Restore the exact dependency build
+      id: cache
+      uses: actions/cache/restore@v5
+      with:
+        key: muggy-macos-dependencies-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('.CI/build-macos-runtime.sh', '.CI/build-video-dependencies.sh', '.CI/verify-macos-dependencies.py', '.github/actions/macos-dependencies/action.yml', 'resources/licenses/ffmpeg-source.txt') }}
+        path: |
+          ${{ runner.temp }}/muggyrino-macos-runtime/install
+          ${{ runner.temp }}/video-dependencies/install
+          ${{ runner.temp }}/muggyrino-macos-dependencies.json
+
+    - name: Install build tools
+      shell: bash
+      run: brew install boost rapidjson meson ninja nasm pkg-config
+
+    - name: Verify or build dependencies
+      id: libraries
+      shell: bash
+      env:
+        EXACT_HIT: ${{ steps.cache.outputs.cache-hit }}
+        MACOSX_DEPLOYMENT_TARGET: ${{ inputs.deployment-target }}
+      run: |
+        set -euo pipefail
+        if [[ "$EXACT_HIT" == true ]] &&
+           python3 .CI/verify-macos-dependencies.py verify "$RUNNER_TEMP"; then
+          echo 'Using the verified dependency build.'
+        else
+          rm -rf "$RUNNER_TEMP/muggyrino-macos-runtime/install" \
+            "$RUNNER_TEMP/video-dependencies/install"
+          bash .CI/build-macos-runtime.sh
+          bash .CI/build-video-dependencies.sh
+          python3 .CI/verify-macos-dependencies.py write "$RUNNER_TEMP"
+          echo 'built=true' >> "$GITHUB_OUTPUT"
+        fi
+        printf 'MUGGYRINO_MAC_RUNTIME=%s/muggyrino-macos-runtime/install\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        printf 'MOLTORINO_VIDEO_PREFIX=%s/video-dependencies/install\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+    - name: Save the verified dependency build on main
+      if: inputs.warm-cache == 'true' && github.ref_name == github.event.repository.default_branch && steps.libraries.outputs.built == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+        path: |
+          ${{ runner.temp }}/muggyrino-macos-runtime/install
+          ${{ runner.temp }}/video-dependencies/install
+          ${{ runner.temp }}/muggyrino-macos-dependencies.json

@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Contributors to MuggyRino
+# SPDX-License-Identifier: MIT
+---
+name: Warm Mac dependency cache
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.CI/build-macos-runtime.sh'
+      - '.CI/build-video-dependencies.sh'
+      - '.CI/verify-macos-dependencies.py'
+      - '.github/actions/macos-dependencies/**'
+      - '.github/workflows/warm-macos-dependencies.yml'
+      - 'resources/licenses/ffmpeg-source.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/macos-dependencies
+        with:
+          deployment-target: '12.0'
+          warm-cache: 'true'

@@ -576,22 +576,11 @@ jobs:
           if-no-files-found: error
 
       # MACOS
-      - name: Select Xcode 26.3 (MacOS)
+      - name: Restore or build macOS dependencies
         if: startsWith(matrix.os, 'macos')
-        shell: bash
-        run: |
-          # Xcode 26 ships the C++20 stop-token API without experimental flags.
-          export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
-          xcodebuild -version
-          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
-
-      - name: Install dependencies (MacOS)
-        if: startsWith(matrix.os, 'macos')
-        run: |
-          brew install boost rapidjson meson ninja nasm pkg-config
-          bash .CI/build-macos-runtime.sh
-          bash .CI/build-video-dependencies.sh
-        shell: bash
+        uses: ./.github/actions/macos-dependencies
+        with:
+          deployment-target: ${{ env.MACOSX_DEPLOYMENT_TARGET }}
 
       - name: Build (MacOS)
         if: startsWith(matrix.os, 'macos')
