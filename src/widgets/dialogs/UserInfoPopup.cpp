@@ -1015,7 +1015,7 @@ LabelType *addCopyableLabel(LayoutCreator<QHBoxLayout> box,
     button->setPixmap(getApp()->getThemes()->buttons.copy);
     button->setScaleIndependentSize(24, 24);
     button->setDim(DimButton::Dim::Lots);
-    button->setAccessibleName(tooltip);
+    button->enableKeyboardNavigation(tooltip);
     button->setToolTip(tooltip);
     QObject::connect(
         button.getElement(), &Button::leftClicked,
@@ -2307,7 +2307,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                     box.emplace<UsercardButton<LabelButton>>("Names", this,
                                                              QSize{5, 4})
                         .assign(&this->ui_.nameHistoryButton);
-                nameHistory->setAccessibleName("Previous Twitch usernames");
+                nameHistory->enableKeyboardNavigation("Previous Twitch usernames", true);
                 nameHistory->setToolTip("Show previous usernames from Best Logs");
                 nameHistory->hide();
                 QObject::connect(nameHistory.getElement(),
@@ -2319,7 +2319,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                 auto *userActions = new DrawnButton(
                     DrawnButton::Symbol::Kebab, {}, this);
                 userActions->setScaleIndependentSize(30, 30);
-                userActions->setAccessibleName("More profile actions");
+                userActions->enableKeyboardNavigation("More profile actions", true);
                 userActions->setToolTip("More actions");
                 this->ui_.userActions = userActions;
                 box->addWidget(userActions);
@@ -2616,6 +2616,12 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                                     .assign(&this->ui_.crossUnbanActionLabel);
         crossUnbanAction->hide();
 
+        comments->enableKeyboardNavigation("Moderator comments");
+        userlogs->enableKeyboardNavigation("Chat logs");
+        roles->enableKeyboardNavigation("Roles");
+        badges->enableKeyboardNavigation("Badges");
+        notesAction->enableKeyboardNavigation("Notes");
+
         const auto &icons = getResources().buttons;
         const std::array<QPixmap, INLINE_ROLE_TOGGLES.size()> roleIcons{
             icons.mod, icons.vip, icons.leadMod};
@@ -2626,7 +2632,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             this->inlineRoleButtons_[index] = button;
             button->setPixmap(roleIcons[index]);
             button->setScaleIndependentSize(34, 34);
-            button->setAccessibleName(
+            button->enableKeyboardNavigation(
                 QString::fromLatin1(INLINE_ROLE_TOGGLES[index].name));
             button->hide();
             QObject::connect(button, &Button::leftClicked, this,

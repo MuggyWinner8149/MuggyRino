@@ -10,6 +10,8 @@
 
 #include <memory>
 
+class QDateTime;
+
 namespace chatterino {
 
 class Logging;
@@ -32,8 +34,9 @@ public:
     void addMessage(const MessagePtr &message, const QString &streamID);
 
 private:
-    void openLogFile();
+    void openLogFile(const QDateTime &date);
     void openStreamLogFile(const QString &streamID);
+    void flushPending();
 
     const QString channelName;
     const QString fileSystemName;
@@ -43,6 +46,8 @@ private:
 
     QFile fileHandle;
     QFile currentStreamFileHandle;
+    bool filePending_ = false;
+    bool streamPending_ = false;
     QString currentStreamID;
 
     QString dateString;

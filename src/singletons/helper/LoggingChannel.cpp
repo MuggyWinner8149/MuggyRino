@@ -14,6 +14,8 @@
 #include <QDateTime>
 #include <QDir>
 
+#include <utility>
+
 namespace {
 
 const QByteArray ENDLINE("\n");
@@ -25,6 +27,16 @@ void appendLine(QFile &fileHandle, const QString &line)
 
     fileHandle.write(line.toUtf8());
     fileHandle.flush();
+}
+
+void bufferLine(QFile &file, const QByteArray &line, bool &pending)
+{
+    const auto written = file.write(line);
+    pending |= written > 0;
+    if (written != line.size())
+    {
+        qCWarning(chatterinoHelper) << "Could not write the complete chat log line";
+    }
 }
 
 QString generateOpeningString(
@@ -147,7 +159,7 @@ LoggingChannel::LoggingChannel(QString _channelName, QString _platform)
             this->baseDirectory =
                 logPath.isEmpty() ? getApp()->getPaths().messageLogDirectory
                                   : logPath;
-            this->openLogFile();
+            this->openLogFile(QDateTime::currentDateTime());
             this->currentStreamFileHandle.close();
             this->currentStreamID.clear();
         },
@@ -156,6 +168,7 @@ LoggingChannel::LoggingChannel(QString _channelName, QString _platform)
 
 LoggingChannel::~LoggingChannel()
 {
+    this->flushPending();
     if (this->fileHandle.isOpen())
     {
         appendLine(this->fileHandle, generateClosingString());
@@ -164,14 +177,26 @@ LoggingChannel::~LoggingChannel()
     this->currentStreamFileHandle.close();
 }
 
-void LoggingChannel::openLogFile()
+void LoggingChannel::flushPending()
 {
-    QDateTime now = QDateTime::currentDateTime();
-    this->dateString = generateDateString(now);
+    if (std::exchange(this->filePending_, false) && !this->fileHandle.flush())
+    {
+        qCWarning(chatterinoHelper) << "Could not flush the chat log";
+    }
+    if (std::exchange(this->streamPending_, false) &&
+        !this->currentStreamFileHandle.flush())
+    {
+        qCWarning(chatterinoHelper) << "Could not flush the stream chat log";
+    }
+}
+
+void LoggingChannel::openLogFile(const QDateTime &date)
+{
+    this->flushPending();
+    this->dateString = generateDateString(date);
 
     if (this->fileHandle.isOpen())
     {
-        this->fileHandle.flush();
         this->fileHandle.close();
     }
 
@@ -198,17 +223,17 @@ void LoggingChannel::openLogFile()
         return;
     }
 
-    appendLine(this->fileHandle, generateOpeningString(now));
+    appendLine(this->fileHandle, generateOpeningString());
 }
 
 void LoggingChannel::openStreamLogFile(const QString &streamID)
 {
     QDateTime now = QDateTime::currentDateTime();
+    this->flushPending();
     this->currentStreamID = streamID;
 
     if (this->currentStreamFileHandle.isOpen())
     {
-        this->currentStreamFileHandle.flush();
         this->currentStreamFileHandle.close();
     }
 
@@ -255,8 +280,7 @@ void LoggingChannel::addMessage(const MessagePtr &message,
     QString messageDateString = generateDateString(messageTimestamp);
     if (messageDateString != this->dateString)
     {
-        this->dateString = messageDateString;
-        this->openLogFile();
+        this->openLogFile(messageTimestamp);
     }
 
     QString str;
@@ -326,10 +350,11 @@ void LoggingChannel::addMessage(const MessagePtr &message,
     }
     str.append(messageText);
     str.append(ENDLINE);
+    const auto encoded = str.toUtf8();
 
     if (this->fileHandle.isOpen())
     {
-        appendLine(this->fileHandle, str);
+        bufferLine(this->fileHandle, encoded, this->filePending_);
     }
 
     if (!streamID.isEmpty() && getSettings()->separatelyStoreStreamLogs)
@@ -341,7 +366,8 @@ void LoggingChannel::addMessage(const MessagePtr &message,
 
         if (this->currentStreamFileHandle.isOpen())
         {
-            appendLine(this->currentStreamFileHandle, str);
+            bufferLine(this->currentStreamFileHandle, encoded,
+                       this->streamPending_);
         }
     }
 }

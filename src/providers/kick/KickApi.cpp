@@ -4,6 +4,7 @@
 #include "common/network/NetworkResult.hpp"
 #include "common/QLogging.hpp"
 #include "util/BoostJsonWrap.hpp"
+#include "util/ModerationHistory.hpp"
 
 #include <boost/json/parse.hpp>
 #include <QUrlQuery>
@@ -457,19 +458,36 @@ void KickApi::banUser(uint64_t broadcasterUserID, uint64_t userID,
     {
         json.insert("reason"_L1, reason);
     }
-    this->postJson(u"moderation/bans"_s, json, std::move(cb));
+    const auto history = moderationhistory::kick(
+        duration ? u"Timeout"_s : u"Ban"_s, broadcasterUserID);
+    this->postJson<void>(u"moderation/bans"_s, json,
+                         [history, cb = std::move(cb)](ExpectedStr<void> result) {
+                             moderationhistory::record(history, result.has_value());
+                             if (cb)
+                             {
+                                 cb(std::move(result));
+                             }
+                         });
 }
 
 void KickApi::unbanUser(uint64_t broadcasterUserID, uint64_t userID,
                         Callback<void> cb)
 {
-    this->deleteJson(
+    const auto history =
+        moderationhistory::kick(u"Remove ban or timeout"_s, broadcasterUserID);
+    this->deleteJson<void>(
         u"moderation/bans"_s,
         {
             {"broadcaster_user_id"_L1, static_cast<qint64>(broadcasterUserID)},
             {"user_id"_L1, static_cast<qint64>(userID)},
         },
-        std::move(cb));
+        [history, cb = std::move(cb)](ExpectedStr<void> result) {
+            moderationhistory::record(history, result.has_value());
+            if (cb)
+            {
+                cb(std::move(result));
+            }
+        });
 }
 
 void KickApi::deleteChatMessage(const QString &messageID, Callback<void> cb)

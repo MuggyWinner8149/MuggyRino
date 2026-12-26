@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QDate>
 #include <QDateTime>
 #include <QString>
@@ -84,6 +85,31 @@ struct Result {
 };
 
 using Evaluator = std::function<Evaluation(const Line &)>;
+
+struct LogTailPage {
+    QByteArray bytes;
+    qint64 begin = 0;
+    qint64 end = 0;
+    bool skippedLongLine = false;
+    QString error;
+};
+
+struct ArchiveCursor {
+    QDate date;
+    qint64 end = -1;
+};
+
+struct ArchivePage {
+    QStringList lines;
+    QDate date;
+    std::optional<ArchiveCursor> earlier;
+    bool skippedUntimedLines = false;
+    QString error;
+};
+
+LogTailPage readLogTailPage(const QString &path, qint64 end);
+ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
+                                   std::optional<ArchiveCursor> cursor);
 
 Result search(const Query &query, const std::atomic_bool &cancel,
               const Evaluator &evaluate = {});

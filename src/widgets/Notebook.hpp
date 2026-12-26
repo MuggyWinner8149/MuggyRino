@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "common/WindowDescriptors.hpp"
 #include "util/TabHistory.hpp"
 #include "widgets/BaseWidget.hpp"
 #include "widgets/NotebookEnums.hpp"
@@ -19,6 +20,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -64,6 +66,8 @@ public:
     void removePage(QWidget *page);
     void duplicatePage(QWidget *page);
     void removeCurrentPage();
+    bool reopenClosedTab();
+    void addReopenClosedTabAction(QMenu &menu);
 
     int indexOf(QWidget *page) const;
 
@@ -262,6 +266,14 @@ private:
     QWidget *selectedPage_ = nullptr;
 
     TabHistory tabHistory_;
+
+    struct ClosedTab {
+        TabDescriptor tab;
+        std::optional<TabGroupSnapshot> group;
+        QByteArray groupIcon;
+        int position = 0;
+    };
+    std::deque<ClosedTab> closedTabs_;
 
     std::vector<Button *> customButtons_;
 

@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "common/ChatAppearance.hpp"
 #include "common/ProviderId.hpp"
 #include "util/MultiChannelIndicatorMode.hpp"
 
@@ -91,6 +92,7 @@ struct SplitDescriptor {
 struct SplitNodeDescriptor : SplitDescriptor {
     qreal flexH_ = 1;
     qreal flexV_ = 1;
+    std::optional<ChatAppearance> splitAppearance;
     static SplitNodeDescriptor loadFromJSON(const QJsonObject &root);
 };
 

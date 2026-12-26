@@ -6566,17 +6566,6 @@ void ChannelView::wheelEvent(QWheelEvent *event)
     this->flushAppendedMessageLayout();
 
     auto &scrollbar = *this->scrollBar_;
-    if (!scrollbar.isVisible())
-    {
-        return;
-    }
-
-    const auto &snapshot = this->getMessagesSnapshot();
-    if (snapshot.empty())
-    {
-        return;
-    }
-
     const auto *settings = getSettings();
     const auto *device = event->pointingDevice();
     const bool precisionScroll =
@@ -6593,6 +6582,22 @@ void ChannelView::wheelEvent(QWheelEvent *event)
     const int step = (delta > 0) != settings->reverseChatScrolling.getValue()
                          ? -1
                          : 1;
+    if (this->context_ == Context::None && step < 0 &&
+        event->phase() != Qt::ScrollMomentum &&
+        scrollbar.getDesiredValue() <= scrollbar.getMinimum())
+    {
+        Q_EMIT this->olderMessagesRequested();
+    }
+    if (!scrollbar.isVisible())
+    {
+        return;
+    }
+    const auto &snapshot = this->getMessagesSnapshot();
+    if (snapshot.empty())
+    {
+        return;
+    }
+
     qreal pixelsRemaining = std::abs(delta);
 
     // The scrollbar stores its position in messages and fractions of a

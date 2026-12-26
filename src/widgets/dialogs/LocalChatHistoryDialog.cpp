@@ -4,6 +4,8 @@
 
 #include "widgets/dialogs/LocalChatHistoryDialog.hpp"
 
+#include "util/LocalHistorySearch.hpp"
+
 #include <QComboBox>
 #include <QDate>
 #include <QDialogButtonBox>
@@ -24,9 +26,6 @@
 
 namespace chatterino {
 namespace {
-
-constexpr qint64 MAX_PAGE_BYTES = 64 * 1024;
-constexpr int MAX_PAGE_LINES = 200;
 
 QString twitchLogStem(const QString &channel)
 {
@@ -232,82 +231,23 @@ void LocalChatHistoryDialog::loadPage(qint64 end)
         return;
     }
 
-    const QFileInfo log(QDir(directory).filePath(fileName));
-    QFile file(log.filePath());
-    if (log.isSymLink() || !log.isFile() || !file.open(QIODevice::ReadOnly))
+    const auto page =
+        localhistory::readLogTailPage(QDir(directory).filePath(fileName), end);
+    if (!page.error.isEmpty())
     {
-        this->clearPage(QStringLiteral(
-            "This daily log is no longer available. Refresh the dates."));
+        this->clearPage(page.error);
         return;
     }
-
-    const auto size = file.size();
-    if (end > size)
-    {
-        this->clearPage(QStringLiteral(
-            "The log changed. Refresh to reload the latest page."));
-        return;
-    }
-    end = end < 0 ? size : end;
-    const auto start = std::max<qint64>(0, end - MAX_PAGE_BYTES);
-
-    // Inspect the preceding byte before discarding a partial first line.
-    bool startsOnNewLine = start == 0;
-    if (start > 0 && file.seek(start - 1))
-    {
-        startsOnNewLine = file.read(1) == "\n";
-    }
-    if (!file.seek(start))
-    {
-        this->clearPage(QStringLiteral("Could not open this part of the log."));
-        return;
-    }
-    const QByteArray bytes = file.read(end - start);
-    if (bytes.size() != end - start)
-    {
-        this->clearPage(QStringLiteral(
-            "The log changed or could not be read. Refresh to retry."));
-        return;
-    }
-
-    qsizetype cursor = bytes.size() - (bytes.endsWith('\n') ? 1 : 0);
-    int lines = 0;
-    while (lines < MAX_PAGE_LINES && cursor > 0)
-    {
-        cursor = bytes.lastIndexOf('\n', cursor - 1);
-        if (cursor >= 0)
-        {
-            ++lines;
-        }
-    }
-    qsizetype first = lines == MAX_PAGE_LINES ? cursor + 1 : 0;
-    // A single line exceeding the byte budget cannot be rendered in full.
-    // Keep the earlier cursor advancing across it and mark the omitted text.
-    bool skippedLongLine = false;
-    if (first == 0 && !startsOnNewLine)
-    {
-        const auto delimiter = bytes.indexOf('\n');
-        if (delimiter < 0 || delimiter == bytes.size() - 1)
-        {
-            first = bytes.size();
-            skippedLongLine = true;
-        }
-        else
-        {
-            first = delimiter + 1;
-        }
-    }
-
-    this->pageStart_ = skippedLongLine ? start : start + first;
-    this->pageEnd_ = end;
-    this->messages_->setPlainText(QString::fromUtf8(bytes.mid(first)));
+    this->pageStart_ = page.begin;
+    this->pageEnd_ = page.end;
+    this->messages_->setPlainText(QString::fromUtf8(page.bytes));
     this->messages_->moveCursor(QTextCursor::End);
-    if (skippedLongLine)
+    if (page.skippedLongLine)
     {
         this->status_->setText(
             QStringLiteral("A line exceeds the page limit and was omitted."));
     }
-    else if (bytes.isEmpty())
+    else if (page.bytes.isEmpty())
     {
         this->status_->setText(QStringLiteral("This daily log is empty."));
     }

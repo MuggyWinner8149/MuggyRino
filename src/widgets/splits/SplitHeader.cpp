@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/splits/SplitHeader.hpp"
+#include "util/ModerationHistory.hpp"
 
 #include "Application.hpp"
 #include "common/network/NetworkCommon.hpp"
@@ -1116,7 +1117,7 @@ void SplitHeader::initializeLayout()
         {.dark = ":/buttons/record.svg", .light = ":/buttons/record.svg"}, this,
         {5, 5});
     this->recordingButton_->setObjectName("tabRecordingButton");
-    this->recordingButton_->setAccessibleName("Record tab");
+    this->recordingButton_->enableKeyboardNavigation("Record tab");
     this->recordingButton_->hide();
 
     this->chattersButton_ = new SvgButton(
@@ -1128,6 +1129,8 @@ void SplitHeader::initializeLayout()
 
     this->followButton_ =
         new SvgButton(followButtonSource(false), this, {4, 4});
+    this->followButton_->enableKeyboardNavigation("Follow channel");
+    this->chattersButton_->enableKeyboardNavigation("Chatters");
 
     this->addButton_ = new DrawnButton(DrawnButton::Symbol::Plus,
                                        {
@@ -1138,7 +1141,8 @@ void SplitHeader::initializeLayout()
 
     this->dropdownButton_ =
         new DrawnButton(DrawnButton::Symbol::Kebab, {}, this);
-    this->dropdownButton_->setAccessibleName("Split menu");
+    this->addButton_->enableKeyboardNavigation("Add split");
+    this->dropdownButton_->enableKeyboardNavigation("Split menu", true);
     this->dropdownButton_->setMenuPopupDelay(0);
 
     /// XXX: this never gets disconnected
@@ -1312,6 +1316,16 @@ void SplitHeader::initializeLayout()
     this->setAddButtonVisible(false);
 }
 
+void SplitHeader::setKeyboardFocusReturn(QWidget *target)
+{
+    this->dropdownButton_->setKeyboardFocusReturn(target);
+}
+
+void SplitHeader::focusMenu()
+{
+    this->dropdownButton_->setFocus(Qt::ShortcutFocusReason);
+}
+
 std::unique_ptr<QMenu> SplitHeader::createMainMenu()
 {
     // top level menu
@@ -1401,6 +1415,11 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     menu->addAction("Action availability…", this->split_,
                     [split = this->split_] { showActionAvailability(split); });
     auto *roomTools = menu->addMenu(QStringLiteral("Room tools"));
+    roomTools->addAction(QStringLiteral("Mod action history…"), this->split_,
+                         [split = this->split_] {
+                             moderationhistory::show(split->window(),
+                                                     split->getSelectedChannel());
+                         });
     roomTools->addAction(QStringLiteral("Role preset…"), this->split_,
                          [split = this->split_] { showRoomPreset(split); })
         ->setEnabled(!this->split_->roomPresetKey().isEmpty());

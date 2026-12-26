@@ -139,6 +139,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
 
     virtual void giveFocus(Qt::FocusReason reason);
+    bool focusNextAction();
 
     QString handleSendMessage(const std::vector<QString> &arguments);
     void postMessageSend(const QString &message,

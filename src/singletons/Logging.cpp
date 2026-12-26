@@ -18,6 +18,10 @@ namespace chatterino {
 
 Logging::Logging(Settings &settings)
 {
+    this->flushTimer_.setInterval(50);
+    this->flushTimer_.setSingleShot(true);
+    QObject::connect(&this->flushTimer_, &QTimer::timeout, &this->flushTimer_,
+                     [this] { this->flushPending(); });
 
     std::ignore = settings.loggedChannels.delayedItemsChanged.connect(
         [this, &settings]() {
@@ -31,6 +35,24 @@ Logging::Logging(Settings &settings)
                 this->onlyLogListedChannels.insert(loggedChannel.channelName());
             }
         });
+}
+
+Logging::~Logging()
+{
+    this->flushTimer_.stop();
+    this->flushPending();
+}
+
+void Logging::flushPending()
+{
+    this->threadGuard.guard();
+    for (const auto &[platform, channels] : this->loggingChannels_)
+    {
+        for (const auto &[name, channel] : channels)
+        {
+            channel->flushPending();
+        }
+    }
 }
 
 void Logging::addMessage(const QString &channelName, MessagePtr message,
@@ -56,27 +78,15 @@ void Logging::addMessage(const QString &channelName, MessagePtr message,
         }
     }
 
-    auto platIt = this->loggingChannels_.find(platformName);
-    if (platIt == this->loggingChannels_.end())
+    auto &entry = this->loggingChannels_[platformName][channelName];
+    if (!entry)
     {
-        auto *channel = new LoggingChannel(channelName, platformName);
-        channel->addMessage(message, streamID);
-        auto map = std::map<QString, std::unique_ptr<LoggingChannel>>();
-        this->loggingChannels_[platformName] = std::move(map);
-        auto &ref = this->loggingChannels_.at(platformName);
-        ref.emplace(channelName, channel);
-        return;
+        entry.reset(new LoggingChannel(channelName, platformName));
     }
-    auto chanIt = platIt->second.find(channelName);
-    if (chanIt == platIt->second.end())
+    entry->addMessage(message, streamID);
+    if (!this->flushTimer_.isActive())
     {
-        auto *channel = new LoggingChannel(channelName, platformName);
-        channel->addMessage(message, streamID);
-        platIt->second.emplace(channelName, channel);
-    }
-    else
-    {
-        chanIt->second->addMessage(message, streamID);
+        this->flushTimer_.start();
     }
 }
 

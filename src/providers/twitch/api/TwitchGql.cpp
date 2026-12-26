@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "providers/twitch/api/TwitchGql.hpp"
+#include "util/ModerationHistory.hpp"
 
 #include "common/network/NetworkRequest.hpp"
 #include "common/network/NetworkResult.hpp"
@@ -2374,6 +2375,10 @@ void TwitchGql::banUserFromChatRoom(
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Ban"), channelId,
+                                           oauthToken),
+        successCallback, failureCallback);
     const auto normalizedChannelId = channelId.trimmed();
     const auto normalizedTarget = targetLogin.trimmed().toLower();
     if (normalizedChannelId.isEmpty() || normalizedTarget.isEmpty())
@@ -2459,6 +2464,10 @@ void TwitchGql::unbanUserFromChatRoom(
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Remove ban"), channelId,
+                                           oauthToken),
+        successCallback, failureCallback);
     const auto normalizedChannelId = channelId.trimmed();
     const auto normalizedTarget = targetLogin.trimmed().toLower();
     if (normalizedChannelId.isEmpty() || normalizedTarget.isEmpty())
@@ -3575,6 +3584,10 @@ void TwitchGql::createModeratorComment(
     std::function<void(GqlModeratorComment)> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Add moderator comment"),
+                                           channelId, oauthToken),
+        successCallback, failureCallback);
     static const char *query = R"(
         mutation MoltorinoCreateModeratorComment(
             $input: CreateModeratorCommentInput!
@@ -3641,6 +3654,10 @@ void TwitchGql::deleteModeratorComment(
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Remove moderator comment"),
+                                           channelId, oauthToken),
+        successCallback, failureCallback);
     static const char *query = R"(
         mutation MoltorinoDeleteModeratorComment(
             $input: DeleteModeratorCommentInput!
@@ -3693,10 +3710,17 @@ void TwitchGql::deleteModeratorComment(
 }
 
 void TwitchGql::resolveUnbanRequest(
-    const QString &requestId, bool approve, const QString &moderatorNote,
+    const QString &channelId, const QString &requestId, bool approve,
+    const QString &moderatorNote,
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(
+            approve ? QStringLiteral("Approve unban request")
+                    : QStringLiteral("Deny unban request"),
+            channelId, oauthToken),
+        successCallback, failureCallback);
     const auto normalizedRequestId = requestId.trimmed();
     if (normalizedRequestId.isEmpty())
     {
@@ -5379,6 +5403,10 @@ void TwitchGql::assignLeadModerator(
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Add lead moderator"),
+                                           channelId, oauthToken),
+        successCallback, failureCallback);
     runTvRoleMutation(
         "AssignChannelRole",
         "2d373c90d0d0e6d4fe771bc6136febe6a148eb3d5700d2a0575883a043fbd581",
@@ -5392,6 +5420,10 @@ void TwitchGql::unassignLeadModerator(
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Remove lead moderator"),
+                                           channelId, oauthToken),
+        successCallback, failureCallback);
     runTvRoleMutation(
         "UnassignChannelRole",
         "5edbf17877acdb91e65243b5148cfd15b98adc6d8f980492dcde9a7f2e8255e2",
@@ -5406,6 +5438,10 @@ void TwitchGql::addEditorUser(
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Add editor"),
+                                           channelId, oauthToken),
+        successCallback, failureCallback);
     runTvRoleMutation(
         "AddEditorUser",
         "3b52bf904ff9ce1b000ac2358080f538fbd1972c1869804f0d0f345d1a56676c",
@@ -5419,6 +5455,10 @@ void TwitchGql::removeEditorUser(
     const QString &oauthToken, std::function<void()> successCallback,
     std::function<void(const QString &)> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitchWithToken(QStringLiteral("Remove editor"),
+                                           channelId, oauthToken),
+        successCallback, failureCallback);
     runTvRoleMutation(
         "RemoveEditorUser",
         "4699d38183050854dba547d07e340e72bf1f04578f1037a38a1189fa1827790f",

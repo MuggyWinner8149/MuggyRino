@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "providers/twitch/TwitchAccount.hpp"
+#include "providers/twitch/TwitchChannel.hpp"
+#include "util/ModerationHistory.hpp"
 
 #include "Application.hpp"
 #include "common/Channel.hpp"
@@ -249,12 +251,17 @@ const std::unordered_set<QString> &TwitchAccount::blockedUserLogins() const
 
 void TwitchAccount::autoModAllow(const QString &msgID, ChannelPtr channel) const
 {
+    const auto room = std::dynamic_pointer_cast<TwitchChannel>(channel);
+    const auto history = moderationhistory::twitch(
+        QStringLiteral("Approve AutoMod message"),
+        room ? room->roomId() : QString{}, this->getUserId());
     getHelix()->manageAutoModMessages(
         this->getUserId(), msgID, "ALLOW",
-        [] {
-
+        [history] {
+            moderationhistory::record(history, true);
         },
-        [channel](auto error) {
+        [channel, history](auto error) {
+            moderationhistory::record(history, false);
 
             QString errorMessage("Failed to allow AutoMod message - ");
 
@@ -294,12 +301,17 @@ void TwitchAccount::autoModAllow(const QString &msgID, ChannelPtr channel) const
 
 void TwitchAccount::autoModDeny(const QString &msgID, ChannelPtr channel) const
 {
+    const auto room = std::dynamic_pointer_cast<TwitchChannel>(channel);
+    const auto history = moderationhistory::twitch(
+        QStringLiteral("Deny AutoMod message"),
+        room ? room->roomId() : QString{}, this->getUserId());
     getHelix()->manageAutoModMessages(
         this->getUserId(), msgID, "DENY",
-        [] {
-
+        [history] {
+            moderationhistory::record(history, true);
         },
-        [channel](auto error) {
+        [channel, history](auto error) {
+            moderationhistory::record(history, false);
 
             QString errorMessage("Failed to deny AutoMod message - ");
 

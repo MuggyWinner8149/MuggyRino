@@ -1370,6 +1370,26 @@ QString legacyToken()
     return normalizeToken(getSettings()->customPinAuthToken.getValue());
 }
 
+QString accountNameForToken(const QString &token)
+{
+    const auto normalized = normalizeToken(token);
+    if (normalized.isEmpty())
+    {
+        return {};
+    }
+    if (const auto saved = validAccountForToken(accounts(), normalized))
+    {
+        return saved->login.isEmpty() ? saved->userId : saved->login;
+    }
+    const auto current = getApp()->getAccounts()->twitch.getCurrent();
+    if (current && !current->isAnon() &&
+        normalizeToken(current->getOAuthToken()) == normalized)
+    {
+        return current->getUserName();
+    }
+    return {};
+}
+
 bool hasConfiguredAuth()
 {
     const auto saved = accounts();

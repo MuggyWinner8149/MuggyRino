@@ -12,6 +12,7 @@
 #include "singletons/Theme.hpp"
 #include "util/Clipboard.hpp"
 #include "util/CustomMessageActions.hpp"
+#include "util/ModerationHistory.hpp"
 #include "util/PaletteFavorites.hpp"
 #include "util/PowerCommands.hpp"
 #include "widgets/dialogs/ChatTriageTools.hpp"
@@ -176,6 +177,11 @@ std::vector<PaletteEntry> builtInTools(const CommandContext &context)
          },
          {},
          true},
+        {u"builtin:moderation-history"_s, u"Mod action history"_s,
+         u"Review your recent moderation actions and results."_s,
+         [context] {
+             moderationhistory::show(context.window);
+         }},
         {u"builtin:catch-up-across-rooms"_s, u"Catch up across rooms"_s,
          u"Review unread chat in an open creator group."_s,
          [context] {

@@ -881,6 +881,8 @@ set(SOURCE_FILES
         util/PowerCommands.hpp
         util/LocalHistorySearch.cpp
         util/LocalHistorySearch.hpp
+        util/ModerationHistory.cpp
+        util/ModerationHistory.hpp
         util/PaletteFavorites.cpp
         util/PaletteFavorites.hpp
         util/SavedChatDrafts.cpp
@@ -1258,6 +1260,8 @@ set(SOURCE_FILES
         widgets/splits/Split.hpp
         widgets/splits/SplitChatStatus.cpp
         widgets/splits/SplitChatStatus.hpp
+        widgets/splits/RecordedChatView.cpp
+        widgets/splits/RecordedChatView.hpp
         widgets/splits/SplitCommon.hpp
         widgets/splits/SplitContainer.cpp
         widgets/splits/SplitContainer.hpp

@@ -7,14 +7,62 @@
 #include "singletons/Theme.hpp"
 #include "util/FunctionEventFilter.hpp"
 
+#include <QAccessibleWidget>
 #include <QApplication>
 #include <QDebug>
+#include <QKeyEvent>
 #include <QMimeData>
 #include <QPainter>
 #include <QPointer>
 #include <QScreen>
 
 namespace chatterino {
+
+class AccessibleButton final : public QAccessibleWidget
+{
+public:
+    explicit AccessibleButton(Button *button)
+        : QAccessibleWidget(button, button->keyboardMenu_
+                                        ? QAccessible::ButtonMenu
+                                        : QAccessible::Button)
+    {
+    }
+
+    static QAccessibleInterface *create(const QString &, QObject *object)
+    {
+        auto *button = qobject_cast<Button *>(object);
+        return button && button->keyboardNavigation_ ? new AccessibleButton(button)
+                                                      : nullptr;
+    }
+
+    QAccessible::State state() const override
+    {
+        auto state = QAccessibleWidget::state();
+        const auto *button = static_cast<const Button *>(this->widget());
+        state.disabled |= !button || !button->enabled();
+        return state;
+    }
+
+    QStringList actionNames() const override
+    {
+        auto actions = QAccessibleWidget::actionNames();
+        actions.append(QAccessibleActionInterface::pressAction());
+        return actions;
+    }
+
+    void doAction(const QString &action) override
+    {
+        if (action == QAccessibleActionInterface::pressAction())
+        {
+            if (auto *button = static_cast<Button *>(this->widget()))
+            {
+                button->activateFromKeyboard();
+            }
+            return;
+        }
+        QAccessibleWidget::doAction(action);
+    }
+};
 
 Button::Button(BaseWidget *parent)
     : BaseWidget(parent)
@@ -35,6 +83,10 @@ bool Button::enabled() const noexcept
 void Button::setEnabled(bool enabled)
 {
     this->enabled_ = enabled;
+    if (this->keyboardNavigation_)
+    {
+        this->setFocusPolicy(enabled ? Qt::TabFocus : Qt::NoFocus);
+    }
 
     this->update();
 }
@@ -132,6 +184,26 @@ void Button::setMenuPopupDelay(int milliseconds)
     this->menuPopupDelayMs_ = milliseconds;
 }
 
+void Button::enableKeyboardNavigation(const QString &name, bool opensMenu,
+                                      QWidget *returnFocus)
+{
+    static const auto factoryInstalled = [] {
+        QAccessible::installFactory(&AccessibleButton::create);
+        return true;
+    }();
+    (void)factoryInstalled;
+    this->keyboardNavigation_ = true;
+    this->keyboardMenu_ = opensMenu;
+    this->keyboardFocusReturn_ = returnFocus;
+    this->setAccessibleName(name);
+    this->setFocusPolicy(this->enabled_ ? Qt::TabFocus : Qt::NoFocus);
+}
+
+void Button::setKeyboardFocusReturn(QWidget *target)
+{
+    this->keyboardFocusReturn_ = target;
+}
+
 void Button::enableDrops(const std::vector<QString> &acceptedDropMimes_)
 {
     this->setAcceptDrops(true);
@@ -162,6 +234,11 @@ void Button::paintEvent(QPaintEvent * )
 {
     QPainter painter(this);
     this->paintButton(painter);
+    if (this->keyboardNavigation_ && this->hasFocus())
+    {
+        painter.setPen(QPen(this->palette().color(QPalette::Highlight), 2));
+        painter.drawRect(this->rect().adjusted(1, 1, -2, -2));
+    }
 }
 
 void Button::invalidateContent()
@@ -310,6 +387,82 @@ void Button::mouseReleaseEvent(QMouseEvent *event)
 
         this->clicked(event->button());
     }
+}
+
+void Button::keyPressEvent(QKeyEvent *event)
+{
+    const auto key = event->key();
+    if (this->keyboardNavigation_ &&
+        (key == Qt::Key_Space || key == Qt::Key_Return || key == Qt::Key_Enter))
+    {
+        event->accept();
+        if (!event->isAutoRepeat())
+        {
+            this->activateFromKeyboard();
+        }
+        return;
+    }
+    BaseWidget::keyPressEvent(event);
+}
+
+void Button::activateFromKeyboard()
+{
+    if (!this->enabled_ || !this->isEnabled() || this->menuVisible_)
+    {
+        return;
+    }
+    const QPointer<Button> self(this);
+    this->leftMousePress();
+    if (!self)
+    {
+        return;
+    }
+    if (this->menu_)
+    {
+        this->restoreFocusAfterMenu(*this->menu_);
+        this->showMenu();
+        return;
+    }
+    this->leftClicked();
+    if (self)
+    {
+        this->clicked(Qt::LeftButton);
+    }
+    if (self && this->keyboardMenu_)
+    {
+        if (auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget()))
+        {
+            this->restoreFocusAfterMenu(*popup);
+        }
+    }
+}
+
+void Button::restoreFocusAfterMenu(QMenu &menu)
+{
+    const auto target = this->keyboardFocusReturn_;
+    if (!target)
+    {
+        return;
+    }
+    const QPointer<Button> source(this);
+    connect(&menu, &QMenu::aboutToHide, &menu, [source, target] {
+        if (!target)
+        {
+            return;
+        }
+        QTimer::singleShot(0, target.data(), [source, target] {
+            const auto *focused = QApplication::focusWidget();
+            const auto *active = QApplication::activeWindow();
+            if (target && target->isVisible() &&
+                (!active || target->window() == active) &&
+                !QApplication::activePopupWidget() &&
+                (!focused || !focused->isVisible() || focused == source.data() ||
+                 focused == target->window()))
+            {
+                target->setFocus(Qt::OtherFocusReason);
+            }
+        });
+    }, Qt::SingleShotConnection);
 }
 
 void Button::mouseMoveEvent(QMouseEvent *event)

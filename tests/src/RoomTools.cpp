@@ -11,6 +11,8 @@
 #include "mocks/TwitchIrcServer.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
+#include "util/LocalHistorySearch.hpp"
+#include "util/ModerationHistory.hpp"
 #include "widgets/dialogs/ChatTriageTools.hpp"
 #include "widgets/dialogs/RoomToolsDialog.hpp"
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
@@ -23,8 +25,12 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QEvent>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
@@ -128,6 +134,105 @@ QPushButton *namedButton(QWidget &parent, const QString &text)
 }
 
 }  // namespace
+
+TEST(RoomToolsTest, RecordedChatPagesStopAtLiveMessagesAndStayInTheirRoom)
+{
+    const QTemporaryDir logs;
+    ASSERT_TRUE(logs.isValid());
+    const auto writeLog = [&](const QString &folder, const QString &name,
+                              const QByteArray &bytes) {
+        ASSERT_TRUE(QDir(logs.path()).mkpath(folder));
+        QFile file(logs.filePath(folder + u'/' + name));
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write(bytes), bytes.size());
+    };
+    const QString room = QStringLiteral("Twitch/Channels/fixture");
+    writeLog(room, QStringLiteral("fixture-2026-12-24.log"),
+             "[21:00:00] alice: older\n");
+    QByteArray history = "# Start logging at 2026-12-25 00:00:00 UTC\n";
+    for (int i = 0; i < 205; ++i)
+    {
+        history += "[10:00:00] alice: archived " + QByteArray::number(i) + '\n';
+    }
+    history += "a line without a timestamp\n";
+    history += "[11:00:00] alice: earliest live\n";
+    history += "[11:01:00] bob: later live\n";
+    writeLog(room, QStringLiteral("fixture-2026-12-25.log"), history);
+    writeLog(QStringLiteral("Twitch/Channels/fixture2"),
+             QStringLiteral("fixture2-2026-12-25.log"),
+             "[09:00:00] bob: another room\n");
+
+    const localhistory::Query query{
+        .directory = logs.path(),
+        .channel = QStringLiteral("fixture"),
+        .platform = QStringLiteral("Twitch"),
+        .timestampFormat = QStringLiteral("hh:mm:ss"),
+    };
+    const auto boundary = QDateTime::fromString(
+        QStringLiteral("2026-12-25T11:00:00Z"), Qt::ISODate);
+    const auto recent = localhistory::readEarlierArchivePage(query, boundary, {});
+    EXPECT_TRUE(recent.error.isEmpty());
+    ASSERT_TRUE(recent.earlier);
+    EXPECT_TRUE(recent.skippedUntimedLines);
+    EXPECT_EQ(recent.date, QDate(2026, 12, 25));
+    ASSERT_EQ(recent.lines.size(), 197);
+    EXPECT_EQ(recent.lines.front(), QStringLiteral("[10:00:00] alice: archived 8"));
+    EXPECT_EQ(recent.lines.back(), QStringLiteral("[10:00:00] alice: archived 204"));
+
+    const auto middle =
+        localhistory::readEarlierArchivePage(query, boundary, recent.earlier);
+    ASSERT_TRUE(middle.earlier);
+    EXPECT_EQ(middle.date, recent.date);
+    ASSERT_EQ(middle.lines.size(), 8);
+    EXPECT_EQ(middle.lines.back(), QStringLiteral("[10:00:00] alice: archived 7"));
+    const auto first =
+        localhistory::readEarlierArchivePage(query, boundary, middle.earlier);
+    EXPECT_EQ(first.date, QDate(2026, 12, 24));
+    EXPECT_EQ(first.lines, QStringList{QStringLiteral("[21:00:00] alice: older")});
+    EXPECT_FALSE(first.earlier);
+}
+
+TEST(RoomToolsTest, ModerationHistoryKeepsResultsAndOmitsRequestContents)
+{
+    const QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const auto time = QDateTime::fromString(
+        QStringLiteral("2026-12-26T12:34:56.000Z"), Qt::ISODateWithMs);
+    const moderationhistory::Action action{
+        .directory = directory.path(),
+        .platform = QStringLiteral("Twitch"),
+        .roomID = QStringLiteral("27"),
+        .room = QStringLiteral("fixture_room"),
+        .account = QStringLiteral("fixture_mod"),
+        .verb = QStringLiteral("Timeout"),
+        .time = time,
+    };
+    bool successCalled = false;
+    QString errorText;
+    std::function<void()> success = [&] { successCalled = true; };
+    std::function<void(const QString &)> failure = [&](const auto &error) {
+        errorText = error;
+    };
+    moderationhistory::track(action, success, failure);
+    success();
+    failure(QStringLiteral("private response body"));
+    EXPECT_TRUE(successCalled);
+    EXPECT_EQ(errorText, QStringLiteral("private response body"));
+
+    QFile file(directory.filePath(QStringLiteral("moderation-history.json")));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const auto bytes = file.readAll();
+    const auto rows = QJsonDocument::fromJson(bytes).array();
+    ASSERT_EQ(rows.size(), 2);
+    EXPECT_FALSE(bytes.contains("private response body"));
+    EXPECT_TRUE(rows.at(0).toObject().value("succeeded").toBool());
+    const auto row = rows.at(1).toObject();
+    EXPECT_FALSE(row.value("succeeded").toBool());
+    EXPECT_EQ(row.value("room").toString(), action.room);
+    EXPECT_EQ(row.value("account").toString(), action.account);
+    EXPECT_EQ(row.value("action").toString(), action.verb);
+    EXPECT_EQ(row.value("time").toString(), time.toString(Qt::ISODateWithMs));
+}
 
 TEST(RoomToolsTest, LoadsSafeAppearanceAndShortcutByRoom)
 {

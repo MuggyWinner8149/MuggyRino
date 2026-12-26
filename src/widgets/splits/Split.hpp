@@ -13,6 +13,7 @@
 
 #include <pajlada/signals/signalholder.hpp>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QFont>
 #include <QPointer>
 #include <QSet>
@@ -36,6 +37,7 @@ class ChannelView;
 class SplitHeader;
 class PinnedMessageBanner;
 class AutoModReviewBar;
+class RecordedChatView;
 class PollBanner;
 class PredictionBanner;
 class SplitInput;
@@ -169,6 +171,8 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
+    bool openRecordedChat();
+    void closeRecordedChat();
     SplitHeader *ensureHeader();
     AutoModReviewBar *ensureAutoModReviewBar();
     SplitOverlay *ensureOverlay();
@@ -267,6 +271,8 @@ private:
     PredictionBanner *predictionBanner_{};
     PollBanner *pollBanner_{};
     ChannelView *const view_;
+    RecordedChatView *recordedChat_ = nullptr;
+    QDeadlineTimer recordedChatRetryAfter_;
     AutoModReviewBar *autoModReviewBar_{};
     QString autoModChannelFilter_;
     SplitInput *input_{};

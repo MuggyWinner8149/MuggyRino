@@ -8,6 +8,7 @@
 #include "util/ThreadGuard.hpp"
 
 #include <QString>
+#include <QTimer>
 
 #include <map>
 #include <memory>
@@ -37,6 +38,7 @@ class Logging : public ILogging
 {
 public:
     Logging(Settings &settings);
+    ~Logging() override;
 
     void addMessage(const QString &channelName, MessagePtr message,
                     const QString &platformName,
@@ -46,6 +48,8 @@ public:
                       const QString &platformName) override;
 
 private:
+    void flushPending();
+
     using PlatformName = QString;
     using ChannelName = QString;
     std::map<PlatformName,
@@ -53,6 +57,7 @@ private:
         loggingChannels_;
 
     std::unordered_set<ChannelName> onlyLogListedChannels;
+    QTimer flushTimer_;
     ThreadGuard threadGuard;
 };
 

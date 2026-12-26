@@ -37,6 +37,8 @@ class SplitHeader final : public BaseWidget
     Q_OBJECT
 
 public:
+    void setKeyboardFocusReturn(QWidget *target);
+    void focusMenu();
     explicit SplitHeader(Split *split);
     ~SplitHeader() override;
 

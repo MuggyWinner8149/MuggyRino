@@ -460,7 +460,8 @@ public:
         const QString &oauthToken, std::function<void()> successCallback,
         std::function<void(const QString &)> failureCallback);
     static void resolveUnbanRequest(
-        const QString &requestId, bool approve, const QString &moderatorNote,
+        const QString &channelId, const QString &requestId, bool approve,
+        const QString &moderatorNote,
         const QString &oauthToken, std::function<void()> successCallback,
         std::function<void(const QString &)> failureCallback);
     static void getChannelEditorStatus(

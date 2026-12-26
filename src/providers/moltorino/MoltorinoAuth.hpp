@@ -75,6 +75,7 @@ namespace MoltorinoAuth {
 std::vector<MoltorinoAuthAccount> accounts();
 MoltorinoAuthSummary summary();
 QString legacyToken();
+QString accountNameForToken(const QString &token);
 bool hasConfiguredAuth();
 
 void addOrUpdateToken(

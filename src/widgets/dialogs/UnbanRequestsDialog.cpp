@@ -1862,7 +1862,7 @@ void UnbanRequestsDialog::resolveCurrentRequest(bool approve)
         approve ? QStringLiteral("Unbanning %1...").arg(name)
                 : QStringLiteral("Denying %1's request...").arg(name));
     TwitchGql::resolveUnbanRequest(
-        requestId, approve, note, token,
+        this->channelId_, requestId, approve, note, token,
         [self, requestId, name, approve, authGeneration] {
             if (!self)
             {

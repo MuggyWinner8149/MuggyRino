@@ -47,6 +47,7 @@
 #include <QScopeGuard>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QUuid>
 #include <QWheelEvent>
 #include <QWidget>
@@ -279,6 +280,52 @@ void Notebook::removePage(QWidget *page)
     int removingIndex = this->indexOf(page);
     assert(removingIndex != -1);
 
+    if (const auto *split = dynamic_cast<SplitContainer *>(page))
+    {
+        const auto *tab = this->items_[removingIndex].tab;
+        ClosedTab closed;
+        closed.position = removingIndex;
+        closed.tab.customTitle_ = tab->getCustomTitle();
+        if (tab->hasCustomTabColor())
+        {
+            closed.tab.customTabColor_ = tab->getCustomTabColor().name(QColor::HexArgb);
+        }
+        closed.tab.highlightsEnabled_ = tab->hasHighlightsEnabled();
+        closed.tab.alwaysVisible_ = tab->isAlwaysVisible();
+        closed.tab.groupId_ = tab->groupId();
+        if (!split->getSplits().empty())
+        {
+            closed.tab.rootNode_ = split->buildDescriptor();
+        }
+        if (!closed.tab.groupId_.isEmpty())
+        {
+            const auto groups = this->tabGroups();
+            const auto group = std::ranges::find(groups, closed.tab.groupId_,
+                                                  &TabGroupSnapshot::id);
+            if (group != groups.end())
+            {
+                closed.group = *group;
+                if (group->icon == QStringLiteral("custom"))
+                {
+                    const QFileInfo info(tabGroupIconPath(group->id));
+                    QFile icon(info.filePath());
+                    if (!info.isSymLink() && info.isFile() &&
+                        info.size() <= 512 * 1024 &&
+                        icon.open(QIODevice::ReadOnly))
+                    {
+                        closed.groupIcon = icon.read(512 * 1024);
+                    }
+                }
+            }
+        }
+        constexpr size_t MAX_CLOSED_TABS = 20;
+        if (this->closedTabs_.size() == MAX_CLOSED_TABS)
+        {
+            this->closedTabs_.pop_front();
+        }
+        this->closedTabs_.push_back(std::move(closed));
+    }
+
     if (auto *recordings = getApp()->getChatRecordings())
     {
         recordings->stop(dynamic_cast<SplitContainer *>(page));
@@ -347,6 +394,63 @@ void Notebook::removePage(QWidget *page)
     }
 
     this->performLayout(true);
+}
+
+bool Notebook::reopenClosedTab()
+{
+    if (this->closedTabs_.empty())
+    {
+        return false;
+    }
+
+    auto closed = std::move(this->closedTabs_.back());
+    this->closedTabs_.pop_back();
+    if (closed.group && !this->findTabGroup(closed.group->id))
+    {
+        QTemporaryFile icon(QDir::tempPath() +
+                            QStringLiteral("/muggyrino-tab-XXXXXX.png"));
+        if (!closed.groupIcon.isEmpty() && icon.open() &&
+            icon.write(closed.groupIcon) == closed.groupIcon.size() &&
+            icon.flush())
+        {
+            closed.group->customIconPath = icon.fileName();
+        }
+        this->restoreTabGroup(*closed.group);
+    }
+
+    auto *page = new SplitContainer(this);
+    const int position = std::min(closed.position, this->getPageCount());
+    auto *tab = this->addPageAt(page, position, closed.tab.customTitle_);
+    page->setTab(tab);
+    if (!closed.tab.customTabColor_.isEmpty())
+    {
+        tab->setCustomTabColor(QColor(closed.tab.customTabColor_));
+    }
+    tab->setHighlightsEnabled(closed.tab.highlightsEnabled_);
+    tab->setAlwaysVisible(closed.tab.alwaysVisible_);
+    if (closed.tab.rootNode_)
+    {
+        page->applyFromDescriptor(*closed.tab.rootNode_);
+    }
+    if (!closed.tab.groupId_.isEmpty())
+    {
+        this->restorePageTabGroup(page, closed.tab.groupId_,
+                                  tab->ungroupedIndex());
+        this->finishRestoringTabGroups();
+    }
+    this->select(page);
+    return true;
+}
+
+void Notebook::addReopenClosedTabAction(QMenu &menu)
+{
+    auto *action = menu.addAction(QStringLiteral("Undo Close Tab"), this,
+                                  &Notebook::reopenClosedTab);
+    const auto refresh = [this, action] {
+        action->setVisible(!this->closedTabs_.empty());
+    };
+    refresh();
+    connect(&menu, &QMenu::aboutToShow, action, refresh);
 }
 
 void Notebook::duplicatePage(QWidget *page)
@@ -3437,6 +3541,7 @@ void SplitNotebook::addNotebookActionsToMenu(QMenu *menu,
 {
     Notebook::addNotebookActionsToMenu(menu, includeNewGroupAction);
 
+    this->addReopenClosedTabAction(*menu);
     if (auto *window = qobject_cast<Window *>(this->window()))
     {
         window->addReopenClosedChatAction(*menu);

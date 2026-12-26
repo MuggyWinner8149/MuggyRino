@@ -907,7 +907,9 @@ NodeDescriptor SplitContainer::buildDescriptorRecursively(
     if (currentNode->type_ == Node::Type::Split)
     {
         return SplitNodeDescriptor{describeSplit(*currentNode->split_),
-                                   currentNode->flexH_, currentNode->flexV_};
+                                   currentNode->flexH_, currentNode->flexV_,
+                                   currentNode->split_->appearanceAtScope(
+                                       ChatAppearanceScope::Split)};
     }
 
     ContainerNodeDescriptor descriptor;
@@ -943,6 +945,11 @@ void SplitContainer::applyFromDescriptorRecursively(
         split->setModerationMode(splitNode.moderationMode_);
         split->setFilters(splitNode.filters_);
         split->setCheckSpellingOverride(splitNode.spellCheckOverride);
+        if (splitNode.splitAppearance)
+        {
+            split->setAppearanceAtScope(ChatAppearanceScope::Split,
+                                        *splitNode.splitAppearance, false);
+        }
 
         this->insertSplit(split);
 
@@ -980,6 +987,12 @@ void SplitContainer::applyFromDescriptorRecursively(
                 split->setAutoModChannelFilter(splitNode.autoModChannelFilter_);
                 split->setModerationMode(splitNode.moderationMode_);
                 split->setCheckSpellingOverride(splitNode.spellCheckOverride);
+                if (splitNode.splitAppearance)
+                {
+                    split->setAppearanceAtScope(ChatAppearanceScope::Split,
+                                                *splitNode.splitAppearance,
+                                                false);
+                }
 
                 auto node = std::make_shared<Node>();
                 node->parent_ = baseNode;

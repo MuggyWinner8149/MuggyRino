@@ -477,6 +477,150 @@ void scanFile(const LogFile &entry, const Query &query, qint64 &available,
 
 }  // namespace
 
+LogTailPage readLogTailPage(const QString &path, qint64 end)
+{
+    constexpr qint64 MAX_PAGE_BYTES = 64 * 1024;
+    constexpr int MAX_PAGE_LINES = 200;
+    LogTailPage page;
+    const QFileInfo info(path);
+    QFile file(path);
+    if (info.isSymLink() || !info.isFile() || !file.open(QIODevice::ReadOnly))
+    {
+        page.error = QStringLiteral("This daily log is no longer available.");
+        return page;
+    }
+    const auto size = file.size();
+    if (end > size)
+    {
+        page.error = QStringLiteral("The log changed. Refresh to reload it.");
+        return page;
+    }
+    end = end < 0 ? size : end;
+    const auto start = std::max<qint64>(0, end - MAX_PAGE_BYTES);
+    const bool startsOnNewLine =
+        start == 0 || (file.seek(start - 1) && file.read(1) == "\n");
+    if (!file.seek(start))
+    {
+        page.error = QStringLiteral("Could not open this part of the log.");
+        return page;
+    }
+    const auto bytes = file.read(end - start);
+    if (bytes.size() != end - start)
+    {
+        page.error = QStringLiteral("The log changed or could not be read.");
+        return page;
+    }
+
+    auto offset = bytes.size() - (bytes.endsWith('\n') ? 1 : 0);
+    int lines = 0;
+    while (lines < MAX_PAGE_LINES && offset > 0)
+    {
+        offset = bytes.lastIndexOf('\n', offset - 1);
+        lines += offset >= 0;
+    }
+    qsizetype first = lines == MAX_PAGE_LINES ? offset + 1 : 0;
+    if (first == 0 && !startsOnNewLine)
+    {
+        const auto delimiter = bytes.indexOf('\n');
+        page.skippedLongLine = delimiter < 0 || delimiter == bytes.size() - 1;
+        first = page.skippedLongLine ? bytes.size() : delimiter + 1;
+    }
+    page.begin = page.skippedLongLine ? start : start + first;
+    page.end = end;
+    page.bytes = bytes.mid(first);
+    return page;
+}
+
+ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
+                                   std::optional<ArchiveCursor> cursor)
+{
+    ArchivePage page;
+    if (!isDirectory(query.directory) || query.channel.isEmpty() ||
+        query.platform.isEmpty())
+    {
+        return page;
+    }
+    query.exactChannel = true;
+    query.from = QDate(1970, 1, 1);
+    query.through = cursor ? cursor->date : oldestLive.isValid()
+                                             ? oldestLive.date()
+                                             : QDate::currentDate();
+    QElapsedTimer clock;
+    clock.start();
+    Result scan;
+    const std::atomic_bool cancel{false};
+    auto logs = findLogs(query, cancel, clock, scan);
+    std::ranges::sort(logs, [](const LogFile &a, const LogFile &b) {
+        return a.date != b.date ? a.date > b.date : a.path < b.path;
+    });
+
+    constexpr int MAX_BLOCKS_PER_REQUEST = 8;
+    int blocks = 0;
+    for (auto it = logs.begin(); it != logs.end(); ++it)
+    {
+        const auto &entry = *it;
+        auto end = cursor && entry.date == cursor->date ? cursor->end : -1;
+        const auto nextLog = std::next(it);
+        while (end != 0)
+        {
+            if (++blocks > MAX_BLOCKS_PER_REQUEST)
+            {
+                page.earlier = ArchiveCursor{entry.date, end};
+                return page;
+            }
+            const auto tail = readLogTailPage(entry.path, end);
+            if (!tail.error.isEmpty())
+            {
+                page.error = tail.error;
+                break;
+            }
+            for (auto line : QString::fromUtf8(tail.bytes)
+                                 .split(u'\n', Qt::SkipEmptyParts))
+            {
+                if (line.endsWith(u'\r'))
+                {
+                    line.chop(1);
+                }
+                if (line.startsWith(u"# Start logging at ") ||
+                    line.startsWith(u"# Stop logging at "))
+                {
+                    continue;
+                }
+                if (oldestLive.isValid() && entry.date == oldestLive.date())
+                {
+                    auto parsed = parseLine(entry, line);
+                    readClock(parsed, query.timestampFormat);
+                    if (!parsed.time.isValid())
+                    {
+                        page.skippedUntimedLines = true;
+                        continue;
+                    }
+                    if (parsed.time >= oldestLive.time())
+                    {
+                        continue;
+                    }
+                }
+                page.lines.append(std::move(line));
+            }
+            end = tail.begin;
+            if (!page.lines.empty())
+            {
+                page.date = entry.date;
+                if (end > 0)
+                {
+                    page.earlier = ArchiveCursor{entry.date, end};
+                }
+                else if (nextLog != logs.end())
+                {
+                    page.earlier = ArchiveCursor{nextLog->date, -1};
+                }
+                return page;
+            }
+        }
+    }
+    return page;
+}
+
 Result search(const Query &query, const std::atomic_bool &cancel,
               const Evaluator &evaluate)
 {

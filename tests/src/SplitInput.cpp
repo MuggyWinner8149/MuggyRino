@@ -30,6 +30,7 @@
 #include "widgets/helper/ResizingTextEdit.hpp"
 #include "widgets/helper/SettingsDialogTab.hpp"
 #include "widgets/Notebook.hpp"
+#include "widgets/helper/NotebookTab.hpp"
 #include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/SettingsPage.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
@@ -39,6 +40,7 @@
 #include "widgets/splits/SplitHeader.hpp"
 #include "widgets/Window.hpp"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
@@ -50,6 +52,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -299,6 +302,140 @@ TEST(ReopenClosedChatTest, KeepsMixedChatDestinationsAndReadOnlyMode)
     EXPECT_EQ(restored->indicatorMode(), MultiChannelIndicatorMode::None);
     EXPECT_TRUE(restored->channels()[0].spec().anonymous);
     EXPECT_EQ(restored->channels()[1].channel->getName(), u"fixture_two"_s);
+}
+
+TEST(ReopenClosedChatTest, ReopensAllSplitsInTheirOriginalTabGroup)
+{
+    ReopenChatApplication app;
+    Window window(WindowType::Popup, nullptr);
+    auto &notebook = window.getNotebook();
+    auto *before = notebook.addPage(false);
+    auto *origin = notebook.addPage(true);
+    auto *after = notebook.addPage(false);
+    origin->getTab()->setCustomTitle(u"Fixture tab"_s);
+    auto group = Notebook::TabGroupSnapshot{.id = u"undo-fixture"_s,
+                                            .name = u"Fixture group"_s,
+                                            .muted = true};
+    notebook.restoreTabGroup(group);
+    notebook.restorePageTabGroup(origin, group.id);
+    notebook.finishRestoringTabGroups();
+    const auto position = notebook.indexOf(origin);
+    auto *first = origin->appendNewSplit(false);
+    first->setChannel(
+        app.getTwitch()->getOrAddAnonymousChannel(u"fixture_first"_s));
+    const auto filter = std::make_shared<FilterRecord>(
+        u"Fixture filter"_s, u"channel.name == \"fixture_first\""_s);
+    app.settings.filterRecords.append(filter);
+    first->setFilters({filter->getId()});
+    const ChatAppearance appearance{.textSize = 130, .iconSize = 120};
+    first->setAppearanceAtScope(ChatAppearanceScope::Split, appearance);
+    auto *second = new Split(origin);
+    origin->insertSplit(second, {.relativeSplit = first,
+                                 .direction = SplitDirection::Below});
+    second->setChannel(
+        app.getTwitch()->getOrAddAnonymousChannel(u"fixture_second"_s));
+    second->setCheckSpellingOverride(false);
+
+    notebook.removePage(origin);
+    EXPECT_TRUE(notebook.tabGroups().empty());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QMenu menu;
+    notebook.addReopenClosedTabAction(menu);
+    ASSERT_TRUE(menu.actions().front()->isVisible());
+    menu.actions().front()->trigger();
+
+    auto *restored = qobject_cast<SplitContainer *>(notebook.getSelectedPage());
+    ASSERT_NE(restored, nullptr);
+    EXPECT_EQ(notebook.indexOf(restored), position);
+    EXPECT_GE(notebook.indexOf(before), 0);
+    EXPECT_GE(notebook.indexOf(after), 0);
+    EXPECT_EQ(restored->getTab()->getCustomTitle(), u"Fixture tab"_s);
+    EXPECT_EQ(notebook.pageTabGroup(restored), group.id);
+    ASSERT_EQ(notebook.tabGroups().size(), 1);
+    EXPECT_EQ(notebook.tabGroups().front().name, group.name);
+    EXPECT_TRUE(notebook.tabGroups().front().muted);
+
+    const auto descriptor = restored->buildDescriptor();
+    const auto *tree = std::get_if<ContainerNodeDescriptor>(&descriptor);
+    ASSERT_NE(tree, nullptr);
+    EXPECT_TRUE(tree->vertical_);
+    const auto splits = restored->getSplits();
+    ASSERT_EQ(splits.size(), 2);
+    for (const auto *split : splits)
+    {
+        const auto channel =
+            std::dynamic_pointer_cast<TwitchChannel>(split->getChannel());
+        ASSERT_NE(channel, nullptr);
+        EXPECT_TRUE(channel->isAnonymous());
+    }
+    EXPECT_EQ(splits[0]->getChannel()->getName(), u"fixture_first"_s);
+    EXPECT_EQ(splits[0]->getFilters(), QList<QUuid>{filter->getId()});
+    EXPECT_EQ(splits[0]->appearanceAtScope(ChatAppearanceScope::Split),
+              appearance);
+    EXPECT_EQ(splits[1]->getChannel()->getName(), u"fixture_second"_s);
+    EXPECT_EQ(splits[1]->checkSpellingOverride(), std::optional{false});
+    Q_EMIT menu.aboutToShow();
+    EXPECT_FALSE(menu.actions().front()->isVisible());
+}
+
+TEST(SplitInputTest, KeyboardButtonsExposeTheirNameAndRespectDisabledState)
+{
+    MockApplication app;
+    BaseWidget parent;
+    DrawnButton button(DrawnButton::Symbol::Kebab, {}, &parent);
+    button.enableKeyboardNavigation(u"Chat actions"_s);
+    int activations = 0;
+    QObject::connect(&button, &Button::leftClicked, &parent,
+                     [&] { ++activations; });
+    const auto *accessible = QAccessible::queryAccessibleInterface(&button);
+    ASSERT_NE(accessible, nullptr);
+    EXPECT_EQ(accessible->role(), QAccessible::Button);
+    EXPECT_EQ(accessible->text(QAccessible::Name), u"Chat actions"_s);
+    EXPECT_NE(button.focusPolicy(), Qt::NoFocus);
+
+    for (const int key : {Qt::Key_Space, Qt::Key_Return})
+    {
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+        QCoreApplication::sendEvent(&button, &press);
+        QCoreApplication::sendEvent(&button, &release);
+    }
+    EXPECT_EQ(activations, 2);
+    button.setEnabled(false);
+    EXPECT_EQ(button.focusPolicy(), Qt::NoFocus);
+    EXPECT_TRUE(accessible->state().disabled);
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QCoreApplication::sendEvent(&button, &press);
+    EXPECT_EQ(activations, 2);
+}
+
+TEST(SplitInputTest, KeyboardMenuOpensAndReturnsFocus)
+{
+    MockApplication app;
+    BaseWidget parent;
+    QLineEdit editor(&parent);
+    DrawnButton button(DrawnButton::Symbol::Kebab, {}, &parent);
+    button.move(10, 40);
+    button.resize(30, 25);
+    button.enableKeyboardNavigation(u"Chat actions"_s, true, &editor);
+    auto menu = std::make_unique<QMenu>();
+    menu->addAction(u"Featured Tools"_s);
+    button.setMenu(std::move(menu));
+    parent.show();
+    parent.activateWindow();
+    button.setFocus(Qt::ShortcutFocusReason);
+    QCoreApplication::processEvents();
+
+    QKeyEvent open(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QCoreApplication::sendEvent(&button, &open);
+    QCoreApplication::processEvents();
+    ASSERT_TRUE(button.menu()->isVisible());
+
+    QKeyEvent close(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QCoreApplication::sendEvent(button.menu(), &close);
+    QCoreApplication::processEvents();
+    EXPECT_FALSE(button.menu()->isVisible());
+    EXPECT_EQ(parent.focusWidget(), &editor);
 }
 
 TEST(SplitInputTest, SavedDraftMenuRequiresARegularSignedInRoom)

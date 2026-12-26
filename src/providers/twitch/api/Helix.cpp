@@ -12,6 +12,7 @@
 #include "common/QLogging.hpp"
 #include "singletons/Settings.hpp"
 #include "util/CancellationToken.hpp"
+#include "util/ModerationHistory.hpp"
 #include "util/QMagicEnum.hpp"
 
 #include <magic_enum/magic_enum.hpp>
@@ -1099,6 +1100,10 @@ void Helix::deleteChatMessages(
     ResultCallback<> successCallback,
     FailureCallback<HelixDeleteChatMessagesError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(messageID.isEmpty() ? QStringLiteral("Clear chat") : QStringLiteral("Delete chat message"), broadcasterID,
+                                   moderatorID),
+        successCallback, failureCallback);
     using Error = HelixDeleteChatMessagesError;
 
     QUrlQuery urlQuery;
@@ -1184,6 +1189,10 @@ void Helix::addChannelModerator(
     QString broadcasterID, QString userID, ResultCallback<> successCallback,
     FailureCallback<HelixAddChannelModeratorError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(QStringLiteral("Add moderator"), broadcasterID,
+                                   broadcasterID),
+        successCallback, failureCallback);
     using Error = HelixAddChannelModeratorError;
 
     QUrlQuery urlQuery;
@@ -1278,6 +1287,10 @@ void Helix::removeChannelModerator(
     QString broadcasterID, QString userID, ResultCallback<> successCallback,
     FailureCallback<HelixRemoveChannelModeratorError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(QStringLiteral("Remove moderator"), broadcasterID,
+                                   broadcasterID),
+        successCallback, failureCallback);
     using Error = HelixRemoveChannelModeratorError;
 
     QUrlQuery urlQuery;
@@ -1442,6 +1455,10 @@ void Helix::addChannelVIP(
     QString broadcasterID, QString userID, ResultCallback<> successCallback,
     FailureCallback<HelixAddChannelVIPError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(QStringLiteral("Add VIP"), broadcasterID,
+                                   broadcasterID),
+        successCallback, failureCallback);
     using Error = HelixAddChannelVIPError;
 
     QUrlQuery urlQuery;
@@ -1526,6 +1543,10 @@ void Helix::removeChannelVIP(
     QString broadcasterID, QString userID, ResultCallback<> successCallback,
     FailureCallback<HelixRemoveChannelVIPError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(QStringLiteral("Remove VIP"), broadcasterID,
+                                   broadcasterID),
+        successCallback, failureCallback);
     using Error = HelixRemoveChannelVIPError;
 
     QUrlQuery urlQuery;
@@ -1610,6 +1631,10 @@ void Helix::unbanUser(
     ResultCallback<> successCallback,
     FailureCallback<HelixUnbanUserError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(QStringLiteral("Remove ban or timeout"), broadcasterID,
+                                   moderatorID),
+        successCallback, failureCallback);
     using Error = HelixUnbanUserError;
 
     QUrlQuery urlQuery;
@@ -1961,6 +1986,10 @@ void Helix::updateChatSettings(
     ResultCallback<HelixChatSettings> successCallback,
     FailureCallback<HelixUpdateChatSettingsError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(QStringLiteral("Change room settings"), broadcasterID,
+                                   moderatorID),
+        successCallback, failureCallback);
     using Error = HelixUpdateChatSettingsError;
 
     QUrlQuery urlQuery;
@@ -2277,6 +2306,10 @@ void Helix::banUser(QString broadcasterID, QString moderatorID, QString userID,
                     ResultCallback<> successCallback,
                     FailureCallback<HelixBanUserError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(duration ? QStringLiteral("Timeout") : QStringLiteral("Ban"), broadcasterID,
+                                   moderatorID),
+        successCallback, failureCallback);
     using Error = HelixBanUserError;
 
     QUrlQuery urlQuery;
@@ -2388,6 +2421,10 @@ void Helix::warnUser(
     ResultCallback<> successCallback,
     FailureCallback<HelixWarnUserError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(QStringLiteral("Warn chatter"), broadcasterID,
+                                   moderatorID),
+        successCallback, failureCallback);
     using Error = HelixWarnUserError;
 
     QUrlQuery urlQuery;
@@ -3060,6 +3097,10 @@ void Helix::updateShieldMode(
     ResultCallback<HelixShieldModeStatus> successCallback,
     FailureCallback<HelixUpdateShieldModeError, QString> failureCallback)
 {
+    moderationhistory::track(
+        moderationhistory::twitch(isActive ? QStringLiteral("Enable Shield Mode") : QStringLiteral("Disable Shield Mode"), broadcasterID,
+                                   moderatorID),
+        successCallback, failureCallback);
     using Error = HelixUpdateShieldModeError;
 
     QUrlQuery urlQuery;

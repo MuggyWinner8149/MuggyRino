@@ -674,6 +674,11 @@ void Window::addShortcuts()
              this->reopenClosedChat();
              return {};
          }},
+        {"reopenTab",
+         [this](std::vector<QString>) -> QString {
+             this->notebook_->reopenClosedTab();
+             return {};
+         }},
         {"toggleLocalR9K",
          [](std::vector<QString>) -> QString {
              getSettings()->hideSimilar.setValue(!getSettings()->hideSimilar);
@@ -932,6 +937,7 @@ void Window::addMenuBar()
         this->notebook_->selectPreviousTab();
     });
     this->addReopenClosedChatAction(*windowMenu);
+    this->notebook_->addReopenClosedTabAction(*windowMenu);
     windowMenu->addSeparator();
     windowMenu->addAction(QStringLiteral("Command Palette…"), this, [this] {
         showPowerCommandPalette(this);

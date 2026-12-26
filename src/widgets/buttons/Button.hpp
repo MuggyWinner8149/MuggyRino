@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPoint>
+#include <QPointer>
 #include <QTimer>
 #include <QWidget>
 
@@ -20,6 +21,7 @@ namespace chatterino {
 class Button : public BaseWidget
 {
     Q_OBJECT
+    friend class AccessibleButton;
 
     struct ClickEffect {
         double progress = 0.0;
@@ -57,6 +59,9 @@ public:
 
     void setMenu(std::unique_ptr<QMenu> menu);
     void setMenuPopupDelay(int milliseconds);
+    void enableKeyboardNavigation(const QString &name, bool opensMenu = false,
+                                  QWidget *returnFocus = nullptr);
+    void setKeyboardFocusReturn(QWidget *target);
 
     void enableDrops(const std::vector<QString> &acceptedDropMimes_);
 
@@ -99,6 +104,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
 
     void addClickEffect(QPoint position);
 
@@ -109,6 +115,8 @@ protected:
 private:
     void onMouseEffectTimeout();
     void showMenu();
+    void activateFromKeyboard();
+    void restoreFocusAfterMenu(QMenu &menu);
 
     void paintButton(QPainter &painter);
 
@@ -136,6 +144,9 @@ private:
     bool pixmapValid_ = false;
     bool cachePixmap_ = false;
     bool opaqueContent_ = false;
+    bool keyboardNavigation_ = false;
+    bool keyboardMenu_ = false;
+    QPointer<QWidget> keyboardFocusReturn_;
 
     std::vector<QString> acceptedDropMimes;
 };

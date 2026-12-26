@@ -17,6 +17,7 @@
 #include "singletons/Settings.hpp"
 #include "singletons/StreamerMode.hpp"
 #include "util/FormatTime.hpp"
+#include "util/ModerationHistory.hpp"
 #include "util/QStringHash.hpp"
 
 #include <QStringBuilder>
@@ -594,9 +595,13 @@ void AutoModReviewController::performDecision(const QString &key,
     this->countsChanged.invoke();
 
     const auto helixAction = approveAction ? u"ALLOW"_s : u"DENY"_s;
+    const auto history = moderationhistory::twitch(
+        approveAction ? u"Approve AutoMod message"_s : u"Deny AutoMod message"_s,
+        item.broadcasterID, account->getUserId());
     getHelix()->manageAutoModMessages(
         account->getUserId(), item.messageID, helixAction,
-        [this, key, generation, action, account] {
+        [this, key, generation, action, account, history] {
+            moderationhistory::record(history, true);
             auto successIt = this->entries_.find(key);
             if (successIt == this->entries_.end() ||
                 successIt->item.actionGeneration != generation)
@@ -642,7 +647,8 @@ void AutoModReviewController::performDecision(const QString &key,
                                    successItem.moderationReason,
                                    account->getUserId());
         },
-        [this, key, generation, action](HelixAutoModMessageError error) {
+        [this, key, generation, action, history](HelixAutoModMessageError error) {
+            moderationhistory::record(history, false);
             this->handleDecisionFailure(key, generation, action,
                                         error);
         });

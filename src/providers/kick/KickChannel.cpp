@@ -1,4 +1,5 @@
 #include "providers/kick/KickChannel.hpp"
+#include "util/ModerationHistory.hpp"
 
 #include "Application.hpp"
 #include "common/network/NetworkResult.hpp"
@@ -319,8 +320,11 @@ void KickChannel::sendReply(const QString &message, const QString &replyToId)
 
 void KickChannel::deleteMessage(const QString &messageID)
 {
+    const auto history =
+        moderationhistory::kick(u"Delete chat message"_s, this->userID());
     getKickApi()->deleteChatMessage(
-        messageID, [weak = this->weakFromThis()](const auto &res) {
+        messageID, [weak = this->weakFromThis(), history](const auto &res) {
+            moderationhistory::record(history, res.has_value());
             auto self = weak.lock();
             if (!self || res)
             {

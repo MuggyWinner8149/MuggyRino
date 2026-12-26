@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/splits/Split.hpp"
+#include "messages/layouts/MessageLayout.hpp"
 
 #include "widgets/dialogs/RoomToolsDialog.hpp"
 
@@ -41,6 +42,7 @@
 #include "util/QMagicEnum.hpp"
 #include "util/StreamLink.hpp"
 #include "widgets/ChatterListWidget.hpp"
+#include "widgets/buttons/Button.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
 #include "widgets/dialogs/SelectChannelFiltersDialog.hpp"
 #include "widgets/dialogs/UserInfoPopup.hpp"
@@ -56,6 +58,7 @@
 #include "widgets/OverlayWindow.hpp"
 #include "widgets/Scrollbar.hpp"
 #include "widgets/splits/DraggedSplit.hpp"
+#include "widgets/splits/RecordedChatView.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 #include "widgets/splits/SplitHeader.hpp"
 #include "widgets/splits/SplitInput.hpp"
@@ -246,6 +249,8 @@ Split::Split(QWidget *parent)
     this->themeChangedEvent();
 
     this->vbox_->addWidget(this->view_, 1);
+    connect(this->view_, &ChannelView::olderMessagesRequested, this,
+            [this] { this->openRecordedChat(); });
 
     this->signalHolder_.managedConnect(this->channelChanged, [this] {
         this->updateFeaturedMessage();
@@ -524,6 +529,7 @@ SplitInput *Split::ensureInput()
     }
 
     this->input_ = new SplitInput(this);
+    this->ensureHeader()->setKeyboardFocusReturn(this->input_->ui_.textEdit);
     this->applyScaleToLazyChild(this->input_);
     this->input_->setControlIconScale(this->chatControlIconScale());
     this->vbox_->addWidget(this->input_);
@@ -1274,6 +1280,19 @@ void Split::addShortcuts()
              this->deleteFromContainer();
              return "";
          }},
+        {"focusChatControls",
+         [this](const std::vector<QString> &) -> QString {
+             auto *input = this->ensureInput();
+             auto *header = this->ensureHeader();
+             const auto *focused = qobject_cast<Button *>(QApplication::focusWidget());
+             if (!focused ||
+                 (!header->isAncestorOf(focused) && !input->isAncestorOf(focused)) ||
+                 !input->focusNextAction())
+             {
+                 header->focusMenu();
+             }
+             return {};
+         }},
         {"changeChannel",
          [this](const std::vector<QString> &) -> QString {
              this->changeChannel();
@@ -1342,6 +1361,7 @@ void Split::addShortcuts()
          }},
         {"scrollToBottom",
          [this](const std::vector<QString> &) -> QString {
+             this->closeRecordedChat();
              this->getChannelView().getScrollBar().scrollToBottom(
                  getSettings()->enableSmoothScrollingNewMessages.getValue());
              return "";
@@ -1362,10 +1382,20 @@ void Split::addShortcuts()
              }
              const auto &direction = arguments.at(0);
 
+             if (this->recordedChat_ && this->recordedChat_->isVisibleTo(this) &&
+                 (direction == "up" || direction == "down"))
+             {
+                 this->recordedChat_->scrollPage(direction == "up");
+                 return {};
+             }
              auto &scrollbar = this->getChannelView().getScrollBar();
              if (direction == "up")
              {
-                 scrollbar.offset(-scrollbar.getPageSize());
+                 if (scrollbar.getDesiredValue() > scrollbar.getMinimum() ||
+                     !this->openRecordedChat())
+                 {
+                     scrollbar.offset(-scrollbar.getPageSize());
+                 }
              }
              else if (direction == "down")
              {
@@ -2700,8 +2730,113 @@ ChannelPtr Split::getSelectedChannel() const
     return chan;
 }
 
+bool Split::openRecordedChat()
+{
+    if (this->recordedChat_)
+    {
+        return true;
+    }
+    if (!this->recordedChatRetryAfter_.hasExpired())
+    {
+        return false;
+    }
+    const auto channel = this->getChannel();
+    QString platform;
+    switch (channel->getType())
+    {
+        case Channel::Type::Twitch:
+            platform = QStringLiteral("Twitch");
+            break;
+        case Channel::Type::Kick:
+            platform = QStringLiteral("Kick");
+            break;
+        case Channel::Type::YouTube:
+            platform = QStringLiteral("YouTube");
+            break;
+        case Channel::Type::TikTok:
+            platform = QStringLiteral("TikTok");
+            break;
+        default:
+            return false;
+    }
+
+    QDateTime oldest;
+    for (const auto &layout : this->view_->getMessagesSnapshot())
+    {
+        const auto &message = layout->getMessage();
+        const auto &timestamp = message->serverReceivedTime;
+        if (!message->flags.has(MessageFlag::System) && timestamp.isValid() &&
+            (!oldest.isValid() || timestamp < oldest))
+        {
+            oldest = timestamp;
+        }
+    }
+    const auto customLogPath = getSettings()->logPath.getValue();
+    localhistory::Query query;
+    query.directory = customLogPath.isEmpty()
+                          ? getApp()->getPaths().messageLogDirectory
+                          : customLogPath;
+    query.channel = channel->getName();
+    query.platform = std::move(platform);
+    query.timestampFormat = getSettings()->logTimestampFormat.getValue();
+    if (!getSettings()->tryUseTwitchTimestamps.getValue())
+    {
+        oldest = oldest.toLocalTime();
+    }
+    const auto *theme = getTheme();
+    const int textSize = this->effectiveChatAppearance().textSize;
+    const float textScale = textSize > 0 ? textSize / 100.F : 1.F;
+    const auto font = getApp()->getFonts()->getFont(
+        FontStyle::ChatMedium, this->scale() * textScale);
+    this->recordedChat_ = new RecordedChatView(
+        std::move(query), oldest, font, theme->messages.backgrounds.regular,
+        theme->messages.textColors.regular, this);
+    this->recordedChat_->hide();
+    connect(this->recordedChat_, &RecordedChatView::jumpToLive, this, [this] {
+        this->closeRecordedChat();
+        this->view_->jumpToLiveForCommand();
+        this->view_->setFocus(Qt::OtherFocusReason);
+    });
+    this->vbox_->insertWidget(this->vbox_->indexOf(this->view_),
+                              this->recordedChat_, 1);
+    connect(this->recordedChat_, &RecordedChatView::initialPageReady, this,
+            [this, archive = this->recordedChat_](bool hasHistory) {
+                if (archive != this->recordedChat_)
+                {
+                    return;
+                }
+                const auto &scroll = this->view_->getScrollBar();
+                if (!hasHistory || scroll.getDesiredValue() > scroll.getMinimum())
+                {
+                    if (!hasHistory)
+                    {
+                        this->recordedChatRetryAfter_.setRemainingTime(2000);
+                    }
+                    this->closeRecordedChat();
+                    return;
+                }
+                this->view_->hide();
+                archive->show();
+                archive->setFocus(Qt::OtherFocusReason);
+                archive->scrollToNewest();
+            });
+    return true;
+}
+
+void Split::closeRecordedChat()
+{
+    if (auto *archive = std::exchange(this->recordedChat_, nullptr))
+    {
+        archive->hide();
+        archive->deleteLater();
+        this->view_->show();
+    }
+}
+
 void Split::setChannel(IndirectChannel newChannel)
 {
+    this->closeRecordedChat();
+    this->recordedChatRetryAfter_ = {};
     this->channel_ = newChannel;
     auto key = chatAppearanceKey(*newChannel.get()).toStdString();
     if (key != this->appearanceChannelKey_)

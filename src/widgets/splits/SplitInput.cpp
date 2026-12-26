@@ -1305,6 +1305,29 @@ void SplitInput::focusEditor(Qt::FocusReason reason)
     this->giveFocus(reason);
 }
 
+bool SplitInput::focusNextAction()
+{
+    const std::array<Button *, 6> controls{
+        this->ui_.multiChannelDestinationButton, this->ui_.predictionButton,
+        this->ui_.pollButton, this->ui_.outgoingTranslateButton,
+        this->ui_.vanityButton, this->ui_.emoteButton,
+    };
+    const auto current = std::ranges::find(controls, QApplication::focusWidget());
+    for (auto next = current == controls.end() ? controls.begin()
+                                               : std::next(current);
+         next != controls.end(); ++next)
+    {
+        auto *button = *next;
+        if (button && button->enabled() && button->isEnabled() &&
+            button->isVisibleTo(this))
+        {
+            button->setFocus(Qt::ShortcutFocusReason);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool SplitInput::isInHistorySearch() const
 {
     return this->inHistorySearch_;
@@ -2491,6 +2514,20 @@ void SplitInput::initLayout()
                 .light = ":/buttons/emoteDark.svg",
             },
             nullptr, QSize{3, 3});
+
+        auto *composer = this->ui_.textEdit;
+        this->ui_.multiChannelDestinationButton->enableKeyboardNavigation(
+            "Send destination options", true, composer);
+        this->ui_.predictionButton->enableKeyboardNavigation(
+            "Create prediction", false, composer);
+        this->ui_.pollButton->enableKeyboardNavigation("Open poll", false,
+                                                       composer);
+        this->ui_.outgoingTranslateButton->enableKeyboardNavigation(
+            "Outgoing translation", true, composer);
+        this->ui_.vanityButton->enableKeyboardNavigation("Open Vanity", true,
+                                                         composer);
+        this->ui_.emoteButton->enableKeyboardNavigation("Emote picker", true,
+                                                        composer);
 
         box->addStretch(1);
         auto *statusRow = new QHBoxLayout();
