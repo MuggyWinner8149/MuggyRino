@@ -113,7 +113,7 @@ if(BUILD_BENCHMARKS)
 endif()
 
 project(chatterino
-    VERSION 1.0.26
+    VERSION 1.0.27
     DESCRIPTION "MuggyRino chat client"
     HOMEPAGE_URL "https://moltorino.com/"
 )

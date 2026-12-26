@@ -2,13 +2,17 @@
 
 # MuggyRino
 
-A desktop chat app for Twitch, YouTube, Kick, and TikTok. Keep your chats side by side, give each one its own look, and save messages you want to come back to.
+A desktop chat app for Twitch, YouTube, Kick, and TikTok. Open chats side by side, give each its own look, and save messages for later.
 
 Made by **Marvin**. Idea by **MuggyWinner8149**.
 
+[Download MuggyRino](#downloads) · [User guide](README-MuggyRino.md) · [Report a bug](https://github.com/MuggyWinner8149/MuggyRino/issues/new?template=a_make_a_report.yml)
+
+<img src="docs/screenshots/muggyrino-workspace.png" alt="MuggyRino desktop app showing two chat splits in a demo workspace" width="960">
+
 ## Downloads
 
-Pick a download for your system. [Latest release notes](https://github.com/MuggyWinner8149/MuggyRino/releases/latest) · [Older releases](https://github.com/MuggyWinner8149/MuggyRino/releases)
+[Latest release notes](https://github.com/MuggyWinner8149/MuggyRino/releases/latest) · [Older releases](https://github.com/MuggyWinner8149/MuggyRino/releases)
 
 | Platform | Download |
 | --- | --- |
@@ -20,7 +24,7 @@ Pick a download for your system. [Latest release notes](https://github.com/Muggy
 
 On Mac, open the DMG and drag MuggyRino to Applications. macOS may block the preview because it has no Apple notarization. On Windows, run **Setup** or extract the **Portable ZIP** and open `MuggyRino.exe`. Windows may show a publisher warning. On Linux, mark the AppImage executable and open it.
 
-On Windows and Linux, use **Check for updates** in **Settings → MuggyRino → General**. The Mac preview is a manual download from the link above.
+To see the latest release, go to **Settings → MuggyRino → General → Check for updates**. The Mac preview installs manually from its disk image.
 
 [mac-dmg]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-macos-universal-preview.dmg
 [win-x64-setup]: https://github.com/MuggyWinner8149/MuggyRino/releases/latest/download/MuggyRino-windows-x64-setup.exe
@@ -33,12 +37,13 @@ On Windows and Linux, use **Check for updates** in **Settings → MuggyRino → 
 ## A few favorite tools
 
 - Themes, fonts, and adjustable layouts for individual chats.
+- **Reopen closed chat** restores the channel, filters, and read-only mode in the original tab when it’s still open.
 - Saved messages, private notes, and search across chat history you’ve recorded locally.
 - Twitch profile cards with role controls that show the account and channel before a change.
 - A Command Palette for shortcuts, workspace scenes, and chat tools.
 - Hover badges to see their name and source. Choose badge sources, adjust their size, or add a personal image in **Settings → General → Advanced → Visible badges**.
 
-See the [MuggyRino guide](README-MuggyRino.md) for setup and local builds or the [release guide](docs/muggyrino-release-and-backend.md) for package details.
+The [release guide](docs/muggyrino-release-and-backend.md) covers package compatibility and how to verify a download.
 
 MuggyRino builds on [Moltorino by MoltoBenne](https://github.com/EEVA-inc/Moltorino), [Chatterino7](https://github.com/SevenTV/chatterino7), and [Chatterino](https://github.com/Chatterino/chatterino2). See the [MIT license](LICENSE).
 

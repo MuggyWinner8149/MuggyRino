@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "controllers/accounts/AccountController.hpp"
+#include "controllers/filters/FilterRecord.hpp"
 #include "controllers/filters/lang/expressions/UnaryOperation.hpp"
 #include "controllers/filters/lang/Filter.hpp"
 #include "controllers/filters/lang/Types.hpp"
@@ -23,14 +24,78 @@
 #include "providers/twitch/TwitchBadges.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "Test.hpp"
+#include "widgets/settingspages/FiltersPage.hpp"
 
+#include <QApplication>
 #include <QColor>
+#include <QDialog>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QTableView>
+#include <QTimer>
 #include <QVariant>
+
+#include <algorithm>
 
 using namespace Qt::Literals;
 using namespace chatterino;
 using namespace chatterino::filters;
 using chatterino::mock::MockChannel;
+
+TEST(Filters, SettingsButtonsCreateAndRemoveFilters)
+{
+    mock::BaseApplication app;
+    FiltersPage page;
+    auto *table = page.findChild<QTableView *>();
+    ASSERT_NE(table, nullptr);
+    const auto buttons = page.findChildren<QPushButton *>();
+    const auto button = [&buttons](const QString &text) -> QPushButton * {
+        const auto found = std::ranges::find(buttons, text, &QPushButton::text);
+        return found == buttons.end() ? nullptr : *found;
+    };
+    auto *add = button(u"Add"_s);
+    auto *quickAdd = button(u"Quick Add"_s);
+    auto *remove = button(u"Remove"_s);
+    ASSERT_NE(add, nullptr);
+    ASSERT_NE(quickAdd, nullptr);
+    ASSERT_NE(remove, nullptr);
+
+    page.show();
+    const auto originalCount = table->model()->rowCount();
+    quickAdd->click();
+    ASSERT_EQ(table->model()->rowCount(), originalCount + 1);
+    EXPECT_EQ(app.settings.filterRecords.raw().back()->getName(), u"My filter"_s);
+    EXPECT_TRUE(app.settings.filterRecords.raw().back()->valid());
+
+    QTimer::singleShot(0, &page, [] {
+        auto *editor = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        ASSERT_NE(editor, nullptr);
+        const auto fields = editor->findChildren<QLineEdit *>();
+        const auto name = std::ranges::find(
+            fields, u"Filter name"_s, &QLineEdit::placeholderText);
+        if (name == fields.end())
+        {
+            editor->reject();
+            ADD_FAILURE() << "The filter editor did not expose its name field";
+            return;
+        }
+        (*name)->setText(u"Manual test filter"_s);
+        editor->accept();
+    });
+    add->click();
+    ASSERT_EQ(table->model()->rowCount(), originalCount + 2);
+    EXPECT_EQ(app.settings.filterRecords.raw().back()->getName(),
+              u"Manual test filter"_s);
+    EXPECT_TRUE(app.settings.filterRecords.raw().back()->valid());
+
+    table->selectRow(originalCount + 1);
+    remove->click();
+    ASSERT_EQ(table->model()->rowCount(), originalCount + 1);
+    EXPECT_EQ(app.settings.filterRecords.raw().back()->getName(), u"My filter"_s);
+    table->selectRow(originalCount);
+    remove->click();
+    EXPECT_EQ(table->model()->rowCount(), originalCount);
+}
 
 namespace {
 

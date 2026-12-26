@@ -19,12 +19,20 @@ if { [ -n "$sign_identity" ] && [ -z "$notary_profile" ]; } ||
 fi
 test -x "$bundle/Contents/MacOS/MuggyRino"
 
+staging_root="$(mktemp -d)"
+trap 'rm -rf "$staging_root"' EXIT
+qt_sdk="$(qtpaths --query QT_INSTALL_PREFIX)"
+bash "$script_dir/build-muggyrino-cocoa.sh" "$qt_sdk" "$staging_root/qt-cocoa"
+
 plist="$bundle/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string "$deployment_target" "$plist" 2>/dev/null ||
     plutil -insert LSMinimumSystemVersion -string "$deployment_target" "$plist"
 cp "$script_dir/../LICENSE" "$bundle/Contents/Resources/Upstream-LICENSE.txt"
 cp "$runtime/licenses/"*.txt "$bundle/Contents/Resources/"
 macdeployqt "$bundle" "-libpath=$runtime/lib"
+cp "$staging_root/qt-cocoa/build/plugins/platforms/libqcocoa.dylib" \
+    "$bundle/Contents/PlugIns/platforms/"
+cp "$staging_root/qt-cocoa/"Qt-Cocoa-*.txt "$bundle/Contents/Resources/"
 # The app uses only SQLite. Vendor Qt also includes database plugins linked
 # against client libraries that are absent on normal Macs.
 find "$bundle/Contents/PlugIns/sqldrivers" -name '*.dylib' ! -name libqsqlite.dylib -delete
@@ -48,8 +56,8 @@ else
 fi
 codesign --verify --deep --strict "$bundle"
 
-dmg_root="$(mktemp -d)"
-trap 'rm -rf "$dmg_root"' EXIT
+dmg_root="$staging_root/image"
+mkdir "$dmg_root"
 ditto "$bundle" "$dmg_root/MuggyRino.app"
 ln -s /Applications "$dmg_root/Applications"
 hdiutil create -srcfolder "$dmg_root" -volname MuggyRino -fs 'HFS+' -format UDZO "$output"
