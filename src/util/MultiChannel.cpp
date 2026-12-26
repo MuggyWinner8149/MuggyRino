@@ -6,6 +6,7 @@
 #include "providers/kick/KickChatServer.hpp"
 #include "providers/tiktok/TikTokChatServer.hpp"
 #include "providers/twitch/ActivityChannel.hpp"
+#include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/youtube/YouTubeChatServer.hpp"
 #include "util/QCompareTransparent.hpp"
@@ -137,9 +138,11 @@ QDataStream &operator>>(QDataStream &stream, MultiChannel::Spec &spec)
 
 MultiChannel::Spec MultiChannel::ChildChannel::spec() const
 {
+    const auto *twitch = dynamic_cast<const TwitchChannel *>(this->channel.get());
     return {
         .platform = this->platform,
         .name = this->channel->getName(),
+        .anonymous = twitch && twitch->isAnonymous(),
     };
 }
 

@@ -4,56 +4,45 @@
 
 #include "widgets/splits/ClosedSplits.hpp"
 
+#include "debug/AssertInGuiThread.hpp"
+
+#include <deque>
+#include <utility>
+
 namespace chatterino {
+namespace {
 
-std::mutex ClosedSplits::m_;
-std::vector<ClosedSplits::SplitInfo> ClosedSplits::closedSplits_;
+constexpr size_t MAX_CLOSED_SPLITS = 20;
+std::deque<ClosedSplits::SplitInfo> closedSplits;
 
-void ClosedSplits::invalidateTab(NotebookTab *const tab)
+}  // namespace
+
+void ClosedSplits::push(SplitInfo split)
 {
-    std::lock_guard<std::mutex> lk(ClosedSplits::m_);
-    auto it = std::find_if(ClosedSplits::closedSplits_.begin(),
-                           ClosedSplits::closedSplits_.end(),
-                           [tab](const auto &item) -> bool {
-                               return item.tab == tab;
-                           });
-    if (it == ClosedSplits::closedSplits_.end())
+    assertInGuiThread();
+    if (closedSplits.size() == MAX_CLOSED_SPLITS)
     {
-        return;
+        closedSplits.pop_front();
     }
-    it->tab = nullptr;
+    closedSplits.push_back(std::move(split));
 }
 
-void ClosedSplits::push(const SplitInfo &si)
+std::optional<ClosedSplits::SplitInfo> ClosedSplits::pop()
 {
-    std::lock_guard<std::mutex> lk(ClosedSplits::m_);
-    ClosedSplits::closedSplits_.push_back(si);
-}
-
-void ClosedSplits::push(SplitInfo &&si)
-{
-    std::lock_guard<std::mutex> lk(ClosedSplits::m_);
-    ClosedSplits::closedSplits_.push_back(std::move(si));
-}
-
-ClosedSplits::SplitInfo ClosedSplits::pop()
-{
-    std::lock_guard<std::mutex> lk(ClosedSplits::m_);
-    SplitInfo si = std::move(ClosedSplits::closedSplits_.back());
-    ClosedSplits::closedSplits_.pop_back();
-    return si;
+    assertInGuiThread();
+    if (closedSplits.empty())
+    {
+        return std::nullopt;
+    }
+    auto split = std::move(closedSplits.back());
+    closedSplits.pop_back();
+    return split;
 }
 
 bool ClosedSplits::empty()
 {
-    std::lock_guard<std::mutex> lk(ClosedSplits::m_);
-    return ClosedSplits::closedSplits_.empty();
-}
-
-std::size_t ClosedSplits::size()
-{
-    std::lock_guard<std::mutex> lk(ClosedSplits::m_);
-    return ClosedSplits::closedSplits_.size();
+    assertInGuiThread();
+    return closedSplits.empty();
 }
 
 }

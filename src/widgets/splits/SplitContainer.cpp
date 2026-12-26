@@ -35,6 +35,24 @@
 #include <algorithm>
 
 namespace chatterino {
+namespace {
+
+SplitDescriptor describeSplit(Split &split)
+{
+    const auto channel = split.getIndirectChannel();
+    QJsonObject data;
+    WindowManager::encodeChannel(channel, data);
+    SplitDescriptor descriptor;
+    SplitDescriptor::loadFromJSON(descriptor, {}, data);
+    descriptor.copySource = channel.get();
+    descriptor.moderationMode_ = split.getModerationMode();
+    descriptor.autoModChannelFilter_ = split.getAutoModChannelFilter();
+    descriptor.spellCheckOverride = split.checkSpellingOverride();
+    descriptor.filters_ = split.getFilters();
+    return descriptor;
+}
+
+}  // namespace
 
 SplitContainer::SplitContainer(Notebook *parent)
     : BaseWidget(parent)
@@ -287,16 +305,9 @@ void SplitContainer::addSplit(Split *split)
                     this->appendNewSplit(true);
                     break;
 
-                case Split::Action::Delete: {
+                case Split::Action::Delete:
                     this->deleteSplit(split);
-                    auto *tab = this->getTab();
-                    QObject::connect(tab, &QWidget::destroyed, [tab]() mutable {
-                        ClosedSplits::invalidateTab(tab);
-                    });
-                    ClosedSplits::push({split->getChannel()->getName(),
-                                        split->getFilters(), tab});
-                }
-                break;
+                    break;
 
                 case Split::Action::SelectSplitLeft:
                     this->selectNextSplit(SplitDirection::Left);
@@ -401,15 +412,24 @@ SplitContainer::Position SplitContainer::releaseSplit(Split *split)
 
 SplitContainer::Position SplitContainer::deleteSplit(Split *split)
 {
+    assertInGuiThread();
+    assert(split != nullptr);
+
+    if (!split->getChannel()->isEmpty())
+    {
+        ClosedSplits::push({
+            .descriptor = describeSplit(*split),
+            .appearance = split->appearanceAtScope(ChatAppearanceScope::Split),
+            .tab = this,
+        });
+    }
+
     if (auto *recordings = getApp()->getChatRecordings())
     {
         recordings->stopPane(split);
     }
     // Queue up save because: Split removed
     getApp()->getWindows()->queueSave();
-
-    assertInGuiThread();
-    assert(split != nullptr);
 
     split->deleteLater();
     return this->releaseSplit(split);
@@ -886,21 +906,8 @@ NodeDescriptor SplitContainer::buildDescriptorRecursively(
 {
     if (currentNode->type_ == Node::Type::Split)
     {
-        const auto channel = currentNode->split_->getIndirectChannel();
-        QJsonObject data;
-        WindowManager::encodeChannel(channel, data);
-        SplitNodeDescriptor result;
-        SplitDescriptor::loadFromJSON(result, {}, data);
-        result.copySource = channel.get();
-        result.flexH_ = currentNode->flexH_;
-        result.flexV_ = currentNode->flexV_;
-        result.moderationMode_ = currentNode->split_->getModerationMode();
-        result.autoModChannelFilter_ =
-            currentNode->split_->getAutoModChannelFilter();
-        result.spellCheckOverride =
-            currentNode->split_->checkSpellingOverride();
-        result.filters_ = currentNode->split_->getFilters();
-        return result;
+        return SplitNodeDescriptor{describeSplit(*currentNode->split_),
+                                   currentNode->flexH_, currentNode->flexV_};
     }
 
     ContainerNodeDescriptor descriptor;

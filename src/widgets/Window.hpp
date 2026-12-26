@@ -10,6 +10,8 @@
 #include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
 
+class QMenu;
+
 namespace chatterino {
 
 class PixmapButton;
@@ -33,6 +35,7 @@ public:
 
     WindowType getType();
     SplitNotebook &getNotebook();
+    void addReopenClosedChatAction(QMenu &menu);
 
     pajlada::Signals::NoArgSignal closed;
 
@@ -50,6 +53,7 @@ private:
     void addLayout();
     void onAccountSelected();
     void addMenuBar();
+    void reopenClosedChat();
 
     WindowType type_;
 

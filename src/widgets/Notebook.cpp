@@ -3437,6 +3437,10 @@ void SplitNotebook::addNotebookActionsToMenu(QMenu *menu,
 {
     Notebook::addNotebookActionsToMenu(menu, includeNewGroupAction);
 
+    if (auto *window = qobject_cast<Window *>(this->window()))
+    {
+        window->addReopenClosedChatAction(*menu);
+    }
     menu->addAction(this->sortTabsAlphabeticallyAction_);
 
     auto *submenu = menu->addMenu("Tab visibility");

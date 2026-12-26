@@ -50,6 +50,7 @@
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QHeaderView>
+#include <QMenu>
 #include <QMenuBar>
 #include <QObject>
 #include <QPalette>
@@ -125,6 +126,59 @@ WindowType Window::getType()
 SplitNotebook &Window::getNotebook()
 {
     return *this->notebook_;
+}
+
+void Window::addReopenClosedChatAction(QMenu &menu)
+{
+    auto *action = menu.addAction(QStringLiteral("Reopen closed chat"), this,
+                                  &Window::reopenClosedChat);
+    const auto updateAction = [action] {
+        action->setVisible(!ClosedSplits::empty());
+    };
+    updateAction();
+    connect(&menu, &QMenu::aboutToShow, action, updateAction);
+}
+
+void Window::reopenClosedChat()
+{
+    const auto closed = ClosedSplits::pop();
+    if (!closed)
+    {
+        return;
+    }
+
+    auto *target = this;
+    auto *tab = closed->tab.data();
+    if (auto *origin = tab ? qobject_cast<Window *>(tab->window()) : nullptr;
+        origin && (origin == this || origin->isVisible()) &&
+        origin->getNotebook().indexOf(tab) >= 0)
+    {
+        target = origin;
+    }
+    else
+    {
+        tab = target->getNotebook().getOrAddSelectedPage();
+    }
+
+    const auto &descriptor = closed->descriptor;
+    auto *split = new Split(tab);
+    split->setChannel(descriptor.decodeChannel());
+    split->setAutoModChannelFilter(descriptor.autoModChannelFilter_);
+    split->setModerationMode(descriptor.moderationMode_);
+    split->setFilters(descriptor.filters_);
+    split->setCheckSpellingOverride(descriptor.spellCheckOverride);
+    split->setAppearanceAtScope(ChatAppearanceScope::Split, closed->appearance,
+                                false);
+    tab->insertSplit(split);
+    target->getNotebook().select(tab);
+    tab->setSelected(split);
+
+    if (target != this)
+    {
+        target->setWindowState(target->windowState() & ~Qt::WindowMinimized);
+        target->raise();
+        target->activateWindow();
+    }
 }
 
 bool Window::event(QEvent *event)
@@ -617,28 +671,8 @@ void Window::addShortcuts()
          }},
         {"reopenSplit",
          [this](std::vector<QString>) -> QString {
-             if (ClosedSplits::empty())
-             {
-                 return "";
-             }
-             ClosedSplits::SplitInfo si = ClosedSplits::pop();
-             SplitContainer *splitContainer{nullptr};
-             if (si.tab)
-             {
-                 splitContainer = dynamic_cast<SplitContainer *>(si.tab->page);
-             }
-             if (!splitContainer)
-             {
-                 splitContainer = this->notebook_->getOrAddSelectedPage();
-             }
-             Split *split = new Split(splitContainer);
-             split->setChannel(
-                 getApp()->getTwitch()->getOrAddChannel(si.channelName));
-             split->setFilters(si.filters);
-             splitContainer->insertSplit(split);
-             splitContainer->setSelected(split);
-             this->notebook_->select(splitContainer);
-             return "";
+             this->reopenClosedChat();
+             return {};
          }},
         {"toggleLocalR9K",
          [](std::vector<QString>) -> QString {
@@ -897,6 +931,7 @@ void Window::addMenuBar()
     connect(prevTab, &QAction::triggered, this, [this] {
         this->notebook_->selectPreviousTab();
     });
+    this->addReopenClosedChatAction(*windowMenu);
     windowMenu->addSeparator();
     windowMenu->addAction(QStringLiteral("Command Palette…"), this, [this] {
         showPowerCommandPalette(this);

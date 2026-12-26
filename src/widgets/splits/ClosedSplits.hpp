@@ -4,37 +4,29 @@
 
 #pragma once
 
-#include <QList>
-#include <QUuid>
+#include "common/ChatAppearance.hpp"
+#include "common/WindowDescriptors.hpp"
 
-#include <deque>
-#include <mutex>
-#include <utility>
-#include <vector>
+#include <QPointer>
+
+#include <optional>
 
 namespace chatterino {
 
-class NotebookTab;
+class SplitContainer;
 
 class ClosedSplits
 {
 public:
     struct SplitInfo {
-        QString channelName;
-        QList<QUuid> filters;
-        NotebookTab *tab;
+        SplitDescriptor descriptor;
+        ChatAppearance appearance;
+        QPointer<SplitContainer> tab;
     };
 
-    static void invalidateTab(NotebookTab *const tab);
-    static void push(const SplitInfo &si);
-    static void push(SplitInfo &&si);
-    static SplitInfo pop();
+    static void push(SplitInfo split);
+    static std::optional<SplitInfo> pop();
     static bool empty();
-    static std::size_t size();
-
-private:
-    static std::mutex m_;
-    static std::vector<SplitInfo> closedSplits_;
 };
 
 }

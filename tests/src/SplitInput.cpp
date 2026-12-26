@@ -9,16 +9,19 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/commands/Command.hpp"
 #include "controllers/commands/CommandController.hpp"
+#include "controllers/filters/FilterRecord.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/EmoteController.hpp"
 #include "mocks/TwitchIrcServer.hpp"
+#include "providers/twitch/TwitchChannel.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
+#include "util/MultiChannel.hpp"
 #include "util/PaletteFavorites.hpp"
 #include "widgets/buttons/DrawnButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
@@ -30,7 +33,9 @@
 #include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/SettingsPage.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
+#include "widgets/splits/ClosedSplits.hpp"
 #include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitContainer.hpp"
 #include "widgets/splits/SplitHeader.hpp"
 #include "widgets/Window.hpp"
 
@@ -48,6 +53,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QString>
@@ -56,6 +62,7 @@
 #include <QWidgetAction>
 
 #include <algorithm>
+#include <array>
 
 using namespace chatterino;
 using namespace Qt::Literals::StringLiterals;
@@ -154,7 +161,145 @@ public:
     SplitInput input;
 };
 
+class ReopenChatApplication : public MockApplication
+{
+public:
+    ITwitchIrcServer *getTwitch() override
+    {
+        return &this->irc_;
+    }
+
+private:
+    class AnonymousIrcServer : public mock::MockTwitchIrcServer
+    {
+    public:
+        ChannelPtr getOrAddAnonymousChannel(const QString &name) override
+        {
+            return std::make_shared<TwitchChannel>(name, true);
+        }
+    } irc_;
+};
+
 }  // namespace
+
+TEST(ReopenClosedChatTest, ReopensAnonymousChatWithItsSplitOptions)
+{
+    ReopenChatApplication app;
+    Window window(WindowType::Popup, nullptr);
+    auto &notebook = window.getNotebook();
+    auto *originalTab = notebook.addPage(true);
+    auto *otherTab = notebook.addPage(false);
+    auto *chat = originalTab->appendNewSplit(false);
+    chat->setChannel(
+        app.getTwitch()->getOrAddAnonymousChannel(u"fixture_room"_s));
+    chat->setModerationMode(true);
+    chat->setCheckSpellingOverride(false);
+    const auto filter = std::make_shared<FilterRecord>(
+        u"Fixture filter"_s, u"channel.name == \"fixture_room\""_s);
+    app.settings.filterRecords.append(filter);
+    chat->setFilters({filter->getId()});
+    const ChatAppearance appearance{.textSize = 130, .iconSize = 120};
+    chat->setAppearanceAtScope(ChatAppearanceScope::Split, appearance);
+
+    QMenu menu;
+    window.addReopenClosedChatAction(menu);
+    auto *reopen = menu.actions().front();
+    EXPECT_FALSE(reopen->isVisible());
+
+    chat->deleteFromContainer();
+    notebook.select(otherTab);
+    Q_EMIT menu.aboutToShow();
+    ASSERT_TRUE(reopen->isVisible());
+    reopen->trigger();
+
+    EXPECT_EQ(notebook.getSelectedPage(), originalTab);
+    auto *restored = originalTab->getSelectedSplit();
+    ASSERT_NE(restored, nullptr);
+    EXPECT_NE(restored, chat);
+    const auto restoredChannel =
+        std::dynamic_pointer_cast<TwitchChannel>(restored->getChannel());
+    ASSERT_NE(restoredChannel, nullptr);
+    EXPECT_EQ(restoredChannel->getName(), u"fixture_room"_s);
+    EXPECT_TRUE(restoredChannel->isAnonymous());
+    EXPECT_TRUE(restored->getModerationMode());
+    EXPECT_EQ(restored->getFilters(), QList<QUuid>{filter->getId()});
+    EXPECT_EQ(restored->checkSpellingOverride(), std::optional{false});
+    EXPECT_EQ(restored->appearanceAtScope(ChatAppearanceScope::Split),
+              appearance);
+    Q_EMIT menu.aboutToShow();
+    EXPECT_FALSE(reopen->isVisible());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+TEST(ReopenClosedChatTest, FallsBackAfterClosingTheOriginalTab)
+{
+    ReopenChatApplication app;
+    Window window(WindowType::Popup, nullptr);
+    auto &notebook = window.getNotebook();
+    auto *origin = notebook.addPage(true);
+    auto *survivor = notebook.addPage(false);
+
+    for (const auto &name : {u"fixture_one"_s, u"fixture_two"_s})
+    {
+        auto *chat = origin->appendNewSplit(false);
+        chat->setChannel(app.getTwitch()->getOrAddAnonymousChannel(name));
+        chat->deleteFromContainer();
+    }
+    origin->appendNewSplit(false)->deleteFromContainer();
+    notebook.removePage(origin);
+
+    QMenu menu;
+    window.addReopenClosedChatAction(menu);
+    auto *reopen = menu.actions().front();
+    ASSERT_TRUE(reopen->isVisible());
+    // The removed tab may still exist until Qt processes deferred deletion.
+    reopen->trigger();
+    ASSERT_NE(survivor->getSelectedSplit(), nullptr);
+    EXPECT_EQ(survivor->getSelectedSplit()->getChannel()->getName(),
+              u"fixture_two"_s);
+
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    reopen->trigger();
+    ASSERT_NE(survivor->getSelectedSplit(), nullptr);
+    EXPECT_EQ(survivor->getSelectedSplit()->getChannel()->getName(),
+              u"fixture_one"_s);
+    EXPECT_EQ(survivor->getSplits().size(), 2);
+    EXPECT_TRUE(ClosedSplits::empty());
+}
+
+TEST(ReopenClosedChatTest, KeepsMixedChatDestinationsAndReadOnlyMode)
+{
+    ReopenChatApplication app;
+    Window window(WindowType::Popup, nullptr);
+    auto *tab = window.getNotebook().addPage(true);
+    auto *chat = tab->appendNewSplit(false);
+    const std::array sources{
+        MultiChannel::Spec{.name = u"fixture_one"_s, .anonymous = true},
+        MultiChannel::Spec{.name = u"fixture_two"_s, .anonymous = true},
+    };
+    auto mixed = std::make_shared<MultiChannel>(
+        sources, MultiChannelIndicatorMode::None);
+    mixed->setActiveChannelIndex(1);
+    chat->setChannel(IndirectChannel(mixed));
+    chat->deleteFromContainer();
+    mixed.reset();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    QMenu menu;
+    window.addReopenClosedChatAction(menu);
+    ASSERT_TRUE(menu.actions().front()->isVisible());
+    menu.actions().front()->trigger();
+
+    ASSERT_NE(tab->getSelectedSplit(), nullptr);
+    const auto restored = std::dynamic_pointer_cast<MultiChannel>(
+        tab->getSelectedSplit()->getChannel());
+    ASSERT_NE(restored, nullptr);
+    ASSERT_EQ(restored->channels().size(), 2);
+    EXPECT_EQ(restored->activeChannelIndex(), 1);
+    EXPECT_EQ(restored->indicatorMode(), MultiChannelIndicatorMode::None);
+    EXPECT_TRUE(restored->channels()[0].spec().anonymous);
+    EXPECT_EQ(restored->channels()[1].channel->getName(), u"fixture_two"_s);
+}
 
 TEST(SplitInputTest, SavedDraftMenuRequiresARegularSignedInRoom)
 {
@@ -535,6 +680,11 @@ TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)
 TEST(SplitAppearanceTest, LayersScopesAndKeepsReadingViewTemporary)
 {
     MockApplication mockApplication;
+    const auto originalAppearance =
+        mockApplication.settings.chatAppearance.getValue();
+    const auto restoreAppearance = qScopeGuard([&] {
+        mockApplication.settings.chatAppearance.setValue(originalAppearance);
+    });
     auto channel = std::make_shared<Channel>("same", Channel::Type::Direct);
     auto different = std::make_shared<Channel>("different", Channel::Type::Direct);
     Split first(nullptr);

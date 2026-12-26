@@ -1342,6 +1342,10 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     menu->addAction("Close",
                     h->getDisplaySequence(HotkeyCategory::Split, "delete"),
                     this->split_, &Split::deleteFromContainer);
+    if (auto *window = qobject_cast<Window *>(this->window()))
+    {
+        window->addReopenClosedChatAction(*menu);
+    }
     menu->addSeparator();
     menu->addAction(
         "Pop out chat",
