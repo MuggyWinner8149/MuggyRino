@@ -38,6 +38,12 @@ The workflow imports these into a temporary keychain and passes the identity and
 
 The Mac bundle requires native launches and the package verifier checks both CPU slices in the app, media helpers, plugins, and frameworks. Run local startup checks on the Mac's native architecture. The CI smoke tests run on both Intel and Apple Silicon hosts.
 
+### Download page and package managers
+
+The [download page](https://muggywinner8149.github.io/MuggyRino/) reads the latest public GitHub release. The static copy includes a cached listing for visitors whose network cannot reach the GitHub API. To update the page assets and cached listing, run `python3 site/build.py <empty-staging-folder>` and publish that output on the `gh-pages` branch.
+
+The package workflow produces WinGet metadata for both current Windows Setup downloads after the public update feed passes its checks. Microsoft’s package repository handles WinGet validation and publication. The Mac DMG preview and Linux AppImages remain available from the download page.
+
 ## Backend changes worth making
 
 1. Keep native Qt Widgets and C++ for the interface and platform integration. Establish measured CPU, memory, first-paint, and scroll latency on 1, 10, and 30 active splits. Keep decoding, remote enrichment, and storage out of paint and layout callbacks.

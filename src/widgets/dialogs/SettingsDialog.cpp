@@ -746,6 +746,22 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
         }
         break;
 
+        case SettingsDialogPreference::CustomizationImport:
+            instance->showCustomizationPage();
+            if (auto *tab = instance->tab(SettingsTabId::Customization))
+            {
+                if (auto *page = dynamic_cast<CustomizationPage *>(tab->page()))
+                {
+                    page->showImport();
+                }
+            }
+            break;
+
+        case SettingsDialogPreference::VisibleBadges:
+            instance->selectTab(SettingsTabId::General);
+            instance->setElementFilter(QStringLiteral("Visible badges"));
+            break;
+
         case SettingsDialogPreference::Moltorino: {
             instance->selectTab(SettingsTabId::Moltorino);
         }

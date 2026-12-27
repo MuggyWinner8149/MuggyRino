@@ -58,7 +58,7 @@ QString visibleIssues(const QStringList &issues)
 class SetupPackDialog : public QDialog
 {
 public:
-    explicit SetupPackDialog(QWidget *parent)
+    explicit SetupPackDialog(QWidget *parent, bool openImport)
         : QDialog(parent)
     {
         this->setAttribute(Qt::WA_DeleteOnClose);
@@ -116,6 +116,11 @@ public:
         this->apply_ = new QPushButton(u"Apply selected items"_s, importPage);
         this->apply_->setEnabled(false);
         importLayout->addWidget(this->apply_, 0, Qt::AlignRight);
+        if (openImport)
+        {
+            tabs->setCurrentWidget(importPage);
+            chooseFile->setFocus();
+        }
 
         auto *close = new QDialogButtonBox(QDialogButtonBox::Close, this);
         outer->addWidget(close);
@@ -445,9 +450,9 @@ private:
 
 }  // namespace
 
-void showSetupPack(QWidget *parent)
+void showSetupPack(QWidget *parent, bool openImport)
 {
-    auto *dialog = new SetupPackDialog(parent);
+    auto *dialog = new SetupPackDialog(parent, openImport);
     dialog->show();
 }
 

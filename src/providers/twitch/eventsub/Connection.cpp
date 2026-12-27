@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "providers/twitch/eventsub/Connection.hpp"
+#include "providers/twitch/TwitchChatEvent.hpp"
 
 #include "Application.hpp"
 #include "common/QLogging.hpp"
@@ -591,52 +592,90 @@ void Connection::onChannelSuspiciousUserUpdate(
     });
 }
 
+namespace {
+
+template <typename Event>
+void routeOwnAutoModStatus(const Event &event, const QDateTime &time,
+                           TwitchChatEventKind kind)
+{
+    runInGuiThread([login = event.broadcasterUserLogin.qt(),
+                    broadcasterId = event.broadcasterUserID.qt(),
+                    userId = event.userID.qt(), messageId = event.messageID.qt(),
+                    text = event.message.text.qt(), time, kind] {
+        if (auto *app = tryGetApp())
+        {
+            auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+                app->getTwitch()->getChannelOrEmpty(login));
+            if (channel)
+            {
+                channel->receiveOwnAutoModStatus(broadcasterId, userId,
+                                                  messageId, text, kind, time);
+            }
+        }
+    });
+}
+
+}  // namespace
+
 void Connection::onChannelChatUserMessageHold(
     const lib::messages::Metadata &metadata,
     const lib::payload::channel_chat_user_message_hold::v1::Payload &payload)
 {
-    auto channel = std::dynamic_pointer_cast<TwitchChannel>(
-        getApp()->getTwitch()->getChannelOrEmpty(
-            payload.event.broadcasterUserLogin.qt()));
-    if (!channel || channel->isEmpty())
-    {
-        qCDebug(LOG) << "Channel Chat User Message Hold for broadcaster we're "
-                        "not interested in"
-                     << payload.event.broadcasterUserLogin.qt();
-        return;
-    }
-
-    auto time = chronoToQDateTime(metadata.messageTimestamp);
-    auto message =
-        makeUserMessageHeldMessage(channel.get(), time, payload.event);
-
-    runInGuiThread([channel = std::move(channel), message] {
-        channel->addMessage(message, MessageContext::Original);
-    });
+    routeOwnAutoModStatus(payload.event, chronoToQDateTime(metadata.messageTimestamp),
+                          TwitchChatEventKind::Held);
 }
 
 void Connection::onChannelChatUserMessageUpdate(
     const lib::messages::Metadata &metadata,
     const lib::payload::channel_chat_user_message_update::v1::Payload &payload)
 {
-    auto channel = std::dynamic_pointer_cast<TwitchChannel>(
-        getApp()->getTwitch()->getChannelOrEmpty(
-            payload.event.broadcasterUserLogin.qt()));
-    if (!channel || channel->isEmpty())
+    using lib::payload::channel_chat_user_message_update::v1::Status;
+    switch (payload.event.status)
     {
-        qCDebug(LOG)
-            << "Channel Chat User Message Update for broadcaster we're "
-               "not interested in"
-            << payload.event.broadcasterUserLogin.qt();
+        case Status::Approved:
+        case Status::Denied:
+            routeOwnAutoModStatus(payload.event, chronoToQDateTime(metadata.messageTimestamp),
+                payload.event.status == Status::Approved ? TwitchChatEventKind::Approved
+                                                         : TwitchChatEventKind::Declined);
+            break;
+        case Status::Invalid:
+            break;
+    }
+}
+
+void Connection::onCustomPowerUpRedemption(const lib::messages::Metadata &metadata,
+                                           const boost::json::object &event)
+{
+    const auto read = [](const boost::json::object &obj, std::string_view key) {
+        if (const auto *value = obj.if_contains(key); value && value->is_string())
+        {
+            const auto &str = value->as_string();
+            return QString::fromUtf8(str.data(), static_cast<qsizetype>(str.size()));
+        }
+        return QString{};
+    };
+    const auto *reward = event.if_contains("custom_power_up");
+    if (!reward || !reward->is_object())
+    {
         return;
     }
-
-    auto time = chronoToQDateTime(metadata.messageTimestamp);
-    auto message =
-        makeUserMessageUpdateMessage(channel.get(), time, payload.event);
-
-    runInGuiThread([channel = std::move(channel), message] {
-        channel->addMessage(message, MessageContext::Original);
+    runInGuiThread([login = read(event, "broadcaster_user_login"),
+                    broadcasterId = read(event, "broadcaster_user_id"),
+                    redemptionId = read(event, "id"),
+                    title = read(reward->as_object(), "title"),
+                    viewer = read(event, "user_name"),
+                    text = read(event, "user_input"),
+                    time = chronoToQDateTime(metadata.messageTimestamp)] {
+        if (auto *app = tryGetApp())
+        {
+            auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+                app->getTwitch()->getChannelOrEmpty(login));
+            if (channel)
+            {
+                channel->receiveCustomPowerUp(broadcasterId, redemptionId,
+                                               title, viewer, text, time);
+            }
+        }
     });
 }
 

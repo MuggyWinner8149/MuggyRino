@@ -160,6 +160,7 @@ void SplitDescriptor::loadFromJSON(SplitDescriptor &descriptor,
                                    const QJsonObject &data)
 {
     descriptor.type_ = data.value("type").toString();
+    descriptor.messageStyles = readChatMessageStyles(root.value("messageStyles").toArray());
     descriptor.activity = data["activity"].toObject();
     descriptor.server_ = data.value("server").toInt(-1);
     descriptor.anonymous_ = data.value("anonymous").toBool(false);
@@ -294,7 +295,6 @@ SplitNodeDescriptor SplitNodeDescriptor::loadFromJSON(const QJsonObject &root)
     auto data = root.value("data").toObject();
 
     SplitDescriptor::loadFromJSON(descriptor, root, data);
-
     return descriptor;
 }
 

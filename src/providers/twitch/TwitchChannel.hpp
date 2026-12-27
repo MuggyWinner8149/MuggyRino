@@ -41,6 +41,8 @@ class TestEventSubMessagesP;
 
 namespace chatterino {
 
+enum class TwitchChatEventKind;
+
 class TwitchChannelTestAccess;
 namespace recentmessages {
 struct LoadResult;
@@ -346,6 +348,18 @@ public:
     bool isRerun() const override;
     QString roomId() const;
     void markMonitoredMessage(const QString &messageId, const QString &description);
+    void receiveOwnAutoModStatus(const QString &broadcasterId,
+                                  const QString &userId, const QString &messageId,
+                                  const QString &text, TwitchChatEventKind kind,
+                                  const QDateTime &time);
+    bool replaceOwnAutoModPreview(const MessagePtrMut &message,
+                                  MessageContext context = MessageContext::Original);
+    bool isOwnTwitchRoom() const;
+    bool canReadCustomPowerUps() const;
+    void receiveCustomPowerUp(const QString &broadcasterId, const QString &redemptionId,
+                              const QString &title, const QString &viewer,
+                              const QString &text, const QDateTime &time);
+    bool markCustomPowerUpHandled(const QString &messageId);
     void applyMonitoredStatus(const MessagePtrMut &message) const;
     std::shared_ptr<ChannelAvatarSource> channelAvatar() const;
     SharedAccessGuard<const RoomModes> accessRoomModes() const;
@@ -977,6 +991,9 @@ private:
     eventsub::SubscriptionHandle eventSubSuspiciousUserMessageHandle;
     eventsub::SubscriptionHandle eventSubSuspiciousUserUpdateHandle;
     eventsub::SubscriptionHandle eventSubChannelChatUserMessageHoldHandle;
+    QCache<QString, bool> ownAutoModPreviews_{256};
+    eventsub::SubscriptionHandle customPowerUpHandle_;
+    void refreshCustomPowerUps();
     eventsub::SubscriptionHandle eventSubChannelChatUserMessageUpdateHandle;
 
     friend class TwitchIrcServer;

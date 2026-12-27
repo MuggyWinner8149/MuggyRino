@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "providers/twitch/TwitchChannel.hpp"
+#include "providers/twitch/TwitchChatEvent.hpp"
 
 #include "Application.hpp"
 #include "common/Common.hpp"
@@ -989,6 +990,12 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
                 }
             }
         });
+    this->signalHolder_.managedConnect(
+        getApp()->getAccounts()->twitch.loginRestored,
+        [this] { this->refreshCustomPowerUps(); });
+    this->signalHolder_.managedConnect(
+        getApp()->getAccounts()->twitch.loginExpired,
+        [this] { this->customPowerUpHandle_.reset(); });
     getSettings()->customPinAuthToken.connect(
         [this, clearPersonalAuthState](const QString &, auto) {
             this->invalidatePinnedMessageRefresh();
@@ -3966,6 +3973,20 @@ void TwitchChannel::finishRecentMessages(const recentmessages::LoadResult *resul
     if (result != nullptr)
     {
         status = result->partial ? ChatService::Partial : ChatService::Ready;
+        const auto *messages = &result->messages;
+        std::vector<MessagePtr> withoutPreviews;
+        if (!this->ownAutoModPreviews_.isEmpty())
+        {
+            for (const auto &message : *messages)
+            {
+                if (!this->ownAutoModPreviews_.contains(message->id) ||
+                    !this->replaceOwnAutoModPreview(message->clone(), MessageContext::Repost))
+                {
+                    withoutPreviews.push_back(message);
+                }
+            }
+            messages = &withoutPreviews;
+        }
         if (request.after)
         {
             const auto millis = [](HistoryTime time) {
@@ -3976,7 +3997,7 @@ void TwitchChannel::finishRecentMessages(const recentmessages::LoadResult *resul
             const auto end = millis(*request.before);
             std::vector<MessagePtr> inGap;
             std::ranges::copy_if(
-                result->messages, std::back_inserter(inGap),
+                *messages, std::back_inserter(inGap),
                 [begin, end](const MessagePtr &message) {
                     const auto time = message->serverReceivedTime.toMSecsSinceEpoch();
                     return time >= begin && time <= end;
@@ -4006,16 +4027,16 @@ void TwitchChannel::finishRecentMessages(const recentmessages::LoadResult *resul
         {
             if (request.prepend)
             {
-                this->addMessagesAtStart(result->messages);
+                this->addMessagesAtStart(*messages);
             }
             else
             {
-                this->fillInMissingMessages(result->messages);
+                this->fillInMissingMessages(*messages);
             }
 
             std::vector<MessagePtr> mentions;
             std::ranges::copy_if(
-                result->messages, std::back_inserter(mentions), [](const auto &message) {
+                *messages, std::back_inserter(mentions), [](const auto &message) {
                     return message->flags.hasAll(MessageFlag::Highlighted,
                                                  MessageFlag::ShowInMentions);
                 });
@@ -4116,6 +4137,7 @@ void TwitchChannel::refreshPubSub()
     }
 
     this->refreshActivityFollows();
+    this->refreshCustomPowerUps();
 
     auto resetEventSubHandles = [this] {
         this->eventSubChannelModerateHandle.reset();
@@ -6773,6 +6795,165 @@ bool TwitchChannel::canManagePinnedMessages() const
     return MoltorinoAuth::resolveModerationToken(this->roomId(),
                                                  this->getName())
         .hasToken();
+}
+
+void TwitchChannel::receiveOwnAutoModStatus(
+    const QString &broadcasterId, const QString &userId, const QString &messageId,
+    const QString &text, TwitchChatEventKind kind, const QDateTime &time)
+{
+    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    if (this->isReadingAnonymously() || account->isAnon() || broadcasterId.isEmpty() ||
+        broadcasterId != this->roomId() || userId != account->getUserId() ||
+        messageId.isEmpty() || messageId.size() > 128)
+    {
+        return;
+    }
+
+    const auto previous = this->findMessageByID(messageId);
+    if (previous)
+    {
+        if (previous->userID != userId ||
+            (previous->twitchChatEvent &&
+             (previous->twitchChatEvent->kind == kind ||
+              kind == TwitchChatEventKind::Held)))
+        {
+            return;
+        }
+        const bool privatePreview = previous->flags.has(MessageFlag::OwnAutoModReceipt);
+        if (!privatePreview && kind != TwitchChatEventKind::Approved)
+        {
+            return;
+        }
+        auto message = previous->clone();
+        message->twitchChatEvent = TwitchChatEvent::make(
+            kind, userId, {}, {}, privatePreview ? text.left(500) : QString{});
+        this->replaceMessage(previous, message);
+        return;
+    }
+
+    auto message = std::make_shared<Message>();
+    message->id = messageId;
+    message->channelName = this->getName();
+    message->userID = userId;
+    message->serverReceivedTime = time;
+    message->parseTime = time.time();
+    message->flags.set(MessageFlag::OwnAutoModReceipt, MessageFlag::System,
+                       MessageFlag::DoNotLog, MessageFlag::DoNotTriggerNotification,
+                       MessageFlag::InvalidReplyTarget);
+    message->twitchChatEvent = TwitchChatEvent::make(kind, userId, {}, {}, text.left(500));
+    this->ownAutoModPreviews_.insert(messageId, new bool(true));
+    this->addMessage(message, MessageContext::Original);
+}
+
+bool TwitchChannel::replaceOwnAutoModPreview(const MessagePtrMut &message,
+                                             MessageContext context)
+{
+    if (!this->ownAutoModPreviews_.contains(message->id))
+    {
+        return false;
+    }
+    const auto previous = this->findMessageByID(message->id);
+    if (!previous || !previous->flags.has(MessageFlag::OwnAutoModReceipt) ||
+        message->userID != previous->userID || !previous->twitchChatEvent)
+    {
+        return false;
+    }
+    this->ownAutoModPreviews_.remove(message->id);
+    if (previous->twitchChatEvent->kind == TwitchChatEventKind::Approved)
+    {
+        message->twitchChatEvent = TwitchChatEvent::make(
+            TwitchChatEventKind::Approved, previous->userID);
+    }
+    this->addMessageReplacing(previous, message, context);
+    return true;
+}
+
+bool TwitchChannel::isOwnTwitchRoom() const
+{
+    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    const auto room = this->roomId();
+    return !this->isReadingAnonymously() && !account->isAnon() &&
+           !room.isEmpty() && room == account->getUserId();
+}
+
+bool TwitchChannel::canReadCustomPowerUps() const
+{
+    auto &accounts = getApp()->getAccounts()->twitch;
+    return this->isOwnTwitchRoom() &&
+           (accounts.currentHasScope(u"bits:read") ||
+            accounts.currentHasScope(u"channel:manage:power_ups"));
+}
+
+void TwitchChannel::refreshCustomPowerUps()
+{
+    if (getApp()->isTest() || !this->canReadCustomPowerUps())
+    {
+        this->customPowerUpHandle_.reset();
+        return;
+    }
+
+    const auto room = this->roomId();
+    this->customPowerUpHandle_ = getApp()->getEventSub()->subscribe({
+        .subscriptionType = "channel.custom_power_up_redemption.add",
+        .subscriptionVersion = "1",
+        .ownerTwitchUserID = room,
+        .conditions = {{"broadcaster_user_id", room}},
+    });
+}
+
+void TwitchChannel::receiveCustomPowerUp(
+    const QString &broadcasterId, const QString &redemptionId,
+    const QString &title, const QString &viewer, const QString &text,
+    const QDateTime &time)
+{
+    if (!this->canReadCustomPowerUps() || broadcasterId != this->roomId() ||
+        redemptionId.isEmpty() || redemptionId.size() > 128 || title.isEmpty())
+    {
+        return;
+    }
+    const auto id = QStringLiteral("powerup-") + redemptionId;
+    if (this->findMessageByID(id))
+    {
+        return;
+    }
+
+    auto message = std::make_shared<Message>();
+    message->id = id;
+    message->channelName = this->getName();
+    message->serverReceivedTime = time;
+    message->parseTime = time.time();
+    message->flags.set(MessageFlag::CustomPowerUp, MessageFlag::System,
+                       MessageFlag::DoNotLog, MessageFlag::DoNotTriggerNotification,
+                       MessageFlag::InvalidReplyTarget);
+    message->twitchChatEvent = TwitchChatEvent::make(
+        TwitchChatEventKind::PowerUp, broadcasterId, title.left(100),
+        viewer.left(80), text.left(500), id);
+    this->addMessage(message, MessageContext::Original);
+}
+
+bool TwitchChannel::markCustomPowerUpHandled(const QString &messageId)
+{
+    if (!this->canReadCustomPowerUps())
+    {
+        return false;
+    }
+    const auto previous = this->findMessageByID(messageId);
+    if (!previous || !previous->flags.has(MessageFlag::CustomPowerUp) ||
+        !previous->twitchChatEvent || previous->twitchChatEvent->ownerId != this->roomId())
+    {
+        return false;
+    }
+    const auto &event = *previous->twitchChatEvent;
+    if (event.kind == TwitchChatEventKind::HandledPowerUp)
+    {
+        return true;
+    }
+    auto message = previous->clone();
+    message->twitchChatEvent = TwitchChatEvent::make(
+        TwitchChatEventKind::HandledPowerUp, event.ownerId, event.title,
+        event.viewer, event.text, messageId);
+    this->replaceMessage(previous, message);
+    return true;
 }
 
 void TwitchChannel::markMonitoredMessage(const QString &messageId,

@@ -7,6 +7,6 @@ class QWidget;
 
 namespace chatterino {
 
-void showSetupPack(QWidget *parent);
+void showSetupPack(QWidget *parent, bool openImport = false);
 
 }  // namespace chatterino

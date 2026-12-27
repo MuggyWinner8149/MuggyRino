@@ -2069,7 +2069,24 @@ MessageColor::Type TextLayoutElement::baseTextColorType() const
 
 qreal TextLayoutElement::textPointSize() const
 {
-    return getApp()->getFonts()->getFont(this->style_, this->scale_).pointSizeF();
+    return this->textFont().pointSizeF();
+}
+
+void TextLayoutElement::setFontOverride(std::shared_ptr<const QFont> font)
+{
+    this->fontOverride_ = std::move(font);
+}
+
+QFont TextLayoutElement::textFont() const
+{
+    return this->fontOverride_ ? *this->fontOverride_
+                               : getApp()->getFonts()->getFont(this->style_, this->scale_);
+}
+
+QFontMetricsF TextLayoutElement::textMetrics() const
+{
+    return this->fontOverride_ ? QFontMetricsF(*this->fontOverride_)
+                               : getApp()->getFonts()->getFontMetrics(this->style_, this->scale_);
 }
 
 QString TextLayoutElement::getPaintTooltip() const
@@ -2200,8 +2217,8 @@ void TextLayoutElement::paintText(QPainter &painter, bool paintHighlights)
         text.prepend(RTL_EMBED);
     }
 
-    auto font = app->getFonts()->getFont(this->style_, this->scale_);
-    auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
+    auto font = this->textFont();
+    auto metrics = this->textMetrics();
 
     const auto paintFragmentHighlights = [&](bool foreground) {
         if (!paintHighlights || !getSettings()->highlightMatchedFragments)
@@ -2313,7 +2330,7 @@ QRegion TextLayoutElement::paintMatchTextPaints(
         return paintedRegion;
     }
 
-    const auto font = getApp()->getFonts()->getFont(this->style_, this->scale_);
+    const auto font = this->textFont();
     for (auto &highlight : *this->fragmentHighlights_)
     {
         auto paint = highlight.textPaint;
@@ -2379,7 +2396,7 @@ QRegion TextLayoutElement::paintAnimated(QPainter &painter, const qreal yOffset,
         return {};
     }
 
-    const auto font = getApp()->getFonts()->getFont(this->style_, this->scale_);
+    const auto font = this->textFont();
 
     const bool isNametag =
         this->getLink().type == chatterino::Link::UserInfo ||
@@ -2456,9 +2473,7 @@ int TextLayoutElement::getMouseOverIndex(QPointF abs) const
         return 0;
     }
 
-    auto *app = getApp();
-
-    auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
+    const auto metrics = this->textMetrics();
     auto x = this->getRect().left();
 
     const auto text = QStringView(this->getText());
@@ -2510,7 +2525,7 @@ QRectF TextLayoutElement::fragmentRect(size_t from, size_t to) const
     auto text = this->getText();
     text.prepend(RTL_EMBED);
     QTextLayout layout(
-        text, getApp()->getFonts()->getFont(this->style_, this->scale_));
+        text, this->textFont());
     layout.beginLayout();
     auto line = layout.createLine();
     line.setLineWidth(rect.width());

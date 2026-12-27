@@ -109,3 +109,31 @@ TEST(CommunityBadges, ReadsTheFirstLimerinoBadgeAsEquipped)
     EXPECT_TRUE(tooltip.contains("Badge description"));
     EXPECT_TRUE(tooltip.contains("From Limerino"));
 }
+
+TEST(CommunityBadges, ResolvesMuggyRinoLogosForExactPublishedAccountIds)
+{
+    const auto catalog = QJsonDocument::fromJson(R"({
+      "version": 1,
+      "badges": [
+        {"id": "first", "name": "MuggyRino <supporter>",
+         "description": "Project contributor", "active_userids": ["123"]}
+      ]
+    })").object();
+    const auto badges = chatbadges::parseMuggyRino(catalog);
+    ASSERT_TRUE(badges);
+    ASSERT_EQ(badges->size(), 1);
+    ASSERT_TRUE(badges->contains("123"));
+    EXPECT_FALSE(badges->value("124"));
+    BadgeElement badge(badges->value("123"), MessageElementFlag::BadgeMuggyRino);
+    const auto tooltip = chatbadges::tooltip(
+        badge, badge.getTooltip(), {}, MessagePlatform::AnyOrTwitch);
+    EXPECT_TRUE(tooltip.contains("MuggyRino &lt;supporter&gt;"));
+    EXPECT_TRUE(tooltip.contains("linked to this account"));
+    EXPECT_TRUE(tooltip.contains("From MuggyRino"));
+
+    const auto invalid = QJsonDocument::fromJson(R"({
+      "version": 1,
+      "badges": [{"id":"first","name":"Test","active_userids":["123","123"]}]
+    })").object();
+    EXPECT_FALSE(chatbadges::parseMuggyRino(invalid));
+}

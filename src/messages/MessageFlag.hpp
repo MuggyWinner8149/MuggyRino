@@ -87,6 +87,9 @@ enum class MessageFlag : std::int64_t {
     ExtendedClientNonce = (1LL << 51),
     /// "joined channel", "Server connection timed out, reconnecting", etc.
     ConnectionNotice = (1LL << 52),
+    TwitchPowerUp = (1LL << 53),
+    CustomPowerUp = (1LL << 54),
+    OwnAutoModReceipt = (1LL << 55),
 };
 using MessageFlags = FlagsEnum<MessageFlag>;
 

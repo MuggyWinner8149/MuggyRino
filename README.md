@@ -6,7 +6,7 @@ A desktop chat app for Twitch, YouTube, Kick, and TikTok. Open chats side by sid
 
 Made by **Marvin**. Idea by **MuggyWinner8149**.
 
-[Download MuggyRino](#downloads) · [User guide](README-MuggyRino.md) · [Report a bug](https://github.com/MuggyWinner8149/MuggyRino/issues/new?template=a_make_a_report.yml)
+[Download MuggyRino](https://muggywinner8149.github.io/MuggyRino/) · [User guide](README-MuggyRino.md) · [Report a bug](https://github.com/MuggyWinner8149/MuggyRino/issues/new?template=a_make_a_report.yml)
 
 <img src="docs/screenshots/muggyrino-workspace.png" alt="MuggyRino desktop app showing two chat splits in a demo workspace" width="960">
 
@@ -22,7 +22,7 @@ Made by **Marvin**. Idea by **MuggyWinner8149**.
 | **Linux x86-64** · Ubuntu 22.04 baseline | [AppImage][linux-x64] |
 | **Linux Arm64** · Ubuntu 24.04 baseline | [AppImage][linux-arm64] |
 
-On Mac, open the DMG and drag MuggyRino to Applications. macOS may block the preview because it has no Apple notarization. On Windows, run **Setup** or extract the **Portable ZIP** and open `MuggyRino.exe`. Windows may show a publisher warning. On Linux, mark the AppImage executable and open it.
+On Mac, open the DMG and drag MuggyRino to Applications. macOS may block the preview because it has no Apple notarization. On Windows, run **Setup** or extract the **Portable ZIP** and open `MuggyRino.exe`. Windows may show a publisher warning. On Linux, mark the AppImage executable and open it. Use **AppImage setup** on first launch or from **Settings → About** to add the AppImage to your app menu.
 
 To see the latest release, go to **Settings → MuggyRino → General → Check for updates**. The Mac preview installs manually from its disk image.
 
@@ -37,6 +37,7 @@ To see the latest release, go to **Settings → MuggyRino → General → Check 
 ## A few favorite tools
 
 - Themes, fonts, and adjustable layouts for individual chats.
+- **Test Drive** lets you try themes, badge and emote sizes, and scrolling in sample chats. Open it from **Settings → About**.
 - **Reopen closed chat** restores the channel, filters, and read-only mode in the original tab when it’s still open.
 - Saved messages, private notes, and search across chat history you’ve recorded locally.
 - Twitch profile cards with role controls that show the account and channel before a change.

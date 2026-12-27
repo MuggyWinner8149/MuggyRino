@@ -4,62 +4,17 @@
 
 #include "singletons/helper/LoggingChannel.hpp"
 
-#include "common/QLogging.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageThread.hpp"
 #include "singletons/Settings.hpp"
 
 #include <QDateTime>
-#include <QDir>
 
 #include <utility>
 
 namespace {
 
 const QByteArray ENDLINE("\n");
-
-void appendLine(QFile &fileHandle, const QString &line)
-{
-    assert(fileHandle.isOpen());
-    assert(fileHandle.isWritable());
-
-    fileHandle.write(line.toUtf8());
-    fileHandle.flush();
-}
-
-void bufferLine(QFile &file, const QByteArray &line, bool &pending)
-{
-    const auto written = file.write(line);
-    pending |= written > 0;
-    if (written != line.size())
-    {
-        qCWarning(chatterinoHelper) << "Could not write the complete chat log line";
-    }
-}
-
-QString generateOpeningString(
-    const QDateTime &now = QDateTime::currentDateTime())
-{
-    QString ret("# Start logging at ");
-
-    ret.append(now.toString("yyyy-MM-dd HH:mm:ss "));
-    ret.append(now.timeZoneAbbreviation());
-    ret.append(ENDLINE);
-
-    return ret;
-}
-
-QString generateClosingString(
-    const QDateTime &now = QDateTime::currentDateTime())
-{
-    QString ret("# Stop logging at ");
-
-    ret.append(now.toString("yyyy-MM-dd HH:mm:ss "));
-    ret.append(now.timeZoneAbbreviation());
-    ret.append(ENDLINE);
-
-    return ret;
-}
 
 QString filesystemSafeComponent(const QString &value)
 {
@@ -108,20 +63,16 @@ QString filesystemSafeComponent(const QString &value)
     return result;
 }
 
-QString generateDateString(const QDateTime &now)
-{
-    return now.toString("yyyy-MM-dd");
-}
-
-}
+}  // namespace
 
 namespace chatterino {
 
 LoggingChannel::LoggingChannel(QString _channelName, QString _platform,
-                               QString directory)
+                               QString directory, LogRecoveryBudget &budget)
     : channelName(std::move(_channelName))
     , fileSystemName(filesystemSafeComponent(this->channelName))
-    , platform(std::move(_platform))
+    , dailyLog_(this->dailyFile_, budget)
+    , streamLog_(this->streamFile_, budget)
 {
     if (this->channelName.startsWith("/whispers"))
     {
@@ -145,121 +96,41 @@ LoggingChannel::LoggingChannel(QString _channelName, QString _platform,
     }
     else
     {
-        this->subDirectory = QStringLiteral("Channels") + QDir::separator() +
-                             this->fileSystemName;
+        this->subDirectory = QStringLiteral("Channels/") + this->fileSystemName;
     }
 
-    this->subDirectory = this->platform[0].toUpper() +
-                         this->platform.mid(1).toLower() + QDir::separator() +
-                         this->subDirectory;
-
-    this->changeDirectory(std::move(directory));
+    this->subDirectory = _platform[0].toUpper() + _platform.mid(1).toLower() +
+                         u'/' + this->subDirectory;
+    this->directory_ = std::move(directory) + u'/' + this->subDirectory;
 }
 
 void LoggingChannel::changeDirectory(QString directory)
 {
-    this->baseDirectory = std::move(directory);
-    this->openLogFile(QDateTime::currentDateTime());
-    this->currentStreamFileHandle.close();
-    this->currentStreamID.clear();
+    this->directory_ = std::move(directory) + u'/' + this->subDirectory;
+    this->dailyLog_.changeDirectory();
+    this->streamLog_.changeDirectory();
 }
 
 LoggingChannel::~LoggingChannel()
 {
-    this->flushPending();
-    if (this->fileHandle.isOpen())
-    {
-        appendLine(this->fileHandle, generateClosingString());
-    }
-    this->fileHandle.close();
-    this->currentStreamFileHandle.close();
+    this->dailyLog_.finishSession();
 }
 
-void LoggingChannel::flushPending()
+void LoggingChannel::flushPending(bool directoryPresent, bool retryNow)
 {
-    if (std::exchange(this->filePending_, false) && !this->fileHandle.flush())
-    {
-        qCWarning(chatterinoHelper) << "Could not flush the chat log";
-    }
-    if (std::exchange(this->streamPending_, false) &&
-        !this->currentStreamFileHandle.flush())
-    {
-        qCWarning(chatterinoHelper) << "Could not flush the stream chat log";
-    }
+    this->dailyLog_.flush(this->directory_, directoryPresent, retryNow);
+    this->streamLog_.flush(this->directory_, directoryPresent, retryNow);
 }
 
-void LoggingChannel::openLogFile(const QDateTime &date)
+bool LoggingChannel::needsRetry() const
 {
-    this->flushPending();
-    this->date_ = date.date();
-    this->dateString = generateDateString(date);
-
-    if (this->fileHandle.isOpen())
-    {
-        this->fileHandle.close();
-    }
-
-    QString baseFileName =
-        this->fileSystemName + "-" + this->dateString + ".log";
-
-    QString directory =
-        this->baseDirectory + QDir::separator() + this->subDirectory;
-
-    if (!QDir().mkpath(directory))
-    {
-        qCDebug(chatterinoHelper) << "Unable to create logging path";
-        return;
-    }
-
-    QString fileName = directory + QDir::separator() + baseFileName;
-    qCDebug(chatterinoHelper) << "Logging to" << fileName;
-    this->fileHandle.setFileName(fileName);
-
-    if (!this->fileHandle.open(QIODevice::Append))
-    {
-        qCDebug(chatterinoHelper)
-            << "Failed to open file" << this->fileHandle.errorString();
-        return;
-    }
-
-    appendLine(this->fileHandle, generateOpeningString());
+    return this->dailyLog_.needsRetry() || this->streamLog_.needsRetry();
 }
 
-void LoggingChannel::openStreamLogFile(const QString &streamID)
+bool LoggingChannel::hasQueuedMessages() const
 {
-    QDateTime now = QDateTime::currentDateTime();
-    this->flushPending();
-    this->currentStreamID = streamID;
-
-    if (this->currentStreamFileHandle.isOpen())
-    {
-        this->currentStreamFileHandle.close();
-    }
-
-    QString baseFileName =
-        this->fileSystemName + "-" + filesystemSafeComponent(streamID) + ".log";
-
-    QString directory =
-        this->baseDirectory + QDir::separator() + this->subDirectory;
-
-    if (!QDir().mkpath(directory))
-    {
-        qCDebug(chatterinoHelper) << "Unable to create logging path";
-        return;
-    }
-
-    QString fileName = directory + QDir::separator() + baseFileName;
-    qCDebug(chatterinoHelper) << "Logging stream to" << fileName;
-    this->currentStreamFileHandle.setFileName(fileName);
-
-    if (!this->currentStreamFileHandle.open(QIODevice::Append))
-    {
-        qCDebug(chatterinoHelper)
-            << "Failed to open file"
-            << this->currentStreamFileHandle.errorString();
-        return;
-    }
-    appendLine(this->currentStreamFileHandle, generateOpeningString(now));
+    return this->dailyLog_.hasQueuedMessages() ||
+           this->streamLog_.hasQueuedMessages();
 }
 
 LoggingChannel::Row LoggingChannel::Row::capture(const Message &message,
@@ -304,9 +175,11 @@ qsizetype LoggingChannel::Row::textSize() const
 
 void LoggingChannel::addMessage(const Row &message)
 {
-    if (message.timestamp.date() != this->date_)
+    if (this->dailyName_.isEmpty() || message.timestamp.date() != this->date_)
     {
-        this->openLogFile(message.timestamp);
+        this->date_ = message.timestamp.date();
+        this->dailyName_ = this->fileSystemName + u'-' +
+                           this->date_.toString(Qt::ISODate) + ".log";
     }
 
     QString str;
@@ -361,23 +234,18 @@ void LoggingChannel::addMessage(const Row &message)
     str.append(ENDLINE);
     const auto encoded = str.toUtf8();
 
-    if (this->fileHandle.isOpen())
-    {
-        bufferLine(this->fileHandle, encoded, this->filePending_);
-    }
-
+    this->dailyLog_.append(this->dailyName_, encoded, message.timestamp);
     if (!message.streamID.isEmpty())
     {
-        if (this->currentStreamID != message.streamID)
+        if (message.streamID != this->streamID_)
         {
-            this->openStreamLogFile(message.streamID);
+            this->streamID_ = message.streamID;
+            this->streamName_ = this->fileSystemName + u'-' +
+                                filesystemSafeComponent(message.streamID) +
+                                ".log";
         }
-
-        if (this->currentStreamFileHandle.isOpen())
-        {
-            bufferLine(this->currentStreamFileHandle, encoded,
-                       this->streamPending_);
-        }
+        this->streamLog_.append(this->streamName_, encoded, message.timestamp);
     }
 }
-}
+
+}  // namespace chatterino

@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/splits/SplitHeader.hpp"
+#include "widgets/dialogs/ChatMessageStyleDialog.hpp"
+#include "widgets/dialogs/TwitchPowerUpCardsDialog.hpp"
 #include "util/ModerationHistory.hpp"
 
 #include "Application.hpp"
@@ -1980,6 +1982,16 @@ void SplitHeader::addChatAppearanceMenu(QMenu &menu)
             });
     };
     addForm("Customize this chat", false);
+    if (this->split_->getChannel()->isTwitchChannel())
+    {
+        menu.addAction(QStringLiteral("Message styles…"), this->split_,
+                       [split = this->split_] { showChatMessageStyleEditor(*split); });
+        if (this->split_->getChannel()->getType() == Channel::Type::Twitch)
+        {
+            menu.addAction(QStringLiteral("Custom Power-up cards…"), this->split_,
+                           [split = this->split_] { showTwitchPowerUpCards(*split); });
+        }
+    }
     auto *transfer = menu.addMenu(QStringLiteral("Copy or paste chat look"));
     transfer->addAction(QStringLiteral("Copy appearance choices"), this->split_,
                         [split = this->split_] { copyChatLook(*split); });

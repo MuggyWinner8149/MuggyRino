@@ -18,6 +18,7 @@
 [Setup]
 AppId=app.muggyrino.chat
 AppName=MuggyRino
+AppPublisher=Marvin
 AppVersion={#AppVersion}
 UninstallDisplayIcon={app}\MuggyRino.exe
 DefaultDirName={localappdata}\Programs\MuggyRino
@@ -35,6 +36,14 @@ OutputBaseFilename=MuggyRino-windows-{#AppArch}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+DisableWelcomePage=no
+WizardImageFile=installer-art\windows-wizard.png
+WizardSmallImageFile=..\resources\icon.png
+WizardImageBackColor=$151219
+
+[Messages]
+WelcomeLabel1=Set up MuggyRino
+WelcomeLabel2=Install MuggyRino for your Windows account.
 
 [Files]
 Source: "..\build\MuggyRino\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

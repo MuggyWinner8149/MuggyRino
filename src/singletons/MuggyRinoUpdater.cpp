@@ -8,8 +8,10 @@
 #include "common/Version.hpp"
 #include "util/MuggyRinoPackageUpdate.hpp"
 #include "util/MuggyRinoAttestationCheck.hpp"
+#include "widgets/dialogs/WorkspaceScenesDialog.hpp"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
@@ -489,6 +491,10 @@ void MuggyRinoUpdater::openDownloadedPackage()
     const auto path = extension == u"zip"_s || extension == u"AppImage"_s
                           ? package.absolutePath()
                           : package.absoluteFilePath();
+    if (!saveWorkspaceBeforeUpdate())
+    {
+        qWarning("Could not save the optional MuggyRino workspace snapshot.");
+    }
     if (QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
     {
         this->package_->keepDownload();
@@ -511,6 +517,10 @@ bool MuggyRinoUpdater::restartToApply()
         return false;
     }
     using Result = MuggyRinoPackageUpdate::RestartResult;
+    if (!saveWorkspaceBeforeUpdate())
+    {
+        qWarning("Could not save the optional MuggyRino workspace snapshot.");
+    }
     const auto result = this->package_->restart();
     if (result != Result::Scheduled)
     {

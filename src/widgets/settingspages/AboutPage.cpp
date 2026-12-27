@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/settingspages/AboutPage.hpp"
+#include "util/AppImageLauncher.hpp"
+#include "widgets/dialogs/AppImageSetupDialog.hpp"
 
 #include "Application.hpp"
 #include "common/Common.hpp"
@@ -20,9 +22,11 @@
 #include "widgets/Window.hpp"
 #include "widgets/dialogs/ChatTriageTools.hpp"
 #include "widgets/dialogs/HistoryPowerTools.hpp"
+#include "widgets/dialogs/MuggyRinoSetupSupport.hpp"
 #include "widgets/dialogs/PowerCommandPalette.hpp"
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
+#include "widgets/dialogs/TestDriveDialog.hpp"
 #include "widgets/layout/FlowLayout.hpp"
 #include "widgets/settingspages/AboutHero.hpp"
 #include "widgets/dialogs/MuggyRinoReleaseCheck.hpp"
@@ -196,6 +200,31 @@ AboutPage::AboutPage()
         sectionLayout->addWidget(shortcut);
         auto *actions = new FlowLayout(FlowLayout::Options{0, 8, 8});
         sectionLayout->addLayout(actions);
+        auto *testDrive = actionButton(*actions, QStringLiteral("Test Drive…"),
+                                       QStringLiteral("Try a different look in two sample chats."));
+        QObject::connect(testDrive, &QPushButton::clicked, this, [this] {
+            showTestDrive(this->window());
+        });
+        auto *whatsNew = actionButton(*actions, QStringLiteral("What’s new…"),
+                                     QStringLiteral("See recent changes and open your pre-update workspace."));
+        QObject::connect(whatsNew, &QPushButton::clicked, this, [activeChatWindow] {
+            if (auto *window = activeChatWindow())
+            {
+                showMuggyRinoWhatsNew(window);
+            }
+        });
+        auto *installHelp = actionButton(*actions, QStringLiteral("Fix my install…"),
+                                         QStringLiteral("See how MuggyRino was installed and find the correct update."));
+        QObject::connect(installHelp, &QPushButton::clicked, this, [this] {
+            showMuggyRinoInstallHelp(this->window());
+        });
+        if (!appimage::runningImage().isEmpty())
+        {
+            auto *appImage = actionButton(*actions, QStringLiteral("AppImage setup…"),
+                                          QStringLiteral("Add this copy of MuggyRino to your app menu."));
+            QObject::connect(appImage, &QPushButton::clicked, this,
+                             [this] { showAppImageSetup(this->window()); });
+        }
         auto *palette = actionButton(*actions, QStringLiteral("Command Palette…"),
                                      QStringLiteral("Find tools, run a command, or build your own shortcuts."));
         QObject::connect(palette, &QPushButton::clicked, this, [this, activeChatWindow] {

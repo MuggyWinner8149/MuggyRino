@@ -99,6 +99,10 @@ public:
         const messages::Metadata &metadata,
         const payload::channel_chat_user_message_update::v1::Payload
             &payload) = 0;
+    virtual void onCustomPowerUpRedemption(const messages::Metadata &,
+                                            const boost::json::object &)
+    {
+    }
     // Add your new subscription types above this line
 };
 

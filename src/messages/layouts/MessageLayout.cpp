@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "messages/layouts/MessageLayout.hpp"
+#include "common/ChatMessageStyle.hpp"
+#include "providers/twitch/TwitchChatEvent.hpp"
 
 #include "Application.hpp"
 #include "controllers/highlights/HighlightPhrase.hpp"
@@ -213,6 +215,8 @@ bool MessageLayout::layoutImpl(const MessageLayoutContext &ctx,
                         this->textScaleMultiplier_ != ctx.textScaleMultiplier ||
                         this->timestampScaleMultiplier_ != ctx.timestampScaleMultiplier ||
                         this->extraLineSpacing_ != ctx.extraLineSpacing ||
+                        this->chatStyleKey_ != ctx.chatStyleKey ||
+                        this->showTwitchChatEvent_ != ctx.showTwitchChatEvent ||
                         this->centerBadges_ != ctx.centerBadges;
     layoutRequired |= scaleChanged;
     this->scale_ = ctx.scale;
@@ -222,6 +226,8 @@ bool MessageLayout::layoutImpl(const MessageLayoutContext &ctx,
     this->textScaleMultiplier_ = ctx.textScaleMultiplier;
     this->timestampScaleMultiplier_ = ctx.timestampScaleMultiplier;
     this->extraLineSpacing_ = ctx.extraLineSpacing;
+    this->chatStyleKey_ = ctx.chatStyleKey;
+    this->showTwitchChatEvent_ = ctx.showTwitchChatEvent;
     this->centerBadges_ = ctx.centerBadges;
 
     if (!layoutRequired)
@@ -410,6 +416,18 @@ void MessageLayout::actuallyLayout(const MessageLayoutContext &ctx)
         element->addToContainer(container, ctx);
     }
 
+    const bool privateTwitchEvent = messageFlags.hasAny(
+        MessageFlag::OwnAutoModReceipt, MessageFlag::CustomPowerUp);
+    if (ctx.showTwitchChatEvent && this->message_->twitchChatEvent)
+    {
+        const auto &event = *this->message_->twitchChatEvent;
+        event.header->addToContainer(container, ctx);
+        if (privateTwitchEvent && event.body)
+        {
+            event.body->addToContainer(container, ctx);
+        }
+    }
+
     if (this->height_ != container.getHeight())
     {
         this->deleteBuffer();
@@ -417,6 +435,14 @@ void MessageLayout::actuallyLayout(const MessageLayoutContext &ctx)
 
     container.endLayout();
     this->height_ = container.getHeight();
+    if (privateTwitchEvent && !ctx.showTwitchChatEvent)
+    {
+        this->height_ = 0;
+    }
+    if (this->height_ > 0 && ctx.chatStyle)
+    {
+        this->height_ += qRound(ctx.chatStyle->spacing * ctx.scale);
+    }
     this->firstLineHeight_ = container.getFirstLineHeight();
     this->width_ = static_cast<int>(container.getWidth());
     this->lineCount_ = toCachedMessageMetric(container.getLineCount());

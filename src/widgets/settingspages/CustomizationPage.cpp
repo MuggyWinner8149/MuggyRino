@@ -2425,6 +2425,11 @@ CustomizationPage::~CustomizationPage()
     this->wallpaperCancellation_.request_stop();
 }
 
+void CustomizationPage::showImport()
+{
+    this->editorTabs_->setCurrentIndex(this->importTab_);
+}
+
 void CustomizationPage::buildUi()
 {
     auto *outer = new QVBoxLayout(this);
@@ -2485,6 +2490,7 @@ void CustomizationPage::buildUi()
     addScrollableTab(this->buildChatTab(), u"Chat"_s);
     addScrollableTab(this->buildInterfaceTab(), u"Interface"_s);
     addScrollableTab(this->buildTypographyTab(), u"Text"_s);
+    this->importTab_ = tabs->count();
     addScrollableTab(this->buildShareTab(), u"Share and import"_s);
     workspace->addWidget(tabs);
     workspace->setStretchFactor(0, 2);

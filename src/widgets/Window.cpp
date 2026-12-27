@@ -12,6 +12,7 @@
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
+#include "singletons/Logging.hpp"
 #include "singletons/MuggyRinoUpdater.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Paths.hpp"
@@ -34,6 +35,7 @@
 #include "widgets/dialogs/WelcomeDialog.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
+#include "widgets/helper/ChannelView.hpp"
 #include "widgets/splits/ClosedSplits.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
@@ -50,6 +52,7 @@
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QHeaderView>
+#include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QObject>
@@ -167,6 +170,7 @@ void Window::reopenClosedChat()
     split->setModerationMode(descriptor.moderationMode_);
     split->setFilters(descriptor.filters_);
     split->setCheckSpellingOverride(descriptor.spellCheckOverride);
+    split->getChannelView().setMessageStyles(descriptor.messageStyles);
     split->setAppearanceAtScope(ChatAppearanceScope::Split, closed->appearance,
                                 false);
     tab->insertSplit(split);
@@ -335,6 +339,11 @@ void Window::addLayout()
         notifications.connect(refresh, this->signalHolder_, false);
         dismissedVersion.connect(refresh, this->signalHolder_, false);
         refresh();
+
+        if (auto *app = dynamic_cast<Application *>(getApp()))
+        {
+            this->addLogRecoveryNotice(*layout, *app->getChatLogger());
+        }
     }
 
 #ifdef CHATTERINO_HAVE_PLUGINS
@@ -367,6 +376,70 @@ void Window::addLayout()
 
     this->notebook_->setAllowUserTabManagement(true);
     this->notebook_->setShowAddButton(true);
+}
+
+void Window::addLogRecoveryNotice(QVBoxLayout &layout, ILogging &logger)
+{
+    auto *notice = new QWidget(this);
+    notice->setObjectName(QStringLiteral("chatLogRecoveryNotice"));
+    auto *row = new QHBoxLayout(notice);
+    row->setContentsMargins(8, 4, 6, 4);
+    row->setSpacing(6);
+
+    auto *label = new QLabel(notice);
+    label->setWordWrap(true);
+    row->addWidget(label, 1);
+    auto *retry = new QToolButton(notice);
+    retry->setText(QStringLiteral("Retry saving"));
+    retry->setToolTip(QStringLiteral("Retry the chat logs waiting to be saved"));
+    retry->setFocusPolicy(Qt::StrongFocus);
+    row->addWidget(retry);
+    auto *dismiss = new QToolButton(notice);
+    dismiss->setText(QStringLiteral("×"));
+    dismiss->setToolTip(QStringLiteral("Dismiss the log gap notice"));
+    dismiss->setAccessibleName(dismiss->toolTip());
+    dismiss->setFocusPolicy(Qt::StrongFocus);
+    row->addWidget(dismiss);
+    layout.addWidget(notice);
+
+    const auto refresh = [this, notice, label, retry,
+                          dismiss](const LogRecoveryStatus &status) {
+        const auto skipped = status.skipped - this->dismissedLogEntries_;
+        QString text;
+        if (status.paused)
+        {
+            text = QStringLiteral("Saving paused");
+            if (status.waiting > 0)
+            {
+                text += (status.waiting == 1
+                             ? QStringLiteral(" · %L1 log entry waiting")
+                             : QStringLiteral(" · %L1 log entries waiting"))
+                            .arg(status.waiting);
+            }
+        }
+        if (skipped > 0)
+        {
+            text += status.paused ? QStringLiteral(" · ")
+                                  : QStringLiteral("Log gap · ");
+            text += (skipped == 1 ? QStringLiteral("%L1 entry skipped")
+                                  : QStringLiteral("%L1 entries skipped"))
+                        .arg(skipped);
+        }
+        label->setText(text);
+        retry->setVisible(status.paused);
+        dismiss->setVisible(!status.paused && skipped > 0);
+        notice->setVisible(status.paused || skipped > 0);
+    };
+    QObject::connect(retry, &QToolButton::clicked, this,
+                     [&logger] { logger.retrySaving(); });
+    QObject::connect(dismiss, &QToolButton::clicked, this,
+                     [this, &logger, refresh] {
+                         const auto status = logger.recoveryStatus();
+                         this->dismissedLogEntries_ = status.skipped;
+                         refresh(status);
+                     });
+    this->signalHolder_.managedConnect(logger.recoveryChanged, refresh);
+    refresh(logger.recoveryStatus());
 }
 
 void Window::addCustomTitlebarButtons()

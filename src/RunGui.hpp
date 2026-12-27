@@ -17,6 +17,7 @@ class Updates;
 bool activateExistingGuiInstance(const Paths &paths);
 
 void runGui(QApplication &a, const Modes &modes, const Paths &paths,
-            Settings &settings, const Args &args, Updates &updates);
+            Settings &settings, const Args &args, Updates &updates,
+            bool newProfile);
 
 }

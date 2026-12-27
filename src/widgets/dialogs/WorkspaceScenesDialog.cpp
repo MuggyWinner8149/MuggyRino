@@ -1049,6 +1049,84 @@ void showWorkspaceScenes(Window *window)
     }
 }
 
+namespace {
+
+QString updateSnapshotPath()
+{
+    return QFileInfo(filePath()).dir().filePath(u"workspace-before-update.json"_s);
+}
+
+QJsonObject readUpdateSnapshot()
+{
+    const QFileInfo info(updateSnapshotPath());
+    QFile file(info.absoluteFilePath());
+    if (!info.isFile() || info.isSymLink() || !file.open(QIODevice::ReadOnly) ||
+        file.size() > MAX_FILE_BYTES)
+    {
+        return {};
+    }
+    const auto data = file.read(MAX_FILE_BYTES + 1);
+    if (data.size() > MAX_FILE_BYTES)
+    {
+        return {};
+    }
+    const auto layout = QJsonDocument::fromJson(data).object();
+    return validLayout(layout) ? layout : QJsonObject{};
+}
+
+}  // namespace
+
+bool saveWorkspaceBeforeUpdate()
+{
+    auto *app = dynamic_cast<Application *>(tryGetApp());
+    if (!app || !getSettings()->isSaveEnabled())
+    {
+        return false;
+    }
+    const auto layout = captureLayout(app->getWindows()->getMainWindow());
+    if (!validLayout(layout))
+    {
+        return false;
+    }
+    const auto data = QJsonDocument(layout).toJson(QJsonDocument::Compact);
+    if (data.size() > MAX_FILE_BYTES)
+    {
+        return false;
+    }
+    const auto path = updateSnapshotPath();
+    if (QFileInfo(path).isSymLink())
+    {
+        return false;
+    }
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) &&
+           file.write(data) == data.size() && file.commit();
+}
+
+bool hasWorkspaceBeforeUpdate()
+{
+    return !readUpdateSnapshot().isEmpty();
+}
+
+void openWorkspaceBeforeUpdate(Window *window)
+{
+    const auto layout = readUpdateSnapshot();
+    if (!window || layout.isEmpty())
+    {
+        QMessageBox::information(window, u"Workspace snapshot"_s,
+                                 u"No saved workspace from before the update is available."_s);
+        return;
+    }
+    const auto tabs = layout.value("tabs"_L1).toArray();
+    auto &opened = getApp()->getWindows()->openWorkspaceScene(
+        decodeLayout(layout), [&tabs](SplitContainer &tab, size_t index) {
+            restoreSplitAppearance(tab, tabs[index].toObject());
+        });
+    opened.resize(window->size());
+    activate(opened);
+}
+
 void undoWorkspaceScene(Window *window)
 {
     auto &transition = lastTransition();

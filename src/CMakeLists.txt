@@ -28,6 +28,8 @@ set(SOURCE_FILES
         common/ChannelChatters.cpp
         common/ChannelChatters.hpp
         common/Channel.cpp
+        common/ChatMessageStyle.cpp
+        common/ChatMessageStyle.hpp
         common/ChatAppearance.hpp
         common/SettingFavorite.hpp
         common/Channel.hpp
@@ -665,6 +667,8 @@ set(SOURCE_FILES
         providers/twitch/api/TwitchGifs.hpp
         providers/twitch/api/TwitchGql.cpp
         providers/twitch/TwitchChannel.cpp
+        providers/twitch/TwitchChatEvent.cpp
+        providers/twitch/TwitchChatEvent.hpp
         providers/twitch/TwitchChannel.hpp
         providers/twitch/TwitchCommon.cpp
         providers/twitch/TwitchCommon.hpp
@@ -794,12 +798,16 @@ set(SOURCE_FILES
 
         singletons/helper/GifTimer.cpp
         singletons/helper/GifTimer.hpp
+        singletons/helper/ChatLogFile.cpp
+        singletons/helper/ChatLogFile.hpp
         singletons/helper/LoggingChannel.cpp
         singletons/helper/LoggingChannel.hpp
 
         util/AbandonObject.hpp
         util/AttachToConsole.cpp
         util/AttachToConsole.hpp
+        util/AppImageLauncher.cpp
+        util/AppImageLauncher.hpp
         util/Backup.cpp
         util/Backup.hpp
         util/BadgeRegistry.cpp
@@ -1021,6 +1029,10 @@ set(SOURCE_FILES
         widgets/dialogs/PowerCommandPalette.cpp
         widgets/dialogs/PowerCommandPalette.hpp
         widgets/dialogs/ChatTriageTools.cpp
+        widgets/dialogs/ChatMessageStyleDialog.cpp
+        widgets/dialogs/ChatMessageStyleDialog.hpp
+        widgets/dialogs/TwitchPowerUpCardsDialog.cpp
+        widgets/dialogs/TwitchPowerUpCardsDialog.hpp
         widgets/dialogs/ChatTriageTools.hpp
         widgets/dialogs/HistoryPowerTools.cpp
         widgets/dialogs/HistoryPowerTools.hpp
@@ -1100,6 +1112,12 @@ set(SOURCE_FILES
         widgets/dialogs/UserRolesView.hpp
         widgets/dialogs/VanityDialog.cpp
         widgets/dialogs/VanityDialog.hpp
+        widgets/dialogs/AppImageSetupDialog.cpp
+        widgets/dialogs/AppImageSetupDialog.hpp
+        widgets/dialogs/TestDriveDialog.cpp
+        widgets/dialogs/TestDriveDialog.hpp
+        widgets/dialogs/MuggyRinoSetupSupport.cpp
+        widgets/dialogs/MuggyRinoSetupSupport.hpp
         widgets/dialogs/WelcomeDialog.cpp
         widgets/dialogs/WelcomeDialog.hpp
         widgets/dialogs/YouTubeLoginPage.cpp

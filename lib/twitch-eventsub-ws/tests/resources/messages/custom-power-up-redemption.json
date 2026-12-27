@@ -1,0 +1,38 @@
+{
+  "metadata": {
+    "message_id": "1205c2c1-7da2-48f3-a03c-4cb16a10e9e5",
+    "message_type": "notification",
+    "message_timestamp": "2026-12-27T12:00:00.000Z",
+    "subscription_type": "channel.custom_power_up_redemption.add",
+    "subscription_version": "1"
+  },
+  "payload": {
+    "subscription": {
+      "id": "d0e995f3-c580-4377-9bde-a382baa6c800",
+      "status": "enabled",
+      "type": "channel.custom_power_up_redemption.add",
+      "version": "1",
+      "cost": 0,
+      "condition": {"broadcaster_user_id": "123"},
+      "transport": {"method": "websocket", "session_id": "fixture"},
+      "created_at": "2026-12-27T12:00:00.000Z"
+    },
+    "event": {
+      "id": "74f285b9-abe6-4061-816a-dc7789888073",
+      "broadcaster_user_id": "123",
+      "broadcaster_user_login": "fixturehost",
+      "broadcaster_user_name": "FixtureHost",
+      "user_id": "345",
+      "user_login": "fixtureviewer",
+      "user_name": "FixtureViewer",
+      "user_input": "Play the next round with one hand",
+      "status": "fulfilled",
+      "custom_power_up": {
+        "id": "70001234-abcd-4fef-9989-59ac52006000",
+        "title": "Pick a challenge",
+        "bits": 25
+      },
+      "redeemed_at": "2026-12-27T12:00:00.000Z"
+    }
+  }
+}

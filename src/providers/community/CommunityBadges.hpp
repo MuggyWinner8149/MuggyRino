@@ -34,6 +34,7 @@ float muggyBadgeSizeMultiplier();
 QImage readCustomBadgeImage(const QString &file);
 std::optional<QHash<QString, EmotePtr>> parseStreamNook(const QJsonObject &root);
 std::optional<QHash<QString, EmotePtr>> parseLimerino(const QJsonObject &root);
+std::optional<QHash<QString, EmotePtr>> parseMuggyRino(const QJsonObject &root);
 
 }  // namespace chatbadges
 
@@ -62,7 +63,7 @@ private:
     mutable std::shared_mutex mutex_;
     Catalog streamNook_;
     Catalog limerino_;
-    QHash<QString, EmotePtr> muggyRinoBadges_;
+    Catalog muggyRino_;
     QString localUserID_;
     EmotePtr localBadge_;
     QTimer refreshTimer_;

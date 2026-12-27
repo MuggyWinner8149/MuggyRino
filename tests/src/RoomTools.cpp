@@ -10,14 +10,17 @@
 #include "mocks/EmoteController.hpp"
 #include "mocks/TwitchIrcServer.hpp"
 #include "messages/Message.hpp"
+#include "singletons/helper/LoggingChannel.hpp"
 #include "singletons/Logging.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
 #include "util/LocalHistorySearch.hpp"
 #include "util/ModerationHistory.hpp"
 #include "widgets/dialogs/ChatTriageTools.hpp"
+#include "widgets/dialogs/ChatMessageStyleDialog.hpp"
 #include "widgets/dialogs/RoomToolsDialog.hpp"
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
+#include "widgets/helper/ChannelView.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitHeader.hpp"
 #include "widgets/splits/SplitInput.hpp"
@@ -28,17 +31,23 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
+#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QTemporaryDir>
+#include <QThread>
 
 using namespace chatterino;
 
@@ -244,6 +253,150 @@ TEST(RoomToolsTest, LogWorkerPreservesOrderAndDrainsWhenDirectoryChanges)
                   QStringLiteral("fixture_user: after the directory change")});
 }
 
+TEST(RoomToolsTest, LogRecoveryRestoresDailyAndStreamLogsAfterBlockedDirectory)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    const auto directory = profile.filePath(QStringLiteral("logs"));
+    {
+        QFile blocker(directory);
+        ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
+    }
+
+    LogRecoveryBudget budget;
+    LoggingChannel logging(QStringLiteral("fixture"), QStringLiteral("Twitch"),
+                           directory, budget);
+    LoggingChannel::Row row{};
+    row.timestamp = QDateTime::fromString(
+        QStringLiteral("2026-12-26T23:59:00Z"), Qt::ISODate);
+    row.timestampFormat = QStringLiteral("Disable");
+    row.streamID = QStringLiteral("first-stream");
+    row.text = QStringLiteral("while blocked");
+    logging.addMessage(row);
+    logging.flushPending();
+    ASSERT_EQ(budget.waiting, 2);
+
+    ASSERT_TRUE(QFile::remove(directory));
+    ASSERT_TRUE(QDir().mkpath(directory));
+    logging.flushPending(true, true);
+    EXPECT_EQ(budget.waiting, 0);
+    row.text = QStringLiteral("after repair");
+    logging.addMessage(row);
+    row.timestamp = row.timestamp.addSecs(120);
+    row.streamID = QStringLiteral("next-stream");
+    row.text = QStringLiteral("next day and stream");
+    logging.addMessage(row);
+    logging.flushPending();
+
+    const QDir logs(directory + QStringLiteral("/Twitch/Channels/fixture"));
+    const auto read = [&](const QString &suffix) {
+        QFile file(logs.filePath(QStringLiteral("fixture-%1.log").arg(suffix)));
+        EXPECT_TRUE(file.open(QIODevice::ReadOnly));
+        auto lines = file.readAll().split('\n');
+        lines.removeIf([](const auto &line) {
+            return line.isEmpty() || line.startsWith("# ");
+        });
+        return lines;
+    };
+    for (const auto &suffix :
+         {QStringLiteral("2026-12-26"), QStringLiteral("first-stream")})
+    {
+        const QList<QByteArray> expected{"while blocked", "after repair"};
+        EXPECT_EQ(read(suffix), expected);
+    }
+    for (const auto &suffix :
+         {QStringLiteral("2026-12-27"), QStringLiteral("next-stream")})
+    {
+        EXPECT_EQ(read(suffix), QList<QByteArray>{"next day and stream"});
+    }
+}
+
+TEST(RoomToolsTest, LogRecoveryRetriesWithoutIncomingChatAndKeepsClosedRooms)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    const auto destination = profile.filePath(QStringLiteral("logs"));
+    {
+        QFile blocker(destination);
+        ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
+    }
+    RoomProfileApp app(profile.path());
+    app.settings.logPath = destination;
+    app.settings.enableLogging = true;
+    app.settings.logTimestampFormat = QStringLiteral("Disable");
+    const auto platform = QStringLiteral("Twitch");
+    const auto channel = QStringLiteral("fixture");
+
+    Logging logger(app.settings);
+    for (const auto *text : {"first", "second", "third"})
+    {
+        auto message = std::make_shared<Message>();
+        message->messageText = QString::fromLatin1(text);
+        logger.addMessage(channel, message, platform, {});
+    }
+    logger.closeChannel(channel, platform);
+    ASSERT_TRUE(logger.recoveryStatus().paused);
+    ASSERT_EQ(logger.recoveryStatus().waiting, 3);
+    logger.retrySaving();
+    logger.sync();
+    EXPECT_EQ(logger.recoveryStatus().waiting, 3);
+
+    ASSERT_TRUE(QFile::remove(destination));
+    ASSERT_TRUE(QDir().mkpath(destination));
+    logger.retrySaving();
+    logger.sync();
+    EXPECT_FALSE(logger.recoveryStatus().paused);
+    EXPECT_EQ(logger.recoveryStatus().waiting, 0);
+    EXPECT_EQ(logger.recoveryStatus().skipped, 0);
+
+    QFile file(destination + QStringLiteral("/Twitch/Channels/fixture/fixture-%1.log")
+                                 .arg(QDate::currentDate().toString(Qt::ISODate)));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    auto lines = file.readAll().split('\n');
+    lines.removeIf([](const auto &line) {
+        return line.isEmpty() || line.startsWith("# ");
+    });
+    const QList<QByteArray> expected{"first", "second", "third"};
+    EXPECT_EQ(lines, expected);
+}
+
+TEST(RoomToolsTest, LogRecoveryAutomaticallySavesWhenTheFolderReturns)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    const auto destination = profile.filePath(QStringLiteral("logs"));
+    {
+        QFile blocker(destination);
+        ASSERT_TRUE(blocker.open(QIODevice::WriteOnly));
+    }
+    RoomProfileApp app(profile.path());
+    app.settings.logPath = destination;
+    app.settings.enableLogging = true;
+    Logging logger(app.settings);
+    auto message = std::make_shared<Message>();
+    message->messageText = QStringLiteral("recover without new chat");
+    logger.addMessage(QStringLiteral("fixture"), message,
+                      QStringLiteral("Twitch"), {});
+    logger.sync();
+    ASSERT_TRUE(logger.recoveryStatus().paused);
+
+    ASSERT_TRUE(QFile::remove(destination));
+    ASSERT_TRUE(QDir().mkpath(destination));
+    QElapsedTimer timeout;
+    timeout.start();
+    while (logger.recoveryStatus().paused && timeout.elapsed() < 8000)
+    {
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        QThread::msleep(10);
+    }
+    EXPECT_EQ(logger.recoveryStatus(), LogRecoveryStatus{});
+
+    QFile file(destination + QStringLiteral("/Twitch/Channels/fixture/fixture-%1.log")
+                                 .arg(QDate::currentDate().toString(Qt::ISODate)));
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_EQ(file.readAll().count("recover without new chat"), 1);
+}
+
 TEST(RoomToolsTest, ModerationHistoryKeepsResultsAndOmitsRequestContents)
 {
     const QTemporaryDir directory;
@@ -347,6 +500,58 @@ TEST(RoomToolsTest, HandoffShowsSourceAndMessageAsPlainText)
         }
     }
     FAIL() << "Missing the original message preview";
+}
+
+TEST(RoomToolsTest, MessageStyleEditorPreviewsAndSavesOnlyInItsSplit)
+{
+    const QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    RoomSplitApp app(profile.path());
+    Split split(nullptr);
+    Split comparison(nullptr);
+    const auto channel = std::make_shared<Channel>(QStringLiteral("fixture"),
+                                                   Channel::Type::Twitch);
+    split.setChannel(IndirectChannel(channel));
+    comparison.setChannel(IndirectChannel(channel));
+
+    const auto sample = std::make_shared<Message>();
+    sample->loginName = QStringLiteral("fixture_viewer");
+    sample->messageText = QStringLiteral("A first message in this chat");
+    sample->flags.set(MessageFlag::FirstMessage);
+    showChatMessageStyleEditor(split, sample);
+    auto *dialog = split.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    auto *matches = dialog->findChild<QComboBox *>();
+    auto *preview = dialog->findChild<QLabel *>(QStringLiteral("messageStylePreview"));
+    auto *buttons = dialog->findChild<QDialogButtonBox *>();
+    ASSERT_NE(matches, nullptr);
+    ASSERT_NE(preview, nullptr);
+    ASSERT_NE(buttons, nullptr);
+    EXPECT_EQ(matches->currentText(), QStringLiteral("First-time chatters"));
+    EXPECT_EQ(preview->text(), sample->messageText);
+
+    const auto originalSize = preview->font().pointSizeF();
+    const auto spinBoxes = dialog->findChildren<QSpinBox *>();
+    const auto size = std::ranges::find_if(spinBoxes, [](auto *spin) { return spin->maximum() == 160; });
+    ASSERT_NE(size, spinBoxes.end());
+    (*size)->setValue(140);
+    EXPECT_GT(preview->font().pointSizeF(), originalSize);
+    for (int width : {430, 340})
+    {
+        dialog->resize(width, dialog->sizeHint().height());
+        dialog->layout()->activate();
+        EXPECT_TRUE(dialog->rect().contains(buttons->geometry()));
+        EXPECT_TRUE(dialog->rect().contains(preview->geometry()));
+    }
+
+    auto *save = buttons->button(QDialogButtonBox::Save);
+    ASSERT_NE(save, nullptr);
+    save->click();
+    const auto &rules = split.getChannelView().messageStyles();
+    ASSERT_EQ(rules.size(), 1);
+    EXPECT_EQ(rules.front().target.match, ChatStyleMatch::FirstMessage);
+    EXPECT_EQ(rules.front().textScale, 140);
+    EXPECT_TRUE(comparison.getChannelView().messageStyles().empty());
 }
 
 TEST(RoomToolsTest, RoomPresetAndQuickReplyApplyOnlyToTheirRoom)

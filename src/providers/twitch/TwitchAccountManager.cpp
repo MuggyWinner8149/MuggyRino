@@ -122,6 +122,19 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
                 app->getAccounts()->twitch.currentUserNameChanged.invoke();
             }
 
+            this->validatedScopes_.clear();
+            if (json["user_id"_L1].toString() == account->getUserId())
+            {
+                this->validatedAccount_ = account;
+                for (const auto scope : json["scopes"_L1].toArray())
+                {
+                    this->validatedScopes_.append(scope.toString());
+                }
+            }
+            else
+            {
+                this->validatedAccount_.reset();
+            }
             this->loginRestored.invoke();
             auto missing = missingScopes(json["scopes"_L1].toArray());
             if (!missing.isEmpty())
@@ -147,6 +160,8 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
             }
             if (res.status() == 401)
             {
+                this->validatedAccount_.reset();
+                this->validatedScopes_.clear();
                 this->loginExpired.invoke();
                 this->showAccountWarning(
                     u"Your Twitch login for %1 is no longer valid. "
@@ -170,6 +185,13 @@ void TwitchAccountManager::validateCurrentAccount(const QString &eventSubUserID)
             }
         })
         .execute();
+}
+
+bool TwitchAccountManager::currentHasScope(QStringView scope) const
+{
+    const std::scoped_lock lock(this->mutex_);
+    const auto account = this->validatedAccount_.lock();
+    return account && account == this->currentUser_ && this->validatedScopes_.contains(scope);
 }
 
 void TwitchAccountManager::showAccountWarning(const QString &text,
@@ -286,6 +308,8 @@ TwitchAccountManager::TwitchAccountManager()
         this->validationInFlight_ = false;
         this->eventSubAuthFailed_ = false;
         this->lastValidationWarning_.clear();
+        this->validatedAccount_.reset();
+        this->validatedScopes_.clear();
         auto currentUser = this->getCurrent();
         currentUser->loadBlocks();
         currentUser->loadSeventvUserID();

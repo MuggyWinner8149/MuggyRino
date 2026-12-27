@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "singletons/helper/ChatLogFile.hpp"
+
 #include <QDateTime>
 #include <QFile>
 #include <QString>
@@ -30,7 +32,8 @@ public:
         qsizetype textSize() const;
     };
 
-    LoggingChannel(QString channelName, QString platform, QString directory);
+    LoggingChannel(QString channelName, QString platform, QString directory,
+                   LogRecoveryBudget &budget);
     ~LoggingChannel();
 
     LoggingChannel(const LoggingChannel &) = delete;
@@ -41,26 +44,24 @@ public:
 
     void addMessage(const Row &message);
     void changeDirectory(QString directory);
-    void flushPending();
+    void flushPending(bool directoryPresent = true, bool retryNow = false);
+    bool needsRetry() const;
+    bool hasQueuedMessages() const;
 
 private:
-    void openLogFile(const QDateTime &date);
-    void openStreamLogFile(const QString &streamID);
-
     const QString channelName;
     const QString fileSystemName;
-    const QString platform;
-    QString baseDirectory;
     QString subDirectory;
+    QString directory_;
 
-    QFile fileHandle;
-    QFile currentStreamFileHandle;
-    bool filePending_ = false;
-    bool streamPending_ = false;
-    QString currentStreamID;
-
-    QString dateString;
+    QFile dailyFile_;
+    QFile streamFile_;
+    ChatLogFile dailyLog_;
+    ChatLogFile streamLog_;
     QDate date_;
+    QString dailyName_;
+    QString streamID_;
+    QString streamName_;
 };
 
-}
+}  // namespace chatterino

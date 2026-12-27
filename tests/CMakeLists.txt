@@ -1,5 +1,22 @@
 project(chatterino-test)
 
+if(BUILD_LOG_RECOVERY_TESTS)
+    add_executable(chat-log-recovery-test
+        src/ChatLogFile.cpp
+        src/Test.cpp
+        ${CMAKE_SOURCE_DIR}/src/common/QLogging.cpp
+        ${CMAKE_SOURCE_DIR}/src/singletons/helper/ChatLogFile.cpp)
+    target_include_directories(chat-log-recovery-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(chat-log-recovery-test PRIVATE
+        Qt${MAJOR_QT_VERSION}::Core GTest::gmock_main)
+    add_test(NAME MuggyRino.ChatLogRecovery COMMAND chat-log-recovery-test)
+    set_tests_properties(MuggyRino.ChatLogRecovery PROPERTIES TIMEOUT 25)
+endif()
+
+if(NOT BUILD_TESTS)
+    return()
+endif()
+
 option(CHATTERINO_TEST_USE_PUBLIC_HTTPBIN "Use public httpbin for testing network requests" OFF)
 
 set(test_SOURCES
@@ -58,9 +75,11 @@ set(test_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/RoomReviewDialog.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/TwitchNameHistory.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/UsercardAppearance.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/TestDrive.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/EditUserNotesDialog.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/UsercardMessageHistory.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/UsercardTwitchBadges.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/ChatLogFile.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/RoomTools.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Commands.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/FlagsEnum.cpp
@@ -87,6 +106,19 @@ set(test_SOURCES
     )
 
 add_executable(${PROJECT_NAME} ${test_SOURCES})
+
+if(UNIX)
+    target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/AppImageLauncher.cpp)
+endif()
+
+if(APPLE)
+    target_sources(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/GifTimerMac.mm)
+    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/src/GifTimerMac.mm
+        PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        OBJCXX_STANDARD ${CMAKE_CXX_STANDARD}
+        OBJCXX_STANDARD_REQUIRED ON)
+endif()
 
 if(CHATTERINO_SANITIZER_SUPPORT)
     add_sanitizers(${PROJECT_NAME})

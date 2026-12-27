@@ -2,6 +2,30 @@
 
 Chatterino includes a set of unit tests and benchmarks. These can be built using CMake by adding the `-DBUILD_TESTS=On` and `-DBUILD_BENCHMARKS=On` flags respectively.
 
+## MuggyRino long-session check on Mac
+
+Run this against the packaged app before a release that changes chat, logging, or rendering.
+
+```sh
+caffeinate -i python3 .CI/muggyrino-soak.py /path/to/MuggyRino.app
+```
+
+The default run fills 1,000 messages of scrollback in each of 50 rooms, then replays three hours of chat at four messages per second per room plus periodic bursts. It uses a portable copy with a local chat server and synthetic animated emote. The report directory is printed when the run starts. Use `--seconds 20 --rooms 3 --scrollback 100` to check the setup quickly.
+
+- `report.json` records the message count, the first gap or ordering issue, and the change in memory footprint between earlier and later samples.
+- `samples.csv` shows the footprint, CPU time as a percentage of one core, and log backlog at each sample.
+- During a long run, scroll back in the test window and note the top message. Switch tabs and check for the unread marker, then minimize and restore while that message is still in scrollback. Verify the same message is visible and the animated emote resumes.
+
+Run the recovery checks separately.
+
+```sh
+python3 .CI/muggyrino-soak.py /path/to/MuggyRino.app --faults
+```
+
+The runner drops the test connection, checks message order after a burst and a forced restart, then temporarily blocks the log directory. It checks that the app saves the queued messages in order when the directory returns, even with no new chat. It also checks the log gap marker after the queue fills. Use `--observe-fault-seconds 60` to inspect the status and **Retry saving** button while the destination is offline. The runner writes the results to a separate `report.json`.
+
+The Windows, macOS, and Linux package jobs run the focused log recovery checks before packaging. For a local build configured with `-DBUILD_LOG_RECOVERY_TESTS=On`, run `ctest --test-dir build --no-tests=error -R 'MuggyRino[.]ChatLogRecovery' --output-on-failure`.
+
 ## Adding your own test
 
 1. Create a new file for the file you're adding tests for. If you're creating tests for `src/providers/emoji/Emojis.cpp`, create `tests/src/Emojis.cpp`.

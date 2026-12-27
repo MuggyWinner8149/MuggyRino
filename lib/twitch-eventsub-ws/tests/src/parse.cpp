@@ -141,6 +141,15 @@ class NoOpListener : public chatterino::eventsub::lib::Listener
         override
     {
     }
+
+    void onCustomPowerUpRedemption(const messages::Metadata &,
+                                    const boost::json::object &event) override
+    {
+        this->powerUp = event;
+    }
+
+public:
+    boost::json::object powerUp;
 };
 
 }  // namespace
@@ -154,7 +163,8 @@ TEST_P(TestHandleMessageP, Run)
     auto buf = readToFlatBuffer(filePath(GetParam() + ".json"));
 
     auto log = std::make_shared<NullLogger>();
-    std::unique_ptr<Listener> listener = std::make_unique<NoOpListener>();
+    auto listener = std::make_unique<NoOpListener>();
+    auto *observed = listener.get();
     boost::asio::io_context ioc;
     boost::asio::ssl::context ssl(
         boost::asio::ssl::context::method::tls_client);
@@ -162,6 +172,13 @@ TEST_P(TestHandleMessageP, Run)
     auto ec = sess->handleMessage(buf);
     ASSERT_FALSE(ec.failed())
         << ec.what() << ec.message() << ec.location().to_string();
+    if (GetParam() == "custom-power-up-redemption")
+    {
+        ASSERT_TRUE(observed->powerUp.contains("custom_power_up"));
+        EXPECT_EQ(observed->powerUp.at("broadcaster_user_id").as_string(), "123");
+        EXPECT_EQ(observed->powerUp.at("user_input").as_string(),
+                  "Play the next round with one hand");
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(HandleMessage, TestHandleMessageP,

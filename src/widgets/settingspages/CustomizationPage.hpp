@@ -36,6 +36,7 @@ public:
     void onShow() override;
     bool filterElements(const QString &query) override;
     void flushThemeEdits();
+    void showImport();
 
 protected:
     bool event(QEvent *event) override;
@@ -119,6 +120,7 @@ private:
     QPushButton *cancelWallpaperButton_{};
     QSplitter *workspace_{};
     QTabWidget *editorTabs_{};
+    int importTab_{};
     ThemePreviewWidget *preview_{};
     QLineEdit *previewSample_{};
     QWidget *colorsEditor_{};

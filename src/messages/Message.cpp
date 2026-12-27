@@ -213,8 +213,13 @@ std::shared_ptr<Message> Message::clone() const
     cloned->highlightColor = this->highlightColor;
     cloned->highlightMatches = this->highlightMatches;
     cloned->autoModReview = this->autoModReview;
+    cloned->twitchChatEvent = this->twitchChatEvent;
     cloned->replyThread = this->replyThread;
     cloned->replyParent = this->replyParent;
+    if (this->replyTargetLogin)
+    {
+        cloned->replyTargetLogin = std::make_unique<const QString>(*this->replyTargetLogin);
+    }
     cloned->translatedFrom = this->translatedFrom;
     cloned->count = this->count;
     cloned->reward = this->reward;

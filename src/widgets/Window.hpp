@@ -11,6 +11,7 @@
 #include <pajlada/signals/signalholder.hpp>
 
 class QMenu;
+class QVBoxLayout;
 
 namespace chatterino {
 
@@ -20,6 +21,7 @@ class Theme;
 class UpdateDialog;
 class SplitNotebook;
 class Channel;
+class ILogging;
 
 /**
  * @exposeenum c2.WindowType
@@ -51,6 +53,7 @@ private:
             &actions);
     void addShortcuts() override;
     void addLayout();
+    void addLogRecoveryNotice(QVBoxLayout &layout, ILogging &logger);
     void onAccountSelected();
     void addMenuBar();
     void reopenClosedChat();
@@ -60,6 +63,7 @@ private:
     SplitNotebook *notebook_;
     LabelButton *userLabel_ = nullptr;
     std::shared_ptr<UpdateDialog> updateDialogHandle_;
+    quint64 dismissedLogEntries_ = 0;
 
     pajlada::Signals::SignalHolder signalHolder_;
 

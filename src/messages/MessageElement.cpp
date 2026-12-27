@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "messages/MessageElement.hpp"
+#include "common/ChatMessageStyle.hpp"
 
 #include "Application.hpp"
 #include "common/Channel.hpp"
@@ -535,7 +536,8 @@ void EmoteElement::addToContainer(MessageLayoutContainer &container,
         !this->getFlags().has(MessageElementFlag::RepliedMessage);
 
     const bool renderGigantified =
-        this->gigantified_ && getSettings()->enableGigantifyEmotes;
+        this->gigantified_ && getSettings()->enableGigantifyEmotes &&
+        (!ctx.chatStyle || !ctx.chatStyle->stillEmotes);
     const bool renderTwitchGif =
         this->isTwitchGif_ && getSettings()->enableTwitchGifs;
     const bool gifAsEmote =
@@ -1802,7 +1804,20 @@ void TextElement::addWordsToContainer(const QStringList &words,
         const auto textScale = effectiveStyle == FontStyle::TimestampMedium
                                    ? container.getTimestampScale()
                                    : container.getTextScale();
-        auto metrics = app->getFonts()->getFontMetrics(effectiveStyle, textScale);
+        const bool styleBody = ctx.chatStyle &&
+            this->getFlags().has(MessageElementFlag::Text) &&
+            !this->getFlags().hasAny(MessageElementFlag::Username,
+                                     MessageElementFlag::Timestamp,
+                                     MessageElementFlag::RepliedMessage,
+                                     MessageElementFlag::HeaderTimestamp);
+        std::shared_ptr<QFont> fontOverride;
+        if (styleBody && !ctx.chatStyle->fontFamily.isEmpty())
+        {
+            fontOverride = std::make_shared<QFont>(app->getFonts()->getFont(effectiveStyle, textScale));
+            fontOverride->setFamily(ctx.chatStyle->fontFamily);
+        }
+        auto metrics = fontOverride ? QFontMetricsF(*fontOverride)
+                                    : app->getFonts()->getFontMetrics(effectiveStyle, textScale);
 #ifdef Q_OS_WIN
         const bool measureUsernameWithLayout = false;
 #else
@@ -1814,8 +1829,8 @@ void TextElement::addWordsToContainer(const QStringList &words,
                                             effectiveStyle,
                                             textScale)
                                       : QFont{};
-        const QFont *layoutFont =
-            measureUsernameWithLayout ? &usernameFont : nullptr;
+        const QFont *layoutFont = fontOverride ? fontOverride.get()
+            : measureUsernameWithLayout ? &usernameFont : nullptr;
 
         const auto tracksMessageText =
             getSettings()->highlightMatchedFragments &&
@@ -1846,13 +1861,20 @@ void TextElement::addWordsToContainer(const QStringList &words,
 
             auto getTextLayoutElement = [&](QString text, QSizeF size,
                                             bool hasTrailingSpace) {
-                auto color = this->color_.getColor(ctx.messageColors);
+                const bool styleColor = styleBody && ctx.chatStyle->textColor.isValid() &&
+                                        this->color_.type() == MessageColor::Text;
+                auto color = styleColor ? ctx.chatStyle->textColor
+                                        : this->color_.getColor(ctx.messageColors);
                 app->getThemes()->normalizeColor(color);
 
                 auto *e = new TextLayoutElement(
                     *this, text, size, color, effectiveStyle,
-                    this->color_.type(), textScale,
+                    styleColor ? MessageColor::Custom : this->color_.type(), textScale,
                     container.getImageScale() / container.getScale());
+                if (fontOverride)
+                {
+                    e->setFontOverride(fontOverride);
+                }
                 e->setTrailingSpace(hasTrailingSpace);
                 e->setText(text);
                 e->setWordId(wordId);

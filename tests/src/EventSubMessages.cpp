@@ -9,9 +9,12 @@
 #include "lib/Snapshot.hpp"
 #include "messages/Message.hpp"
 #include "mocks/BaseApplication.hpp"
+#include "mocks/Helix.hpp"
 #include "mocks/Logging.hpp"
 #include "mocks/TwitchIrcServer.hpp"
 #include "providers/twitch/eventsub/Connection.hpp"
+#include "providers/twitch/TwitchAccount.hpp"
+#include "providers/twitch/TwitchChatEvent.hpp"
 #include "Test.hpp"
 #include "util/QCompareTransparent.hpp"
 
@@ -283,6 +286,18 @@ public:
 
         this->mockApplication = std::make_unique<MockApplication>();
 
+        if (param.startsWith(u"channel-chat-user-message-"))
+        {
+            initializeHelix(&this->helix);
+            const auto event = this->snapshot->input().toObject();
+            auto &accounts = this->mockApplication->accounts.twitch;
+            accounts.accounts.append(std::make_shared<TwitchAccount>(
+                event.value("user_login").toString(), "fixture-token", "fixture-client",
+                event.value("user_id").toString()));
+            accounts.currentUsername = event.value("user_login").toString();
+            accounts.load();
+        }
+
         this->mainChannel = makeMockTwitchChannel("pajlada");
         this->mainChannel->setRoomId("11148817");
 
@@ -300,6 +315,7 @@ public:
     std::shared_ptr<TwitchChannel> mainChannel;
     std::unique_ptr<MockApplication> mockApplication;
     std::unique_ptr<testlib::Snapshot> snapshot;
+    testing::NiceMock<mock::Helix> helix;
 };
 
 TEST_P(TestEventSubMessagesP, Run)
@@ -349,6 +365,24 @@ TEST_P(TestEventSubMessagesP, Run)
     }
 
     auto messages = mainChannel->getMessageSnapshot();
+    const bool ownReceipt = subcategory.startsWith(u"channel-chat-user-message-");
+    if (ownReceipt)
+    {
+        ASSERT_EQ(messages.size(), 1);
+        const auto &message = messages.front();
+        const auto event = input[0].toObject();
+        const auto status = event.value("status").toString();
+        const auto kind = status == "approved" ? TwitchChatEventKind::Approved
+                         : status == "denied" ? TwitchChatEventKind::Declined
+                                              : TwitchChatEventKind::Held;
+        EXPECT_EQ(message->id, event.value("message_id").toString());
+        EXPECT_TRUE(message->flags.hasAll(MessageFlag::OwnAutoModReceipt, MessageFlag::DoNotLog));
+        EXPECT_TRUE(message->messageText.isEmpty());
+        ASSERT_TRUE(message->twitchChatEvent);
+        EXPECT_EQ(message->twitchChatEvent->ownerId, event.value("user_id").toString());
+        EXPECT_EQ(message->twitchChatEvent->text, event.value("message").toObject().value("text").toString());
+        EXPECT_EQ(message->twitchChatEvent->kind, kind);
+    }
     QJsonArray output;
     for (const auto &message : messages)
     {
@@ -359,6 +393,24 @@ TEST_P(TestEventSubMessagesP, Run)
         << "Snapshot " << snapshot->name() << " failed. Expected JSON to be\n"
         << QJsonDocument(snapshot->output().toArray()).toJson() << "\nbut got\n"
         << QJsonDocument(output).toJson() << "\ninstead.";
+
+    if (ownReceipt && messages.front()->twitchChatEvent->kind != TwitchChatEventKind::Declined)
+    {
+        const auto &preview = messages.front();
+        mainChannel->receiveOwnAutoModStatus(mainChannel->roomId(), preview->userID,
+            preview->id, preview->twitchChatEvent->text, TwitchChatEventKind::Approved,
+            preview->serverReceivedTime);
+        auto echo = std::make_shared<Message>();
+        echo->id = preview->id;
+        echo->userID = preview->userID;
+        echo->messageText = preview->twitchChatEvent->text;
+        ASSERT_TRUE(mainChannel->replaceOwnAutoModPreview(echo, MessageContext::Repost));
+        EXPECT_EQ(mainChannel->countMessages(), 1);
+        EXPECT_EQ(mainChannel->findMessageByID(echo->id), echo);
+        ASSERT_TRUE(echo->twitchChatEvent);
+        EXPECT_EQ(echo->twitchChatEvent->kind, TwitchChatEventKind::Approved);
+        EXPECT_TRUE(echo->twitchChatEvent->text.isEmpty());
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(

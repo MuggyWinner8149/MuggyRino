@@ -1445,6 +1445,16 @@ void IrcMessageHandler::addMessage(Communi::IrcMessage *message,
 
     if (msg)
     {
+        msg->flags.set(MessageFlag::TwitchPowerUp,
+                       isGigantifiedEmote || tags.getOrEmpty("msg-id") == "animated-message");
+        if (!msg->replyParent)
+        {
+            const auto replyTarget = tags.getOrEmpty("reply-parent-user-login");
+            if (!replyTarget.isEmpty())
+            {
+                msg->replyTargetLogin = std::make_unique<const QString>(replyTarget);
+            }
+        }
         chan->applyMonitoredStatus(msg);
         sink.applySimilarityFilters(msg);
 
@@ -1477,7 +1487,11 @@ void IrcMessageHandler::addMessage(Communi::IrcMessage *message,
                     chan->probeSharedChatSession();
                 }
 
-                sink.addMessage(msg, MessageContext::Original);
+                if (&sink != static_cast<MessageSink *>(chan) ||
+                    !chan->replaceOwnAutoModPreview(msg))
+                {
+                    sink.addMessage(msg, MessageContext::Original);
+                }
             });
         chan->addRecentChatter(msg->displayName);
         if (&sink == static_cast<MessageSink *>(chan) ||

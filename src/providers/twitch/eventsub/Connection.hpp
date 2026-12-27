@@ -89,6 +89,8 @@ public:
         const lib::messages::Metadata &metadata,
         const lib::payload::channel_chat_user_message_hold::v1::Payload
             &payload) override;
+    void onCustomPowerUpRedemption(const lib::messages::Metadata &metadata,
+                                    const boost::json::object &event) override;
 
     void onChannelChatUserMessageUpdate(
         const lib::messages::Metadata &metadata,

@@ -48,6 +48,7 @@ public:
     void reloadUsers();
     void load();
     void validateCurrentAccount(const QString &eventSubUserID = {});
+    bool currentHasScope(QStringView scope) const;
 
     bool isLoggedIn() const;
 
@@ -87,6 +88,8 @@ private:
     bool validationInFlight_ = false;
     bool eventSubAuthFailed_ = false;
     QString lastValidationWarning_;
+    std::weak_ptr<TwitchAccount> validatedAccount_;
+    QStringList validatedScopes_;
 
     std::shared_ptr<TwitchAccount> currentUser_;
 

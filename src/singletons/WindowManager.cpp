@@ -30,6 +30,7 @@
 #include "widgets/FramelessEmbedWindow.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
+#include "widgets/helper/ChannelView.hpp"
 #include "widgets/OverlayWindow.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
@@ -1245,6 +1246,12 @@ void WindowManager::encodeNodeRecursively(SplitNode *node, QJsonObject &obj)
             QJsonArray filters;
             WindowManager::encodeFilters(node->getSplit(), filters);
             obj.insert("filters", filters);
+
+            const auto &styles = node->getSplit()->getChannelView().messageStyles();
+            if (!styles.empty())
+            {
+                obj.insert("messageStyles", writeChatMessageStyles(styles));
+            }
 
             auto spellOverride = node->getSplit()->checkSpellingOverride();
             if (spellOverride)

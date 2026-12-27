@@ -182,11 +182,16 @@ public:
     QDate lastDate_;
 
 protected:
+    void addMessageReplacing(const MessagePtr &previous, MessagePtr message,
+                             MessageContext context);
     virtual void onConnected();
     virtual void messageRemovedFromStart(const MessagePtr &msg);
     QString platform_;
 
 private:
+    void addMessageImpl(MessagePtr message, MessageContext context,
+                        std::optional<MessageFlags> overridingFlags,
+                        const MessagePtr &previous);
     bool canRecurse() const noexcept;
     const QString name_;
     const QString prefixedName_;

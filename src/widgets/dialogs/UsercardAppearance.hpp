@@ -24,10 +24,14 @@ struct UsercardAppearance {
     int usernameSize = 17;
     // Zero uses the current theme's interface size.
     int detailSize = 12;
+    int avatarSize = 100;
+    int badgeSize = 100;
+    bool boldName = true;
     QColor usernameColor;
     QColor detailColor;
     QColor followingColor;
     QColor subscriberColor;
+    QColor accentColor;
 
     bool operator==(const UsercardAppearance &) const = default;
 
@@ -35,7 +39,7 @@ struct UsercardAppearance {
     QString toJson() const;
 };
 
-UsercardAppearance getUsercardAppearance();
+UsercardAppearance getUsercardAppearance(const QString &profile = {});
 void connectUsercardAppearanceChanges(pajlada::Signals::SignalHolder &holder,
                                       std::function<void()> callback);
 
@@ -46,6 +50,7 @@ QColor usercardTextColor(const QColor &choice, const QColor &themeText,
 
 QDialog *openUsercardAppearanceEditor(
     QWidget *card,
-    std::function<void(std::optional<UsercardAppearance>)> preview);
+    std::function<void(std::optional<UsercardAppearance>)> preview,
+    const QString &profile = {});
 
 }  // namespace chatterino

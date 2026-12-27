@@ -8,6 +8,7 @@
 
 #include <QCoreApplication>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QPushButton>
 #include <QSpinBox>
 
@@ -21,14 +22,49 @@ TEST(UsercardAppearanceTest, LoadsOnlyBoundedSizesAndValidColors)
             "family":"Sans Serif",
             "usernameSize":105,
             "detailSize":3,
+            "avatarSize":900,
+            "badgeSize":15,
+            "boldName":false,
             "detailColor":"#3e5f80",
             "followingColor":"transparent"
         })"));
     EXPECT_EQ(appearance.usernameSize, 30);
     EXPECT_EQ(appearance.detailSize, 8);
+    EXPECT_EQ(appearance.avatarSize, 112);
+    EXPECT_EQ(appearance.badgeSize, 75);
+    EXPECT_FALSE(appearance.boldName);
     EXPECT_EQ(appearance.detailColor, QColor("#3e5f80"));
     EXPECT_FALSE(appearance.followingColor.isValid());
     EXPECT_EQ(UsercardAppearance::fromJson(appearance.toJson()), appearance);
+}
+
+TEST(UsercardAppearanceTest, SavesAnIndividualLookAcrossEditors)
+{
+    mock::BaseApplication application;
+    QWidget firstCard;
+    QWidget secondCard;
+    const auto first = QStringLiteral("twitch:50701300301");
+    const auto second = QStringLiteral("twitch:50701300302");
+    auto *dialog = openUsercardAppearanceEditor(
+        &firstCard, [](std::optional<UsercardAppearance>) {}, first);
+    auto *nameSize = dialog->findChild<QSpinBox *>();
+    ASSERT_NE(nameSize, nullptr);
+    nameSize->setValue(24);
+    auto *buttons = dialog->findChild<QDialogButtonBox *>();
+    ASSERT_NE(buttons, nullptr);
+    auto *save = buttons->button(QDialogButtonBox::Save);
+    ASSERT_TRUE(save->isEnabled());
+    save->click();
+    EXPECT_EQ(getUsercardAppearance(first).usernameSize, 24);
+    EXPECT_EQ(getUsercardAppearance(second), getUsercardAppearance());
+
+    std::optional<UsercardAppearance> preview;
+    auto *reopened = openUsercardAppearanceEditor(
+        &secondCard, [&preview](auto value) { preview = std::move(value); }, first);
+    ASSERT_TRUE(preview.has_value());
+    EXPECT_EQ(preview->usernameSize, 24);
+    reopened->reject();
+    EXPECT_FALSE(preview.has_value());
 }
 
 TEST(UsercardAppearanceTest, ScalesCardFontsAndKeepsContrast)

@@ -48,6 +48,7 @@ SplitDescriptor describeSplit(Split &split)
     descriptor.moderationMode_ = split.getModerationMode();
     descriptor.autoModChannelFilter_ = split.getAutoModChannelFilter();
     descriptor.spellCheckOverride = split.checkSpellingOverride();
+    descriptor.messageStyles = split.getChannelView().messageStyles();
     descriptor.filters_ = split.getFilters();
     return descriptor;
 }
@@ -945,6 +946,7 @@ void SplitContainer::applyFromDescriptorRecursively(
         split->setModerationMode(splitNode.moderationMode_);
         split->setFilters(splitNode.filters_);
         split->setCheckSpellingOverride(splitNode.spellCheckOverride);
+        split->getChannelView().setMessageStyles(splitNode.messageStyles);
         if (splitNode.splitAppearance)
         {
             split->setAppearanceAtScope(ChatAppearanceScope::Split,
@@ -987,6 +989,7 @@ void SplitContainer::applyFromDescriptorRecursively(
                 split->setAutoModChannelFilter(splitNode.autoModChannelFilter_);
                 split->setModerationMode(splitNode.moderationMode_);
                 split->setCheckSpellingOverride(splitNode.spellCheckOverride);
+                split->getChannelView().setMessageStyles(splitNode.messageStyles);
                 if (splitNode.splitAppearance)
                 {
                     split->setAppearanceAtScope(ChatAppearanceScope::Split,

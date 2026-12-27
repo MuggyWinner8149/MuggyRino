@@ -9,6 +9,7 @@
 #include "common/Common.hpp"
 #include "common/FlagsEnum.hpp"
 #include "messages/layouts/MessageLayoutContext.hpp"
+#include "common/ChatMessageStyle.hpp"
 #include "messages/LimitedQueue.hpp"
 #include "messages/MessageFlag.hpp"
 #include "messages/Selection.hpp"
@@ -205,6 +206,8 @@ public:
 
     void setOverrideBadgeScale(std::optional<float> value);
     void setChatAppearance(const ChatAppearance &appearance);
+    const ChatMessageStyles &messageStyles() const;
+    void setMessageStyles(ChatMessageStyles styles);
     std::optional<float> getOverrideBadgeScale() const;
 
     void setCenterBadges(bool value);
@@ -575,6 +578,11 @@ private:
     bool isOverlay_ = false;
     bool transparentBackground_ = false;
     ChatAppearance chatAppearance_;
+    ChatMessageStyles messageStyles_;
+    quint64 messageStyleRevision_ = 0;
+    qint64 lastMessageStyleAlert_ = 0;
+    const ChatMessageStyle *messageStyleFor(const Message &message) const;
+    bool canShowTwitchChatEvent(const Message &message) const;
     std::optional<float> overrideImageScale_;
     std::optional<float> overrideEmoteScale_;
     std::optional<float> overrideBadgeScale_;

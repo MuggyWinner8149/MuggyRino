@@ -18,6 +18,9 @@ inline constexpr int MAX_WORKSPACE_SCENES = 24;
 
 void showWorkspaceScenes(Window *window);
 void undoWorkspaceScene(Window *window);
+bool saveWorkspaceBeforeUpdate();
+bool hasWorkspaceBeforeUpdate();
+void openWorkspaceBeforeUpdate(Window *window);
 bool validateWorkspaceSceneLayout(const QJsonObject &layout);
 ExpectedStr<QJsonArray> loadWorkspaceScenes(const QString &directory);
 ExpectedStr<void> addWorkspaceScene(const QString &directory, const QString &name,

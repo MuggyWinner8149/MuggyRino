@@ -25,6 +25,7 @@ class Settings;
 class Channel;
 struct Selection;
 struct Message;
+struct ChatMessageStyle;
 
 // TODO: Figure out if this could be a subset of Theme instead (e.g. Theme::MessageColors)
 struct MessageColors {
@@ -144,6 +145,9 @@ struct MessageLayoutContext {
     float textScaleMultiplier = 1.F;
     int extraLineSpacing = 0;
     float timestampScaleMultiplier = 0.F;
+    const ChatMessageStyle *chatStyle = nullptr;
+    quint64 chatStyleKey = 0;
+    bool showTwitchChatEvent = false;
 
     bool showHighlights() const
     {

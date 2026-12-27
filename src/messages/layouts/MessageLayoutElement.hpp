@@ -24,6 +24,7 @@
 
 class QPainter;
 class QPixmap;
+class QFontMetricsF;
 
 namespace chatterino {
 class MessageElement;
@@ -298,6 +299,7 @@ public:
     const std::vector<FragmentHighlight> &fragmentHighlights() const;
     void clearFragmentHighlightContinuity(bool before, bool after) override;
     void paintWithoutFragmentHighlights(QPainter &painter);
+    void setFontOverride(std::shared_ptr<const QFont> font);
 
 protected:
     void addCopyTextToString(QString &str, uint32_t from = 0,
@@ -325,6 +327,9 @@ protected:
 
 private:
     void paintText(QPainter &painter, bool paintHighlights);
+    QFont textFont() const;
+    QFontMetricsF textMetrics() const;
+    std::shared_ptr<const QFont> fontOverride_;
 };
 
 class TextIconLayoutElement : public MessageLayoutElement

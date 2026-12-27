@@ -56,11 +56,11 @@ else
 fi
 codesign --verify --deep --strict "$bundle"
 
-dmg_root="$staging_root/image"
-mkdir "$dmg_root"
-ditto "$bundle" "$dmg_root/MuggyRino.app"
-ln -s /Applications "$dmg_root/Applications"
-hdiutil create -srcfolder "$dmg_root" -volname MuggyRino -fs 'HFS+' -format UDZO "$output"
+python3 -m venv "$staging_root/dmgbuild"
+dmg_python="$staging_root/dmgbuild/bin/python"
+"$dmg_python" -m pip install --disable-pip-version-check --require-hashes \
+    --only-binary=:all: --timeout 25 --retries 2 -r "$script_dir/dmgbuild-requirements.txt"
+"$dmg_python" "$script_dir/muggyrino-dmg.py" "$bundle" "$output"
 if [ -n "$sign_identity" ]; then
     codesign --force --timestamp --sign "$sign_identity" "$output"
     xcrun notarytool submit "$output" --keychain-profile "$notary_profile" --wait --timeout 20m

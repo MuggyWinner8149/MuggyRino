@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/helper/ChannelView.hpp"
+#include "controllers/sound/ISoundController.hpp"
+#include "widgets/dialogs/ChatMessageStyleDialog.hpp"
+#include "widgets/dialogs/TwitchPowerUpCardsDialog.hpp"
+#include "providers/twitch/TwitchChatEvent.hpp"
 
 #include "Application.hpp"
 #include "common/Common.hpp"
@@ -1614,6 +1618,17 @@ ChannelView::ChannelView(InternalCtor /*tag*/, QWidget *parent, Split *split,
     this->initializeLayout();
     this->initializeScrollbar();
     this->initializeSignals();
+    if (auto *application = dynamic_cast<Application *>(getApp()))
+    {
+        auto &accounts = application->getAccounts()->twitch;
+        const auto refresh = [this] {
+            this->queueLayout(true);
+            this->invalidateBuffers();
+        };
+        this->signalHolder_.managedConnect(accounts.currentUserChanged, refresh);
+        this->signalHolder_.managedConnect(accounts.loginExpired, refresh);
+        this->signalHolder_.managedConnect(accounts.loginRestored, refresh);
+    }
 
     this->cursors_.neutral = QCursor(getResources().scrolling.neutralScroll);
     this->cursors_.up = QCursor(getResources().scrolling.upScroll);
@@ -2404,6 +2419,62 @@ float ChannelView::effectiveBadgeScale() const
                                  ? this->chatAppearance_.badgeSize / 100.F
                                  : getSettings()->badgeScale.getValue();
     return this->scale() * normalizedBadgeScale(badgeScale);
+}
+
+const ChatMessageStyles &ChannelView::messageStyles() const
+{
+    return this->messageStyles_;
+}
+
+void ChannelView::setMessageStyles(ChatMessageStyles styles)
+{
+    if (styles.empty() && this->messageStyles_.empty())
+    {
+        return;
+    }
+    this->messageStyles_ = std::move(styles);
+    ++this->messageStyleRevision_;
+    this->queueLayout(true);
+    this->invalidateBuffers();
+    this->update();
+}
+
+const ChatMessageStyle *ChannelView::messageStyleFor(const Message &message) const
+{
+    if (this->messageStyles_.empty())
+    {
+        return nullptr;
+    }
+    if (message.flags.hasAny(MessageFlag::CustomPowerUp, MessageFlag::OwnAutoModReceipt) &&
+        !this->canShowTwitchChatEvent(message))
+    {
+        return nullptr;
+    }
+    const auto &account = getApp()->getAccounts()->twitch.getCurrent()->getUserName();
+    for (auto it = this->messageStyles_.rbegin(); it != this->messageStyles_.rend(); ++it)
+    {
+        if (it->target.matches(message, account))
+        {
+            return &*it;
+        }
+    }
+    return nullptr;
+}
+
+bool ChannelView::canShowTwitchChatEvent(const Message &message) const
+{
+    if (!message.twitchChatEvent)
+    {
+        return false;
+    }
+    const auto *channel = dynamic_cast<const TwitchChannel *>(this->underlyingChannel_.get());
+    if (!channel || channel->isReadingAnonymously() || channel->getName() != message.channelName)
+    {
+        return false;
+    }
+    const auto account = getApp()->getAccounts()->twitch.getCurrent();
+    return !account->isAnon() && account->getUserId() == message.twitchChatEvent->ownerId &&
+           (!message.flags.has(MessageFlag::CustomPowerUp) || channel->canReadCustomPowerUps());
 }
 
 void ChannelView::setCenterBadges(bool value)
@@ -4765,6 +4836,24 @@ void ChannelView::messageAppended(MessagePtr &message,
                                   std::optional<MessageFlags> overridingFlags)
 {
     const bool visible = this->hasVisibleChatSurface();
+    if (visible && window()->isActiveWindow() &&
+        !message->flags.hasAny(MessageFlag::RecentMessage, MessageFlag::OwnAutoModReceipt))
+    {
+        const auto *style = this->messageStyleFor(*message);
+        if (style && style->playAlert)
+        {
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            if (now < this->lastMessageStyleAlert_ || now - this->lastMessageStyleAlert_ >= 2500)
+            {
+                this->lastMessageStyleAlert_ = now;
+                const QString configuredSound = getSettings()->pathHighlightSound;
+                const auto sound = !configuredSound.isEmpty() && QFileInfo(configuredSound).isFile()
+                                       ? QUrl::fromLocalFile(configuredSound)
+                                       : QUrl(QStringLiteral("qrc:/sounds/ping2.wav"));
+                getApp()->getSound()->play(sound);
+            }
+        }
+    }
     // A newer message expires after the pending ones, so keep a running timer
     if (message->isConnectionMessage() &&
         !this->connectionMessageTimer_.isActive())
@@ -6395,7 +6484,16 @@ void ChannelView::drawMessages(QPainter &painter, const QRegion &area)
                                 layout->getHeight()};
         if (area.intersects(messageRect))
         {
+            const auto *style = this->messageStyleFor(*layout->getMessage());
+            const bool still = ctx.stillEmotes;
+            ctx.stillEmotes |= style && style->stillEmotes;
             auto paintResult = layout->paint(ctx);
+            ctx.stillEmotes = still;
+            if (style && style->accent.isValid())
+            {
+                painter.fillRect(QRect{0, ctx.y, qMax(2, qRound(this->scale() * 2)),
+                                       layout->getHeight()}, style->accent);
+            }
             const auto &message = layout->getMessagePtr();
             if (message != nullptr &&
                 this->nukePreviewMessageIds_.contains(message->id))
@@ -6477,6 +6575,9 @@ MessageLayoutContext ChannelView::makeLayoutContext(const Message &message,
     const bool isAutoModReviewChannel =
         this->underlyingChannel_ != nullptr &&
         this->underlyingChannel_->getType() == Channel::Type::TwitchAutomod;
+    const auto *style = this->messageStyleFor(message);
+    const auto textScale = this->chatAppearance_.textSize != 0
+                               ? this->chatAppearance_.textSize / 100.F : 1.F;
 
     return {
         .messageColors = this->messageColors_,
@@ -6495,12 +6596,14 @@ MessageLayoutContext ChannelView::makeLayoutContext(const Message &message,
             message.autoModReview->key == this->autoModReviewSelectedKey_,
         .autoModReviewChannel = isAutoModReviewChannel,
         .preferences = &this->messagePreferences_,
-        .textScaleMultiplier = this->chatAppearance_.textSize != 0
-                                   ? this->chatAppearance_.textSize / 100.F
-                                   : 1.F,
+        .textScaleMultiplier = textScale * (style ? style->textScale / 100.F : 1.F),
         .extraLineSpacing = qRound(this->chatAppearance_.lineSpacing *
                                   this->scale()),
         .timestampScaleMultiplier = this->chatAppearance_.timestampSize / 100.F,
+        .chatStyle = style,
+        .chatStyleKey = style ? (this->messageStyleRevision_ << 8) |
+                                   (style - this->messageStyles_.data() + 1) : 0,
+        .showTwitchChatEvent = this->canShowTwitchChatEvent(message),
     };
 }
 
@@ -7615,6 +7718,25 @@ void ChannelView::addContextMenuItems(
 
     // Add message options
     this->addMessageContextMenuItems(menu, layout);
+    if (auto *split = this->findParentSplit(); split && twitchChannel)
+    {
+        auto sample = layout->getMessagePtr();
+        const auto &login = getApp()->getAccounts()->twitch.getCurrent()->getUserName();
+        if (!chatStyleTargets(*sample, login).empty())
+        {
+            const auto sourceName = twitchChannel->roomId() == sample->sharedChatSourceId
+                                        ? channel->getName() : QString{};
+            menu->addAction(QStringLiteral("Style messages like this…"), split,
+                            [split, sample, sourceName] {
+                                showChatMessageStyleEditor(*split, sample, sourceName);
+                            });
+        }
+        if (sample->flags.has(MessageFlag::CustomPowerUp) && this->canShowTwitchChatEvent(*sample))
+        {
+            menu->addAction(QStringLiteral("Open Power-up card…"), split,
+                            [split, id = sample->id] { showTwitchPowerUpCards(*split, id); });
+        }
+    }
     this->addStyleContextMenuItems(menu, hoveredElement, *layout->getMessage());
 
     this->addUsernameContextMenuItems(menu, hoveredElement, layout);
@@ -9215,6 +9337,13 @@ void ChannelView::handleLinkClick(QMouseEvent *event, const Link &link,
 
         case Link::OpenAccountsPage: {
             SettingsDialog::showDialog(SettingsDialogPreference::Accounts);
+        }
+        break;
+        case Link::OpenCustomPowerUpCard: {
+            if (auto *split = this->findParentSplit())
+            {
+                showTwitchPowerUpCards(*split, link.value);
+            }
         }
         break;
         case Link::JumpToChannel: {

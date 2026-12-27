@@ -11,6 +11,7 @@
 #include "singletons/Settings.hpp"
 #include "util/Variant.hpp"
 
+#include <QFileInfo>
 #include <QMetaObject>
 
 #include <map>
@@ -46,13 +47,23 @@ struct Logging::Command {
 };
 
 struct Logging::Writer final : QObject {
+    struct ChannelLog {
+        std::unique_ptr<LoggingChannel> log;
+        bool closed = false;
+    };
+
     explicit Writer(QString directory)
         : path(std::move(directory))
     {
     }
 
-    void write(const std::vector<Command> &commands)
+    LogRecoveryStatus write(const std::vector<Command> &commands, bool retryNow)
     {
+        if (this->paused)
+        {
+            // Save the earlier messages and any gap before admitting new rows.
+            this->flushFiles(retryNow);
+        }
         for (const auto &command : commands)
         {
             std::visit(
@@ -60,46 +71,83 @@ struct Logging::Writer final : QObject {
                     [this](const Command::Append &append) {
                         auto &channel =
                             this->channels[append.platform][append.channel];
-                        if (!channel)
+                        if (!channel.log)
                         {
-                            channel = std::make_unique<LoggingChannel>(
-                                append.channel, append.platform, this->path);
+                            channel.log = std::make_unique<LoggingChannel>(
+                                append.channel, append.platform, this->path,
+                                this->budget);
                         }
-                        channel->addMessage(append.row);
+                        channel.closed = false;
+                        channel.log->addMessage(append.row);
                     },
                     [this](const Command::Close &close) {
                         const auto platform =
                             this->channels.find(close.platform);
                         if (platform != this->channels.end())
                         {
-                            platform->second.erase(close.channel);
+                            const auto channel =
+                                platform->second.find(close.channel);
+                            if (channel != platform->second.end())
+                            {
+                                channel->second.closed = true;
+                            }
                         }
                     },
                     [this](const Command::ChangeDirectory &change) {
+                        this->flushFiles(false);
                         this->path = change.path;
+                        this->directorySeen = false;
                         for (const auto &[platform, channels] : this->channels)
                         {
                             for (const auto &[name, channel] : channels)
                             {
-                                channel->changeDirectory(this->path);
+                                channel.log->changeDirectory(this->path);
                             }
                         }
                     },
                 },
                 command.data);
         }
-        for (const auto &[platform, channels] : this->channels)
+        this->flushFiles(false);
+        return {this->budget.waiting, this->budget.skipped, this->paused};
+    }
+
+    void flushFiles(bool retryNow)
+    {
+        const bool present = QFileInfo(this->path).isDir();
+        const bool canOpen = present || !this->directorySeen;
+        this->directorySeen |= present;
+        this->paused = false;
+        qsizetype closedWithOnlyGap = 0;
+        for (auto &[platform, channels] : this->channels)
         {
-            for (const auto &[name, channel] : channels)
-            {
-                channel->flushPending();
-            }
+            std::erase_if(channels, [&](const auto &entry) {
+                const auto &channel = entry.second;
+                channel.log->flushPending(canOpen, retryNow);
+                const bool pending = channel.log->needsRetry();
+                if (channel.closed && !pending)
+                {
+                    return true;
+                }
+                if (channel.closed && !channel.log->hasQueuedMessages() &&
+                    ++closedWithOnlyGap > LogRecoveryBudget::MAX_ENTRIES)
+                {
+                    return true;
+                }
+                this->paused |= pending;
+                return false;
+            });
         }
+        std::erase_if(this->channels, [](const auto &entry) {
+            return entry.second.empty();
+        });
     }
 
     QString path;
-    std::map<QString, std::map<QString, std::unique_ptr<LoggingChannel>>>
-        channels;
+    bool directorySeen = false;
+    bool paused = false;
+    LogRecoveryBudget budget;
+    std::map<QString, std::map<QString, ChannelLog>> channels;
 };
 
 Logging::Logging(Settings &settings)
@@ -110,6 +158,13 @@ Logging::Logging(Settings &settings)
     QObject::connect(&this->flushTimer_, &QTimer::timeout, &this->flushTimer_,
                      [this] {
                          this->flushPending(false);
+                     });
+    this->retryTimer_.setInterval(LogRecoveryBudget::RETRY_DELAY_MS);
+    this->retryTimer_.setTimerType(Qt::PreciseTimer);
+    this->retryTimer_.setSingleShot(true);
+    QObject::connect(&this->retryTimer_, &QTimer::timeout, &this->retryTimer_,
+                     [this] {
+                         this->requestRetry(false);
                      });
 
     const auto reloadSelectedChannels = [this, &settings] {
@@ -191,39 +246,45 @@ void Logging::flushPending(bool wait)
 {
     this->threadGuard.guard();
     if (!this->writer_ ||
-        (!wait && (this->pending_.empty() ||
+        (!wait && ((this->pending_.empty() && !this->retryPending_) ||
                    this->writerBusy_.load(std::memory_order_acquire))))
     {
         return;
     }
     this->flushTimer_.stop();
     this->pendingTextSize_ = 0;
+    this->retryPending_ = false;
+    const bool force = std::exchange(this->forceRetry_, false);
+    const auto generation = ++this->nextGeneration_;
     auto commands = std::exchange(this->pending_, {});
     auto *writer = this->writer_;
     if (writer->thread() == QThread::currentThread())
     {
-        writer->write(commands);
+        this->publishRecovery(generation, writer->write(commands, force));
         return;
     }
     if (wait)
     {
+        LogRecoveryStatus status;
         QMetaObject::invokeMethod(
             writer,
-            [writer, commands = std::move(commands)] {
-                writer->write(commands);
+            [writer, &status, force, commands = std::move(commands)] {
+                status = writer->write(commands, force);
             },
             Qt::BlockingQueuedConnection);
+        this->publishRecovery(generation, status);
         return;
     }
     this->writerBusy_.store(true, std::memory_order_release);
     QMetaObject::invokeMethod(
         writer,
-        [this, writer, commands = std::move(commands)] {
-            writer->write(commands);
+        [this, writer, generation, force, commands = std::move(commands)] {
+            const auto status = writer->write(commands, force);
             this->writerBusy_.store(false, std::memory_order_release);
             QMetaObject::invokeMethod(
                 &this->flushTimer_,
-                [this] {
+                [this, generation, status] {
+                    this->publishRecovery(generation, status);
                     if (!this->flushTimer_.isActive())
                     {
                         this->flushPending(false);
@@ -232,6 +293,49 @@ void Logging::flushPending(bool wait)
                 Qt::QueuedConnection);
         },
         Qt::QueuedConnection);
+}
+
+void Logging::requestRetry(bool force)
+{
+    this->threadGuard.guard();
+    if (this->recovery_.paused)
+    {
+        this->retryPending_ = true;
+        this->forceRetry_ |= force;
+        this->flushPending(false);
+    }
+}
+
+void Logging::publishRecovery(quint64 generation, LogRecoveryStatus status)
+{
+    if (generation <= this->reportedGeneration_)
+    {
+        return;
+    }
+    this->reportedGeneration_ = generation;
+    if (!status.paused)
+    {
+        this->retryTimer_.stop();
+    }
+    else if (!this->retryTimer_.isActive())
+    {
+        this->retryTimer_.start();
+    }
+    if (status != this->recovery_)
+    {
+        this->recovery_ = status;
+        this->recoveryChanged.invoke(this->recovery_);
+    }
+}
+
+LogRecoveryStatus Logging::recoveryStatus() const
+{
+    return this->recovery_;
+}
+
+void Logging::retrySaving()
+{
+    this->requestRetry(true);
 }
 
 void Logging::addMessage(const QString &channelName, MessagePtr message,

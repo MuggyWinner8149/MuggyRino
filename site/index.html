@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Download MuggyRino for Mac, Windows, and Linux. Keep Twitch, YouTube, Kick, and TikTok chat in one workspace.">
+  <meta name="color-scheme" content="dark">
+  <title>Download MuggyRino</title>
+  <link rel="icon" href="assets/icon.png">
+  <link rel="stylesheet" href="site.css">
+  <script src="downloads.js" defer></script>
+</head>
+<body>
+  <header class="shell header">
+    <a class="wordmark" href="#top"><img src="assets/icon.png" width="36" height="36" alt="">MuggyRino</a>
+    <nav aria-label="Page">
+      <a href="#builds">Downloads</a>
+      <a href="https://github.com/MuggyWinner8149/MuggyRino">GitHub</a>
+    </nav>
+  </header>
+  <main class="shell" id="top">
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-copy">
+        <h1 id="title">MuggyRino</h1>
+        <p>Keep Twitch, YouTube, Kick, and TikTok chat side by side. Give each chat its own look and save the messages you want to find again.</p>
+        <div class="actions">
+          <a class="primary" id="recommended" href="#builds">Find your download</a>
+          <a class="secondary" href="https://github.com/MuggyWinner8149/MuggyRino/releases/latest">Release notes</a>
+        </div>
+        <p class="version" id="version" aria-live="polite"></p>
+      </div>
+      <figure class="workspace">
+        <img src="assets/workspace.png" alt="MuggyRino workspace with two chat splits" width="1000" height="510">
+      </figure>
+    </section>
+    <section id="builds" aria-labelledby="build-title">
+      <div class="heading">
+        <div>
+          <h2 id="build-title">Choose your build</h2>
+          <p>Each download links to the official GitHub release.</p>
+        </div>
+        <a href="https://github.com/MuggyWinner8149/MuggyRino/releases">Older releases</a>
+      </div>
+      <div class="platforms">
+        <article id="mac" class="platform">
+          <h3>Mac</h3>
+          <p>Intel and Apple silicon · macOS 12+</p>
+          <div class="files" data-builds="mac"><a href="https://github.com/MuggyWinner8149/MuggyRino/releases/latest">Get the Mac DMG</a></div>
+          <p class="hint">Open the DMG and drag MuggyRino to Applications.</p>
+          <p class="hint" id="mac-preview" hidden>Mac preview builds install manually. macOS may block an unnotarized preview.</p>
+        </article>
+        <article id="windows" class="platform">
+          <h3>Windows</h3>
+          <p>Windows 10 (1809+) or 11 for x64 · Windows 11 for Arm64</p>
+          <div class="files" data-builds="windows"><a href="https://github.com/MuggyWinner8149/MuggyRino/releases/latest">Get Windows Setup or Portable ZIP</a></div>
+          <p class="hint">Run Setup, or extract the portable ZIP and open MuggyRino.exe.</p>
+        </article>
+        <article id="linux" class="platform">
+          <h3>Linux</h3>
+          <p>Ubuntu 22.04 baseline for x86-64 · Ubuntu 24.04 for Arm64</p>
+          <div class="files" data-builds="linux"><a href="https://github.com/MuggyWinner8149/MuggyRino/releases/latest">Get the Linux AppImage</a></div>
+          <p class="hint">Mark the AppImage executable, then open it.</p>
+        </article>
+      </div>
+    </section>
+    <section class="help" aria-labelledby="help-title">
+      <h2 id="help-title">Already using MuggyRino?</h2>
+      <p>Open Settings → MuggyRino → General → Check for updates to see what’s available for your build.</p>
+      <a href="https://github.com/MuggyWinner8149/MuggyRino/blob/main/README-MuggyRino.md">Read the user guide</a>
+    </section>
+  </main>
+  <footer class="shell footer">
+    <p>Made by Marvin. Idea by MuggyWinner8149.</p>
+    <a href="https://github.com/MuggyWinner8149/MuggyRino/issues">Get help</a>
+  </footer>
+</body>
+</html>

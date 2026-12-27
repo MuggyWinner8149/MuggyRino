@@ -5,6 +5,7 @@
 #pragma once
 
 #include "common/ChatAppearance.hpp"
+#include "common/ChatMessageStyle.hpp"
 #include "common/ProviderId.hpp"
 #include "util/MultiChannelIndicatorMode.hpp"
 
@@ -73,6 +74,7 @@ struct SplitDescriptor {
     std::optional<bool> spellCheckOverride;
 
     QList<QUuid> filters_;
+    ChatMessageStyles messageStyles;
 
     uint64_t kickChannelID = 0;
     uint64_t kickUserID = 0;

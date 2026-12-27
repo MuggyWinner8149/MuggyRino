@@ -140,6 +140,19 @@ MessagePtr Channel::getLastMessage() const
 void Channel::addMessage(MessagePtr message, MessageContext context,
                          std::optional<MessageFlags> overridingFlags)
 {
+    this->addMessageImpl(std::move(message), context, overridingFlags, {});
+}
+
+void Channel::addMessageReplacing(const MessagePtr &previous,
+                                  MessagePtr message, MessageContext context)
+{
+    this->addMessageImpl(std::move(message), context, std::nullopt, previous);
+}
+
+void Channel::addMessageImpl(MessagePtr message, MessageContext context,
+                             std::optional<MessageFlags> overridingFlags,
+                             const MessagePtr &previous)
+{
     RecursionGuard g{&this->recursionCount_};
     if (!this->canRecurse())
     {
@@ -164,6 +177,16 @@ void Channel::addMessage(MessagePtr message, MessageContext context,
                                                   this->platform_,
                                                   this->getCurrentStreamID());
             this->anythingLogged_ = true;
+        }
+    }
+
+    if (previous)
+    {
+        const auto index = this->messages_.replaceItem(previous, message);
+        if (index >= 0)
+        {
+            this->messageReplaced.invoke(static_cast<size_t>(index), previous, message);
+            return;
         }
     }
 

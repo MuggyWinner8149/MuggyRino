@@ -22,6 +22,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QPixmap>
+#include <QRegularExpression>
 #include <QUrl>
 
 #include <algorithm>
@@ -225,7 +226,15 @@ QString tooltip(const BadgeElement &badge, QString text,
     {
         if (badge.getFlags().has(flag))
         {
-            return text + "<br><small>From " + QString::fromLatin1(source) + "</small>";
+            text += "<br><small>From " + QString::fromLatin1(source) + "</small>";
+            if (badge.getFlags().hasAny(
+                    {Flag::BadgeChatterino, Flag::BadgeMoltorino,
+                     Flag::BadgeBluzyrino, Flag::BadgeJilChat, Flag::BadgeWydios,
+                     Flag::BadgeStreamNook, Flag::BadgeLimerino}))
+            {
+                text += "<br><small>Community badge linked to this account</small>";
+            }
+            return text;
         }
     }
     switch (platform)
@@ -367,34 +376,69 @@ std::optional<QHash<QString, EmotePtr>> parseLimerino(const QJsonObject &root)
     return badges;
 }
 
+std::optional<QHash<QString, EmotePtr>> parseMuggyRino(const QJsonObject &root)
+{
+    const auto catalog = root.value("badges");
+    if (root.value("version").toInt() != 1 || !catalog.isArray() ||
+        catalog.toArray().size() > 256)
+    {
+        return std::nullopt;
+    }
+
+    const QImage logo(":/icon.png");
+    static const QRegularExpression badgeID(QStringLiteral("^[a-z0-9_-]{1,80}$"));
+    QHash<QString, EmotePtr> badges;
+    qsizetype assignments = 0;
+    for (const auto &entry : catalog.toArray())
+    {
+        const auto row = entry.toObject();
+        const auto id = row.value("id").toString();
+        const auto name = row.value("name").toString().trimmed();
+        const auto applied = row.value("active_userids");
+        if (id.size() > 80 || !badgeID.match(id).hasMatch() ||
+            name.isEmpty() || name.size() > 80 || !applied.isArray())
+        {
+            return std::nullopt;
+        }
+        auto description = row.value("description").toString().left(240);
+        if (!description.isEmpty())
+        {
+            description += " · ";
+        }
+        const auto emote = muggyBadge(
+            logo, id, name, description + "Community badge linked to this account");
+        if (!emote || (assignments += applied.toArray().size()) > 50000)
+        {
+            return std::nullopt;
+        }
+        for (const auto &value : applied.toArray())
+        {
+            const auto userID = value.toString();
+            if (!validUserID(userID) || badges.contains(userID))
+            {
+                return std::nullopt;
+            }
+            badges.insert(userID, emote);
+        }
+    }
+    return badges;
+}
+
 }  // namespace chatbadges
 
 void CommunityBadges::initialize()
 {
-    QHash<QString, EmotePtr> projectBadges;
     QFile manifest(":/muggyrino-badges.json");
     if (manifest.open(QIODevice::ReadOnly))
     {
-        const auto root = QJsonDocument::fromJson(manifest.readAll()).object();
-        const auto logo = QImage(":/icon.png");
-        for (const auto &entry : root.value("badges").toArray())
+        const auto payload = manifest.read(MAX_CATALOG_BYTES);
+        if (auto badges = chatbadges::parseMuggyRino(
+                QJsonDocument::fromJson(payload).object()))
         {
-            const auto row = entry.toObject();
-            auto emote = muggyBadge(logo, row.value("id").toString(),
-                                    row.value("name").toString(),
-                                    row.value("description").toString());
-            for (const auto &user : row.value("active_userids").toArray())
-            {
-                if (emote && validUserID(user.toString()))
-                {
-                    projectBadges.insert(user.toString(), emote);
-                }
-            }
+            std::unique_lock lock(this->mutex_);
+            this->muggyRino_.payload = payload;
+            this->muggyRino_.badges = std::move(*badges);
         }
-    }
-    {
-        std::unique_lock lock(this->mutex_);
-        this->muggyRinoBadges_ = std::move(projectBadges);
     }
 
     auto &settings = *getSettings();
@@ -413,6 +457,7 @@ void CommunityBadges::initialize()
     QObject::connect(&this->refreshTimer_, &QTimer::timeout, this, refresh);
     settings.showBadgesStreamNook.connect(refresh, this->connections_, false);
     settings.showBadgesLimerino.connect(refresh, this->connections_, false);
+    settings.showBadgesMuggyRino.connect(refresh, this->connections_, false);
     this->refreshCatalogs();
 }
 
@@ -456,7 +501,14 @@ void CommunityBadges::refreshCatalogs()
                           "https://api.limerino.com/v1/badges/all",
                           chatbadges::parseLimerino);
     }
-    if (settings.showBadgesStreamNook || settings.showBadgesLimerino)
+    if (settings.showBadgesMuggyRino)
+    {
+        this->loadCatalog(this->muggyRino_,
+                          "https://raw.githubusercontent.com/MuggyWinner8149/MuggyRino/main/resources/muggyrino-badges.json",
+                          chatbadges::parseMuggyRino);
+    }
+    if (settings.showBadgesStreamNook || settings.showBadgesLimerino ||
+        settings.showBadgesMuggyRino)
     {
         if (!this->refreshTimer_.isActive())
         {
@@ -529,7 +581,7 @@ EmotePtr CommunityBadges::muggyRinoBadge(const QString &userID) const
 {
     std::shared_lock lock(this->mutex_);
     return this->localBadge_ && userID == this->localUserID_
-               ? this->localBadge_ : this->muggyRinoBadges_.value(userID);
+               ? this->localBadge_ : this->muggyRino_.badges.value(userID);
 }
 
 }  // namespace chatterino

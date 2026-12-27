@@ -249,6 +249,20 @@ const NotificationHandlers NOTIFICATION_HANDLERS{
             return boost::system::error_code{};
         },
     },
+    {
+        {"channel.custom_power_up_redemption.add", "1"},
+        [](const auto &metadata, const auto &jv, auto &listener) {
+            if (const auto *payload = jv.if_object())
+            {
+                if (const auto *event = payload->if_contains("event");
+                    event && event->is_object())
+                {
+                    listener->onCustomPowerUpRedemption(metadata, event->as_object());
+                }
+            }
+            return boost::system::error_code{};
+        },
+    },
     // Add your new subscription types above this line
 };
 

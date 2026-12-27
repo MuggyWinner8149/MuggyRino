@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/dialogs/PowerCommandPalette.hpp"
+#include "widgets/dialogs/ChatMessageStyleDialog.hpp"
+#include "widgets/dialogs/TwitchPowerUpCardsDialog.hpp"
 
 #include "Application.hpp"
 #include "common/Literals.hpp"
@@ -23,6 +25,7 @@
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/SetupPackDialog.hpp"
+#include "widgets/dialogs/TestDriveDialog.hpp"
 #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
 #include "widgets/dialogs/WorkspaceScenesDialog.hpp"
 #include "widgets/helper/ChannelView.hpp"
@@ -149,6 +152,32 @@ std::vector<PaletteEntry> builtInTools(const CommandContext &context)
          },
          {},
          true},
+        {u"builtin:twitch-message-styles"_s, u"Twitch message styles"_s,
+         u"Style replies, Power-ups, and other Twitch messages in the active split."_s,
+         [context] {
+             if (context.split->getChannel()->isTwitchChannel())
+             {
+                 showChatMessageStyleEditor(*context.split);
+             }
+             else
+             {
+                 QMessageBox::information(context.window, u"Twitch message styles"_s,
+                                          u"Select a Twitch chat split to edit its message styles."_s);
+             }
+         }, {}, true},
+        {u"builtin:twitch-power-up-cards"_s, u"Twitch Custom Power-up cards"_s,
+         u"Review Custom Power-up redemptions from your channel."_s,
+         [context] {
+             if (context.split->getChannel()->getType() == Channel::Type::Twitch)
+             {
+                 showTwitchPowerUpCards(*context.split);
+             }
+             else
+             {
+                 QMessageBox::information(context.window, u"Twitch Power-up cards"_s,
+                                          u"Open your own Twitch chat to see its Power-up cards."_s);
+             }
+         }, {}, true},
         {u"builtin:personal-inbox"_s, u"Personal Inbox"_s,
          u"Review chat events matched by your local rules."_s,
          [context] {
@@ -163,6 +192,11 @@ std::vector<PaletteEntry> builtInTools(const CommandContext &context)
          u"Label individual accounts so you can find them together across platforms."_s,
          [context] {
              showChatterLabels(context.window, commandDirectory());
+         }},
+        {u"builtin:test-drive"_s, u"Test Drive"_s,
+         u"Try themes, emote sizes, badge sizes, and scrolling in sample chats."_s,
+         [context] {
+             showTestDrive(context.window);
          }},
         {u"builtin:share-setup-pack"_s, u"Share setup pack"_s,
          u"Export selected themes, workspace scenes, and user commands, or preview a pack to import."_s,

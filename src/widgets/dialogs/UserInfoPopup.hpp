@@ -132,6 +132,7 @@ private:
     int heightWithBadges_ = 0;
     void refreshBadgeCountStyle();
     UsercardAppearance currentAppearance() const;
+    QString appearanceProfile() const;
     void applyCardAppearance();
     void showCardAppearance();
     std::optional<UsercardAppearance> appearancePreview_;
@@ -384,6 +385,7 @@ private:
     class TimeoutWidget;
     struct {
         PixmapButton *avatarButton = nullptr;
+        QWidget *appearanceAccent = nullptr;
         QToolButton *profileTools = nullptr;
         PixmapButton *localizedNameCopyButton = nullptr;
 

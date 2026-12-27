@@ -121,6 +121,8 @@ private:
     int currentLayoutWidth_ = -1;
     float textScaleMultiplier_ = 1.F;
     float timestampScaleMultiplier_ = 0.F;
+    quint64 chatStyleKey_ = 0;
+    bool showTwitchChatEvent_ = false;
     int extraLineSpacing_ = 0;
     int layoutState_ = -1;
     float scale_ = -1;

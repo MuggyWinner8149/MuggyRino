@@ -12,6 +12,9 @@
 #include "providers/NetworkConfigurationProvider.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "RunGui.hpp"
+
+#include <QDir>
+#include <QFileInfo>
 #include "singletons/CrashHandler.hpp"
 #include "singletons/FileLogger.hpp"
 #include "singletons/Paths.hpp"
@@ -236,6 +239,8 @@ int main(int argc, char **argv)
                     .arg(pendingRestoreError));
         }
 
+        const bool newProfile = !QFileInfo::exists(
+            QDir(paths->settingsDirectory).filePath(QStringLiteral("settings.json")));
         Settings settings(modes, args, paths->settingsDirectory);
 #ifndef Q_OS_MACOS
         if (!args.remoteRestart && !args.isFramelessEmbed &&
@@ -254,7 +259,7 @@ int main(int argc, char **argv)
         IvrApi::initialize();
         Helix::initialize();
 
-        runGui(a, modes, *paths, settings, args, updates);
+        runGui(a, modes, *paths, settings, args, updates, newProfile);
     }
     return 0;
 }

@@ -79,9 +79,11 @@ struct Message {
     std::shared_ptr<QColor> highlightColor;
     std::shared_ptr<const std::vector<HighlightMatch>> highlightMatches;
     std::shared_ptr<const automod::ReviewItem> autoModReview;
+    std::shared_ptr<const struct TwitchChatEvent> twitchChatEvent;
 
     std::shared_ptr<MessageThread> replyThread;
     MessagePtr replyParent;
+    std::unique_ptr<const QString> replyTargetLogin;
     MessagePtr translatedFrom;
     enum class ReplyStatus : std::uint8_t {
 

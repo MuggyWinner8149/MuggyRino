@@ -6,6 +6,10 @@ MuggyRino was made by Marvin from an idea by MuggyWinner8149. It builds on [Molt
 
 On macOS, open MuggyRino from Applications. MuggyRino uses the Classic Dark layout, separate account and settings storage, and the 05 Holographic icon. It creates its profile under `~/Library/Application Support/MuggyRino`. Sign in from its Accounts page if you want to send chat. The profile starts without another client's accounts or layout.
 
+- **Settings → About → Test Drive** opens two offline sample chats. Try emote and badge sizes, themes, and scrolling. **Use these settings** keeps the choices you made.
+- A profile card’s **Tools → Customize card appearance** previews a look for one person or for all cards. **Copy look** and **Paste look** share appearance settings between MuggyRino users.
+- Community badges in chat and in profile cards show their source on hover. A fork badge shows a public badge associated with the account.
+- **Settings → About → Fix my install** shows the package you’re running. On Linux it can repair a MuggyRino-created shortcut after you move the AppImage.
 - **Settings → Customization** applies a theme when selected. Make a font or color change directly to save an editable theme, with an undo action available from the editor. The preview accepts sample chat text. The **Settings text** selector beside search controls the interface text independently of chat. Use **Share and import → Import from another Chatterino…** to preview supported appearance settings or themes from a folder you choose.
 - **Chat search → Filters** narrows results to links, replies, highlights, first messages, or Shared Chat. The existing last-read option now also draws a matching scrollbar marker. See the [fork review](docs/muggyrino-fork-review.md) for source references and remaining gaps.
 - **Local chat history…** is available in a regular Twitch split's menu. It reads the current profile's opt-in daily logs and pages through covered dates. Use **Settings → Moderation → Logs** to turn on logging. The reader opens a separate dialog. Full in-split history and backfill for missed dates are future work.

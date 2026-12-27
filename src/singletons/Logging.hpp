@@ -7,6 +7,7 @@
 #include "util/QStringHash.hpp"
 #include "util/ThreadGuard.hpp"
 
+#include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
 #include <QString>
 #include <QThread>
@@ -23,6 +24,14 @@ class Settings;
 struct Message;
 using MessagePtr = std::shared_ptr<const Message>;
 
+struct LogRecoveryStatus {
+    qsizetype waiting = 0;
+    quint64 skipped = 0;
+    bool paused = false;
+
+    bool operator==(const LogRecoveryStatus &) const = default;
+};
+
 class ILogging
 {
 public:
@@ -37,6 +46,15 @@ public:
     virtual void sync()
     {
     }
+    virtual LogRecoveryStatus recoveryStatus() const
+    {
+        return {};
+    }
+    virtual void retrySaving()
+    {
+    }
+
+    pajlada::Signals::Signal<const LogRecoveryStatus &> recoveryChanged;
 };
 
 class Logging : public ILogging
@@ -52,6 +70,8 @@ public:
     void closeChannel(const QString &channelName,
                       const QString &platformName) override;
     void sync() override;
+    LogRecoveryStatus recoveryStatus() const override;
+    void retrySaving() override;
 
 private:
     struct Command;
@@ -60,6 +80,8 @@ private:
     void ensureWriter();
     void enqueue(Command command, qsizetype textSize);
     void flushPending(bool wait);
+    void requestRetry(bool force);
+    void publishRecovery(quint64 generation, LogRecoveryStatus status);
 
     std::unordered_set<QString> onlyLogListedChannels;
     std::vector<Command> pending_;
@@ -69,7 +91,13 @@ private:
     Writer *writer_ = nullptr;
     pajlada::Signals::SignalHolder settingConnections_;
     QTimer flushTimer_;
+    QTimer retryTimer_;
+    LogRecoveryStatus recovery_;
+    quint64 nextGeneration_ = 0;
+    quint64 reportedGeneration_ = 0;
+    bool retryPending_ = false;
+    bool forceRetry_ = false;
     ThreadGuard threadGuard;
 };
 
-}
+}  // namespace chatterino

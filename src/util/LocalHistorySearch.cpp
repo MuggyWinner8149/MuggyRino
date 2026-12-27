@@ -350,6 +350,13 @@ QStringList contextRows(const QByteArray &bytes, qsizetype first,
     return rows;
 }
 
+bool isLogMarker(QStringView line)
+{
+    return line.startsWith(u"# Start logging at ") ||
+           line.startsWith(u"# Stop logging at ") ||
+           line.startsWith(u"# Log gap ");
+}
+
 void scanFile(const LogFile &entry, const Query &query, qint64 &available,
               const std::atomic_bool &cancel, const QElapsedTimer &clock,
               const Evaluator &evaluate, Result &result)
@@ -415,8 +422,7 @@ void scanFile(const LogFile &entry, const Query &query, qint64 &available,
         if (width > 0 && width <= LINE_BYTES_LIMIT)
         {
             auto raw = QString::fromUtf8(bytes.constData() + start, width);
-            if (!raw.startsWith(QStringLiteral("# Start logging at ")) &&
-                !raw.startsWith(QStringLiteral("# Stop logging at ")))
+            if (!isLogMarker(raw))
             {
                 auto line = parseLine(entry, std::move(raw));
                 if ((!query.chatOnly || !line.author.isEmpty()) &&
@@ -581,8 +587,7 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
                 {
                     line.chop(1);
                 }
-                if (line.startsWith(u"# Start logging at ") ||
-                    line.startsWith(u"# Stop logging at "))
+                if (isLogMarker(line))
                 {
                     continue;
                 }

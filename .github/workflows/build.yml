@@ -163,6 +163,7 @@ jobs:
           CXXFLAGS=-fno-sized-deallocation cmake \
             -DCMAKE_INSTALL_PREFIX=appdir/usr/ \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_LOG_RECOVERY_TESTS=On \
             -DPAJLADA_SETTINGS_USE_BOOST_FILESYSTEM=On \
             -DUSE_PRECOMPILED_HEADERS=OFF \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
@@ -177,6 +178,9 @@ jobs:
             -DMOLTORINO_MEDIA_TOOLS_DIR="$MOLTORINO_VIDEO_PREFIX/support/media" \
             ..
           cmake --build . --parallel 4
+
+      - name: Test chat log recovery (Linux x64)
+        run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]ChatLogRecovery'
 
       - name: Package - AppImage (Ubuntu)
         if: matrix.build-appimage
@@ -236,6 +240,7 @@ jobs:
           cmake -S . -B build -G Ninja \
             -DCMAKE_CXX_COMPILER=g++-14 \
             -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_LOG_RECOVERY_TESTS=On \
             -DPAJLADA_SETTINGS_USE_BOOST_FILESYSTEM=On \
             -DUSE_PRECOMPILED_HEADERS=OFF -DCHATTERINO_LTO=Off \
             -DFORCE_JSON_GENERATION=Off -DCHATTERINO_NIGHTLY_BUILD=Off \
@@ -244,6 +249,8 @@ jobs:
             -DCMAKE_PREFIX_PATH="$MOLTORINO_VIDEO_PREFIX;$Qt6_DIR" \
             -DMOLTORINO_MEDIA_TOOLS_DIR="$MOLTORINO_VIDEO_PREFIX/support/media"
           cmake --build build --parallel 4
+      - name: Test chat log recovery (Linux Arm64)
+        run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]ChatLogRecovery'
       - name: Package and smoke-test AppImage
         working-directory: build
         run: |
@@ -526,6 +533,7 @@ jobs:
           cmake `
               -G Ninja `
               -DCMAKE_BUILD_TYPE=RelWithDebInfo `
+              -DBUILD_LOG_RECOVERY_TESTS=On `
               -DCMAKE_TOOLCHAIN_FILE="conan_toolchain.cmake" `
               -DUSE_PRECOMPILED_HEADERS=${{ matrix.arch == 'arm64' && 'OFF' || 'ON' }} `
               -DBUILD_WITH_CRASHPAD=Off `
@@ -538,6 +546,11 @@ jobs:
               -DMUGGYRINO_UPDATE_REPOSITORY="$Env:MUGGYRINO_UPDATE_REPOSITORY" `
               ..
           cmake --build . --parallel 4
+
+      - name: Test chat log recovery (Windows)
+        if: startsWith(matrix.os, 'windows')
+        shell: pwsh
+        run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]ChatLogRecovery'
 
       - name: Package and smoke-test Windows installer
         if: startsWith(matrix.os, 'windows')
@@ -590,6 +603,7 @@ jobs:
           cd build
           cmake \
               -DCMAKE_BUILD_TYPE=Release \
+              -DBUILD_LOG_RECOVERY_TESTS=On \
               -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" \
               -DUSE_PRECOMPILED_HEADERS=OFF \
               -DCHATTERINO_LTO="$C2_ENABLE_LTO" \
@@ -605,6 +619,10 @@ jobs:
               ..
           cmake --build . --parallel 4
         shell: bash
+
+      - name: Test chat log recovery (macOS)
+        if: startsWith(matrix.os, 'macos')
+        run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]ChatLogRecovery'
 
       - name: Package the macOS preview
         if: startsWith(matrix.os, 'macos') && (github.event_name == 'workflow_dispatch' || env.MUGGYRINO_MAC_RELEASE_ASSET == 'MuggyRino-macos-universal-preview.dmg')
@@ -790,3 +808,19 @@ jobs:
           done
           echo '::error::The public update feed did not return the expected stable release and packages.'
           exit 1
+
+  prepare-winget:
+    name: Prepare Windows Package Manager metadata
+    needs: verify-public-update
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Create WinGet manifests from the published installer digests
+        run: python3 .CI/muggyrino-winget.py winget --tag "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MuggyRino-winget
+          path: winget/*.yaml
+          if-no-files-found: error

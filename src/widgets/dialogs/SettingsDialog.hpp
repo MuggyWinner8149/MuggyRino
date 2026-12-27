@@ -37,6 +37,8 @@ enum class SettingsDialogPreference {
     Accounts,
     ModerationActions,
     About,
+    CustomizationImport,
+    VisibleBadges,
     Moltorino,
     Highlights,
     MoltorinoAccounts,

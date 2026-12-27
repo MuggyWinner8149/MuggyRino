@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "RunGui.hpp"
+#include "widgets/Window.hpp"
+#include "widgets/dialogs/MuggyRinoSetupSupport.hpp"
+#include "widgets/dialogs/TestDriveDialog.hpp"
 
 #include "Application.hpp"
 #include "common/Args.hpp"
@@ -390,7 +393,8 @@ bool activateExistingGuiInstance(const Paths &paths)
 }
 
 void runGui(QApplication &a, const Modes &modes, const Paths &paths,
-            Settings &settings, const Args &args, Updates &updates)
+            Settings &settings, const Args &args, Updates &updates,
+            bool newProfile)
 {
     initQt(args, settings);
     initResources();
@@ -510,6 +514,19 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
     QTimer::singleShot(0, qApp, [&args] {
         writeMigrationReadyMarker(args);
     });
+    if (!args.safeMode && !args.isFramelessEmbed && !args.dontLoadMainWindow &&
+        !args.dontSaveSettings)
+    {
+        auto *windows = app.getWindows();
+        QTimer::singleShot(0, windows, [windows, newProfile, &args] {
+            auto &window = windows->getMainWindow();
+            if (newProfile && !args.remoteRestart)
+            {
+                showMuggyRinoWelcome(&window);
+            }
+            maybeShowMuggyRinoWhatsNew(&window, newProfile);
+        });
+    }
     app.run();
 
     chatterino::NetworkManager::deinit();

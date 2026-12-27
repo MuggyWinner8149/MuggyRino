@@ -446,6 +446,16 @@ public:
         this->update();
     }
 
+    void setSizePercent(int percent)
+    {
+        if (percent != this->sizePercent_)
+        {
+            this->sizePercent_ = percent;
+            this->syncHeight();
+            this->update();
+        }
+    }
+
     bool hasAnimatedBadges() const
     {
         return std::ranges::any_of(this->badges_, [this](const Badge &badge) {
@@ -694,7 +704,8 @@ private:
             badge && badge->flags.has(MessageElementFlag::BadgeMuggyRino)
                 ? chatbadges::muggyBadgeSizeMultiplier()
                 : 1.F;
-        return std::max(1, qRound(LOGICAL_BADGE_SIZE * this->scale() * multiplier));
+        return std::max(1, qRound(LOGICAL_BADGE_SIZE * this->scale() * multiplier *
+                                 this->sizePercent_ / 100.F));
     }
 
     int badgeSpacing() const
@@ -707,7 +718,8 @@ private:
         const auto extra = this->hasMuggyBadge_ ?
             LOGICAL_BADGE_SIZE *
                 (std::max(1.F, chatbadges::muggyBadgeSizeMultiplier()) - 1.F) : 0.F;
-        return std::max(1, qRound((LOGICAL_ROW_HEIGHT + extra) * this->scale()));
+        return std::max(1, qRound((LOGICAL_ROW_HEIGHT + extra) * this->scale() *
+                                 this->sizePercent_ / 100.F));
     }
 
     int badgesWidth() const
@@ -779,6 +791,7 @@ private:
 
     std::vector<Badge> badges_;
     bool hasMuggyBadge_ = false;
+    int sizePercent_ = 100;
     TooltipWidget *tooltipWidget_ = nullptr;
     std::optional<size_t> hoveredIndex_;
 };
@@ -2559,6 +2572,10 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     }
 
     layout->addWidget(profileHeader);
+    this->ui_.appearanceAccent = new QWidget(this);
+    this->ui_.appearanceAccent->setAutoFillBackground(true);
+    this->ui_.appearanceAccent->hide();
+    layout->addWidget(this->ui_.appearanceAccent);
     layout.emplace<Line>(false);
 
     auto actions = layout.emplace<QHBoxLayout>().withoutMargin();
@@ -3510,8 +3527,9 @@ void UserInfoPopup::updateSevenTVAvatarSize()
     {
         return;
     }
+    const auto avatarSize = this->ui_.avatarButton->scaleIndependentWidth();
     const auto size =
-        (QSize(100, 100) * this->scale() * this->devicePixelRatioF())
+        (QSize(avatarSize, avatarSize) * this->scale() * this->devicePixelRatioF())
             .boundedTo(this->seventvAvatarSourceSize_);
     if (size == movie->scaledSize())
     {
@@ -3574,6 +3592,11 @@ void UserInfoPopup::refreshAvatarVisibility()
 
 void UserInfoPopup::resetTargetState()
 {
+    if (this->appearanceDialog_)
+    {
+        this->appearanceDialog_->reject();
+    }
+    this->applyCardAppearance();
     ++this->userDataRequestGeneration_;
     ++this->seventvUserRequestGeneration_;
     this->twitchUserStateConnection_.reset();
@@ -3691,6 +3714,7 @@ void UserInfoPopup::setData(const QString &name,
         {
             // Resolve by ID so a reused login cannot retarget this card.
             this->userId_ = badgeSource->userID;
+            this->applyCardAppearance();
         }
     }
     if (auto *twitchChannel =
@@ -4281,7 +4305,29 @@ void UserInfoPopup::refitToContent()
 UsercardAppearance UserInfoPopup::currentAppearance() const
 {
     return this->appearancePreview_ ? *this->appearancePreview_
-                                    : getUsercardAppearance();
+                                    : getUsercardAppearance(this->appearanceProfile());
+}
+
+QString UserInfoPopup::appearanceProfile() const
+{
+    if (this->userId_.isEmpty() || this->userId_.size() > 100)
+    {
+        return {};
+    }
+    if (this->isYouTube_)
+    {
+        return u"youtube:"_s + this->userId_;
+    }
+    if (this->isTikTok_)
+    {
+        return u"tiktok:"_s + this->userId_;
+    }
+    if (this->isKick_)
+    {
+        return this->userId_.startsWith(u"kick:") ? this->userId_ : QString{};
+    }
+    return isTwitchNameHistoryUserId(this->userId_)
+               ? u"twitch:"_s + this->userId_ : QString{};
 }
 
 void UserInfoPopup::applyCardAppearance()
@@ -4292,6 +4338,19 @@ void UserInfoPopup::applyCardAppearance()
     }
     const auto appearance = this->currentAppearance();
     const auto scale = this->scale();
+    if (this->ui_.avatarButton->scaleIndependentWidth() != appearance.avatarSize)
+    {
+        this->ui_.avatarButton->setScaleIndependentSize(appearance.avatarSize,
+                                                       appearance.avatarSize);
+        this->updateSevenTVAvatarSize();
+    }
+    static_cast<UsercardBadgeStrip *>(this->ui_.identityBadges)
+        ->setSizePercent(appearance.badgeSize);
+    auto accent = this->ui_.appearanceAccent->palette();
+    accent.setColor(QPalette::Window, appearance.accentColor);
+    this->ui_.appearanceAccent->setPalette(accent);
+    this->ui_.appearanceAccent->setFixedHeight(std::max(2, qRound(2 * scale)));
+    this->ui_.appearanceAccent->setVisible(appearance.accentColor.isValid());
     auto *fonts = getApp()->getFonts();
     const auto detailFont = usercardFont(
         appearance, fonts->getFont(FontStyle::UiMedium, scale),
@@ -4328,7 +4387,9 @@ void UserInfoPopup::applyCardAppearance()
                                   this->theme->window.background);
     };
     this->ui_.nameLabel->setTextAppearance(
-        usercardFont(appearance, fonts->getFont(FontStyle::UiMediumBold, scale),
+        usercardFont(appearance, fonts->getFont(appearance.boldName
+                                                   ? FontStyle::UiMediumBold
+                                                   : FontStyle::UiMedium, scale),
                      appearance.usernameSize, scale),
         color(appearance.usernameColor));
     this->ui_.nameLabel->setMinimumWidth(qRound(45 * scale));
@@ -4379,7 +4440,7 @@ void UserInfoPopup::showCardAppearance()
         this, [this](std::optional<UsercardAppearance> appearance) {
             this->appearancePreview_ = std::move(appearance);
             this->applyCardAppearance();
-        });
+        }, this->appearanceProfile());
 }
 
 void UserInfoPopup::refreshBadgeCountStyle()
@@ -5086,6 +5147,7 @@ void UserInfoPopup::updateUserData()
 
         this->twitchUserLookupFinished_ = true;
         this->userId_ = user.id;
+        this->applyCardAppearance();
         this->verifiedRoleTargetGeneration_ = requestGeneration;
         this->verifiedRoleTargetLogin_ = user.login;
 
@@ -5806,6 +5868,7 @@ void UserInfoPopup::updateKickUserData()
         self->kickUserID_ = channel.user.userID;
         auto userIDStr = QString::number(self->kickUserID_);
         self->userId_ = u"kick:" % userIDStr;
+        self->applyCardAppearance();
         self->helixAvatarUrl_ = channel.user.profilePictureURL.value_or(
             u"https://kick.com/img/default-profile-pictures/default-avatar-2.webp"_s);
         self->updateAvatarUrl();
