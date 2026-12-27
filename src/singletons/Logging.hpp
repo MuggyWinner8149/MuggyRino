@@ -7,19 +7,21 @@
 #include "util/QStringHash.hpp"
 #include "util/ThreadGuard.hpp"
 
+#include <pajlada/signals/signalholder.hpp>
 #include <QString>
+#include <QThread>
 #include <QTimer>
 
-#include <map>
+#include <atomic>
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 namespace chatterino {
 
 class Settings;
 struct Message;
 using MessagePtr = std::shared_ptr<const Message>;
-class LoggingChannel;
 
 class ILogging
 {
@@ -32,6 +34,9 @@ public:
 
     virtual void closeChannel(const QString &channelName,
                               const QString &platformName) = 0;
+    virtual void sync()
+    {
+    }
 };
 
 class Logging : public ILogging
@@ -46,17 +51,23 @@ public:
 
     void closeChannel(const QString &channelName,
                       const QString &platformName) override;
+    void sync() override;
 
 private:
-    void flushPending();
+    struct Command;
+    struct Writer;
 
-    using PlatformName = QString;
-    using ChannelName = QString;
-    std::map<PlatformName,
-             std::map<ChannelName, std::unique_ptr<LoggingChannel>>>
-        loggingChannels_;
+    void ensureWriter();
+    void enqueue(Command command, qsizetype textSize);
+    void flushPending(bool wait);
 
-    std::unordered_set<ChannelName> onlyLogListedChannels;
+    std::unordered_set<QString> onlyLogListedChannels;
+    std::vector<Command> pending_;
+    qsizetype pendingTextSize_ = 0;
+    std::atomic_bool writerBusy_ = false;
+    QThread writerThread_;
+    Writer *writer_ = nullptr;
+    pajlada::Signals::SignalHolder settingConnections_;
     QTimer flushTimer_;
     ThreadGuard threadGuard;
 };

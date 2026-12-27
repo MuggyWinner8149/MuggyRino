@@ -1,4 +1,5 @@
 #include "singletons/ThemeVideo.hpp"
+#include "util/WindowVisibility.hpp"
 
 #include "singletons/Settings.hpp"
 #include "singletons/ThemeCustomization.hpp"
@@ -98,6 +99,8 @@ ThemeVideo::ThemeVideo(QString source)
                      [this] {
                          this->updatePlayback();
                      });
+    QObject::connect(WindowVisibility::get(), &WindowVisibility::changed, this,
+                     &ThemeVideo::updatePlayback);
     getSettings()->animationsWhenFocused.connect(
         [this](const bool &) {
             this->updatePlayback();
@@ -120,7 +123,7 @@ void ThemeVideo::detach(QWidget *consumer)
     this->updatePlayback();
 }
 
-bool ThemeVideo::shouldPlay() const
+bool ThemeVideo::shouldPlay(bool requireExposure) const
 {
     const auto appState = QGuiApplication::applicationState();
     if (appState == Qt::ApplicationHidden ||
@@ -133,11 +136,11 @@ bool ThemeVideo::shouldPlay() const
     {
         return false;
     }
-    return std::any_of(this->consumers_.begin(), this->consumers_.end(),
-                       [](const auto &widget) {
-                           return widget && widget->isVisible() &&
-                                  !widget->window()->isMinimized();
-                       });
+    return std::ranges::any_of(
+        this->consumers_, [requireExposure](const auto &widget) {
+            return requireExposure ? WindowVisibility::canDraw(widget.data())
+                                   : WindowVisibility::isShown(widget.data());
+        });
 }
 
 void ThemeVideo::updatePlayback()
@@ -146,7 +149,7 @@ void ThemeVideo::updatePlayback()
     {
         this->timer_.stop();
 
-        if (!this->decoding_)
+        if (!this->decoding_ && !this->shouldPlay(false))
         {
             this->decoder_.reset();
         }
@@ -202,7 +205,7 @@ void ThemeVideo::decode()
         return decoder->decodeNext();
     }).then(this, [this, decoder](bool decoded) {
         this->decoding_ = false;
-        if (!this->shouldPlay())
+        if (!this->shouldPlay(false))
         {
             this->decoder_.reset();
             return;
@@ -211,6 +214,10 @@ void ThemeVideo::decode()
         {
             this->failed_ = true;
             this->decoder_.reset();
+            return;
+        }
+        if (!this->shouldPlay())
+        {
             return;
         }
 
@@ -236,7 +243,10 @@ void ThemeVideo::decode()
         Q_EMIT this->frameChanged();
         if (!this->shouldPlay())
         {
-            this->decoder_.reset();
+            if (!this->shouldPlay(false))
+            {
+                this->decoder_.reset();
+            }
             return;
         }
         if (this->frameCount_ > 1)

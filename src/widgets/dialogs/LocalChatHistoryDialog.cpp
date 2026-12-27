@@ -4,6 +4,8 @@
 
 #include "widgets/dialogs/LocalChatHistoryDialog.hpp"
 
+#include "Application.hpp"
+#include "singletons/Logging.hpp"
 #include "util/LocalHistorySearch.hpp"
 
 #include <QComboBox>
@@ -151,6 +153,10 @@ QString LocalChatHistoryDialog::channelDirectory() const
 
 void LocalChatHistoryDialog::refreshDates(const QDate &requestedDate)
 {
+    if (auto *app = tryGetApp(); app && !app->isTest())
+    {
+        app->getChatLogger()->sync();
+    }
     const QString current = requestedDate.isValid()
                                 ? requestedDate.toString(Qt::ISODate)
                                 : this->dates_->currentText();

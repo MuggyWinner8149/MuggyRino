@@ -40,7 +40,7 @@ protected:
 
 private:
     explicit ThemeVideo(QString source);
-    bool shouldPlay() const;
+    bool shouldPlay(bool requireExposure = true) const;
     void updatePlayback();
     void decode();
 

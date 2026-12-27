@@ -160,7 +160,7 @@ MessagePtr build(TwitchChannel &channel, const Line &line)
     {
         builder->messageText += (needsColon ? ": " : " ") + userText;
     }
-    builder->searchText = builder->messageText;
+    builder->setSearchText(builder->messageText);
     return builder.release();
 }
 

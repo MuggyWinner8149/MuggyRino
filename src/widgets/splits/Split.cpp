@@ -31,6 +31,7 @@
 #include "providers/youtube/YouTubeChatServer.hpp"
 #include "providers/youtube/YouTubeTypes.hpp"
 #include "singletons/Fonts.hpp"
+#include "singletons/Logging.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
 #include "singletons/ThemeCustomization.hpp"
@@ -2770,6 +2771,10 @@ bool Split::openRecordedChat()
         {
             oldest = timestamp;
         }
+    }
+    if (auto *app = getApp(); !app->isTest())
+    {
+        app->getChatLogger()->sync();
     }
     const auto customLogPath = getSettings()->logPath.getValue();
     localhistory::Query query;

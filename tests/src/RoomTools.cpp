@@ -9,6 +9,8 @@
 #include "mocks/BaseApplication.hpp"
 #include "mocks/EmoteController.hpp"
 #include "mocks/TwitchIrcServer.hpp"
+#include "messages/Message.hpp"
+#include "singletons/Logging.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
 #include "util/LocalHistorySearch.hpp"
@@ -190,6 +192,56 @@ TEST(RoomToolsTest, RecordedChatPagesStopAtLiveMessagesAndStayInTheirRoom)
     EXPECT_EQ(first.date, QDate(2026, 12, 24));
     EXPECT_EQ(first.lines, QStringList{QStringLiteral("[21:00:00] alice: older")});
     EXPECT_FALSE(first.earlier);
+}
+
+TEST(RoomToolsTest, LogWorkerPreservesOrderAndDrainsWhenDirectoryChanges)
+{
+    const QTemporaryDir firstDirectory;
+    const QTemporaryDir secondDirectory;
+    ASSERT_TRUE(firstDirectory.isValid());
+    ASSERT_TRUE(secondDirectory.isValid());
+    RoomProfileApp app(firstDirectory.path());
+    app.settings.logPath = firstDirectory.path();
+    app.settings.enableLogging = true;
+    app.settings.logTimestampFormat = QStringLiteral("Disable");
+    const auto channel = QStringLiteral("fixture");
+    const auto platform = QStringLiteral("Twitch");
+    {
+        Logging logging(app.settings);
+        for (int i = 0; i < 1100; ++i)
+        {
+            auto message = std::make_shared<Message>();
+            message->loginName = QStringLiteral("fixture_user");
+            message->messageText = QString::number(i);
+            logging.addMessage(channel, message, platform, {});
+        }
+        app.settings.logPath = secondDirectory.path();
+        auto last = std::make_shared<Message>();
+        last->loginName = QStringLiteral("fixture_user");
+        last->messageText = QStringLiteral("after the directory change");
+        logging.addMessage(channel, last, platform, {});
+    }
+    const auto read = [&](const QTemporaryDir &directory) {
+        QFile file(directory.filePath(
+            QStringLiteral("Twitch/Channels/fixture/fixture-%1.log")
+                .arg(QDate::currentDate().toString(Qt::ISODate))));
+        EXPECT_TRUE(file.open(QIODevice::ReadOnly));
+        auto lines =
+            QString::fromUtf8(file.readAll()).split(u'\n', Qt::SkipEmptyParts);
+        lines.removeIf([](const auto &line) {
+            return line.startsWith(u"# ");
+        });
+        return lines;
+    };
+    const auto original = read(firstDirectory);
+    ASSERT_EQ(original.size(), 1100);
+    for (int i = 0; i < original.size(); ++i)
+    {
+        EXPECT_EQ(original[i], QStringLiteral("fixture_user: %1").arg(i));
+    }
+    EXPECT_EQ(read(secondDirectory),
+              QStringList{
+                  QStringLiteral("fixture_user: after the directory change")});
 }
 
 TEST(RoomToolsTest, ModerationHistoryKeepsResultsAndOmitsRequestContents)

@@ -1303,7 +1303,7 @@ TEST_F(PluginTest, MessageModification)
         auto msg = std::make_shared<Message>();
         msg->flags = MessageFlag::Debug;
         msg->id = "abc";
-        msg->searchText = "search";
+        msg->setSearchText("search");
         msg->messageText = "msg";
         msg->loginName = "login";
         msg->displayName = "display";

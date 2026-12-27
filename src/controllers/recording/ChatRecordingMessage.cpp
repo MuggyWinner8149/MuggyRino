@@ -140,7 +140,7 @@ MessagePtrMut makeSavedMessage(const QString &path, qint64 messages,
                 .arg(QLocale().toString(missingImages)),
             MessageColor::System);
     }
-    builder->searchText = builder->messageText;
+    builder->setSearchText(builder->messageText);
     return builder.release();
 }
 

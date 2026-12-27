@@ -215,14 +215,14 @@ std::pair<MessagePtrMut, HighlightAlert> makeTikTokMessage(
                                       : QDateTime::currentDateTime();
     builder->parseTime = QTime::currentTime();
     builder->messageText = text;
-    builder->searchText = builder->displayName;
+    builder->setSearchText(builder->displayName);
     if (!event.author.handle.isEmpty() &&
         event.author.handle.compare(builder->displayName,
                                     Qt::CaseInsensitive) != 0)
     {
-        builder->searchText += u" @"_s + event.author.handle;
+        builder->appendSearchText(u" @"_s + event.author.handle);
     }
-    builder->searchText += u' ' + event.author.id + u": "_s + text;
+    builder->appendSearchText(u' ' + event.author.id + u": "_s + text);
     if (event.historical)
     {
         builder->flags.set(MessageFlag::RecentMessage,
@@ -347,7 +347,7 @@ std::pair<MessagePtrMut, HighlightAlert> makeTikTokMessage(
         appendText(builder, channel, QStringView(event.text).sliced(position));
         if (event.text.isEmpty())
         {
-            builder->searchText += builder->messageText;
+            builder->appendSearchText(builder->messageText);
         }
     }
 

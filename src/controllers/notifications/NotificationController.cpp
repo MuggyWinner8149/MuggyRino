@@ -212,7 +212,7 @@ void NotificationController::notifyChannelLive(
                 ? QString("%1 is live: %2")
                       .arg(payload.displayName, payload.title)
                 : QString("%1 is live!").arg(payload.displayName);
-        builder->searchText = builder->messageText;
+        builder->setSearchText(builder->messageText);
         builder
             .emplace<TextElement>(builder->messageText,
                                   MessageElementFlag::Text, MessageColor::Text)

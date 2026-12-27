@@ -69,6 +69,7 @@
 #include "util/SavedMessages.hpp"
 #include "util/Twitch.hpp"
 #include "util/Variant.hpp"
+#include "util/WindowVisibility.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/dialogs/CrossChatTools.hpp"
 #include "widgets/dialogs/RoomReviewDialog.hpp"
@@ -862,8 +863,8 @@ MessagePtrMut makeTranslatedMessage(const MessagePtr &message,
         translation.translatedText, placeholderEmotes);
     translated->translatedFrom = sourceMessage;
     translated->messageText = translatedText;
-    translated->searchText = sourceMessage->searchText + QStringLiteral(" ") +
-                             translatedText;
+    translated->setSearchText(sourceMessage->searchText() +
+                              QStringLiteral(" ") + translatedText);
 
     const auto contentStart = std::ranges::find_if(
         sourceMessage->elements, [&](const auto &element) {
@@ -1911,15 +1912,18 @@ void ChannelView::initializeScrollbar()
 
 void ChannelView::initializeSignals()
 {
+    const auto refreshSurface = [this] {
+        if (this->layoutQueued_ && this->hasVisibleChatSurface())
+        {
+            this->materializeMessageLayouts();
+            this->performLayout(false, true);
+            this->queueUpdate();
+        }
+    };
     QObject::connect(qApp, &QGuiApplication::applicationStateChanged, this,
-                     [this] {
-                         if (this->layoutQueued_ &&
-                             this->hasVisibleChatSurface())
-                         {
-                             this->materializeMessageLayouts();
-                             this->performLayout(false, true);
-                         }
-                     });
+                     refreshSurface);
+    QObject::connect(WindowVisibility::get(), &WindowVisibility::changed, this,
+                     refreshSurface);
 
     if (auto *hiddenUsers = getApp()->getHiddenUsers())
     {
@@ -2491,10 +2495,7 @@ void ChannelView::queueLayout(bool disableAnimation)
 
 bool ChannelView::hasVisibleChatSurface() const
 {
-    const auto state = QGuiApplication::applicationState();
-    return state != Qt::ApplicationHidden &&
-           state != Qt::ApplicationSuspended &&
-           this->isVisible() && !this->window()->isMinimized();
+    return WindowVisibility::canDraw(this);
 }
 
 void ChannelView::flushAppendedMessageLayout()
@@ -4894,7 +4895,10 @@ void ChannelView::messageAppended(MessagePtr &message,
     if (!visible)
     {
         this->layoutQueued_ = true;
-        this->releaseHiddenMessageLayouts();
+        if (!WindowVisibility::isShown(this))
+        {
+            this->releaseHiddenMessageLayouts();
+        }
     }
     else if (this->context_ != Context::None)
     {

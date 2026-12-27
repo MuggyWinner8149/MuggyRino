@@ -4,25 +4,33 @@
 
 #pragma once
 
-#include <pajlada/signals/signalholder.hpp>
+#include <QDateTime>
 #include <QFile>
 #include <QString>
 
-#include <memory>
-
-class QDateTime;
-
 namespace chatterino {
 
-class Logging;
 struct Message;
-using MessagePtr = std::shared_ptr<const Message>;
 
 class LoggingChannel
 {
-    explicit LoggingChannel(QString _channelName, QString _platform);
-
 public:
+    struct Row {
+        QDateTime timestamp;
+        QString timestampFormat;
+        QString login;
+        QString localizedName;
+        QString text;
+        QString header;
+        QString sourceChannel;
+        QString replyAuthor;
+        QString streamID;
+
+        static Row capture(const Message &message, const QString &streamID);
+        qsizetype textSize() const;
+    };
+
+    LoggingChannel(QString channelName, QString platform, QString directory);
     ~LoggingChannel();
 
     LoggingChannel(const LoggingChannel &) = delete;
@@ -31,12 +39,13 @@ public:
     LoggingChannel(LoggingChannel &&) = delete;
     LoggingChannel &operator=(LoggingChannel &&) = delete;
 
-    void addMessage(const MessagePtr &message, const QString &streamID);
+    void addMessage(const Row &message);
+    void changeDirectory(QString directory);
+    void flushPending();
 
 private:
     void openLogFile(const QDateTime &date);
     void openStreamLogFile(const QString &streamID);
-    void flushPending();
 
     const QString channelName;
     const QString fileSystemName;
@@ -51,9 +60,7 @@ private:
     QString currentStreamID;
 
     QString dateString;
-    pajlada::Signals::SignalHolder settingConnections_;
-
-    friend class Logging;
+    QDate date_;
 };
 
 }

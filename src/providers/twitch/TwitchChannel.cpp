@@ -752,7 +752,7 @@ MessagePtr makeChatWarningMessage(const TwitchChannel &channel,
         warning.createdAt.isValid() ? warning.createdAt
                                     : QDateTime::currentDateTimeUtc();
     builder.message().messageText = text;
-    builder.message().searchText = text;
+    builder.message().setSearchText(text);
     builder.message().flags.set(MessageFlag::System);
     builder.message().flags.set(MessageFlag::PubSub);
     builder.message().flags.set(MessageFlag::ChatWarning);
@@ -1803,7 +1803,7 @@ void TwitchChannel::showAnonymousReadOnlyMessage()
         ->setLink({Link::Reconnect, "account:" + this->getName()})
         ->setTooltip("Try this after you have been unbanned.");
     builder.message().messageText = text + ' ' + reconnect;
-    builder.message().searchText = builder.message().messageText;
+    builder.message().setSearchText(builder.message().messageText);
     this->addMessage(builder.release(), MessageContext::Original);
 }
 
@@ -4531,7 +4531,7 @@ void TwitchChannel::createClip(const QString &title,
             QString text(
                 "Clip created! Copy link to clipboard or edit it in browser.");
             builder.message().messageText = text;
-            builder.message().searchText = text;
+            builder.message().setSearchText(text);
             builder.message().flags.set(MessageFlag::System);
 
             builder.emplace<TimestampElement>();
@@ -4633,7 +4633,7 @@ void TwitchChannel::createClip(const QString &title,
             }
 
             builder.message().messageText = text;
-            builder.message().searchText = text;
+            builder.message().setSearchText(text);
 
             channel->addMessage(builder.release(), MessageContext::Original);
         },
@@ -6693,7 +6693,7 @@ void TwitchChannel::showBotBadgeSetup()
         ->setLink({Link::Url, QStringLiteral("https://youtu.be/BKQkYA1_-3s")});
     builder->messageText =
         QStringLiteral("Bot Badge setup opened. Setup tutorial");
-    builder->searchText = builder->messageText;
+    builder->setSearchText(builder->messageText);
     this->addMessage(builder.release(), MessageContext::Original);
 }
 

@@ -194,7 +194,7 @@ MessagePtr generateBannedMessage(bool confirmedBan)
     MessageBuilder builder;
     auto text = QString("%1 %2").arg(bannedText, reconnectPromptText);
     builder.message().messageText = text;
-    builder.message().searchText = text;
+    builder.message().setSearchText(text);
     builder.message().flags.set(MessageFlag::System);
 
     builder.emplace<TimestampElement>();
@@ -367,7 +367,7 @@ MessagePtr parseNoticeMessage(Communi::IrcNoticeMessage *message)
         MessageBuilder builder;
         auto text = QString("%1 %2").arg(expirationText, loginPromptText);
         builder.message().messageText = text;
-        builder.message().searchText = text;
+        builder.message().setSearchText(text);
         builder.message().flags.set(MessageFlag::System);
         builder.message().flags.set(MessageFlag::DoNotTriggerNotification);
 

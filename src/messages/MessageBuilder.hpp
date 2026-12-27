@@ -157,6 +157,9 @@ public:
     MessageElement *appendOrEmplaceText(
         const QString &text, MessageColor color,
         MessageElementFlags messageFlags = MessageElementFlag::Text);
+    MessageElement *appendOrEmplaceText(
+        QStringView text, MessageColor color,
+        MessageElementFlags messageFlags = MessageElementFlag::Text);
     void appendOrEmplaceSystemTextAndUpdate(const QString &text,
                                             QString &toUpdate);
 
@@ -250,7 +253,7 @@ private:
         int bitsLeft = 0;
     };
     void addEmoji(const EmotePtr &emote);
-    void addTextOrEmote(TextState &state, QString string);
+    void addTextOrEmote(TextState &state, QStringView string);
 
     Outcome tryAppendCheermote(TextState &state, const QString &string);
     Outcome tryAppendEmote(TwitchChannel *twitchChannel, const QString &userID,
@@ -297,7 +300,7 @@ private:
     void appendPronoun(Channel *channel, bool historical);
     void appendUsername(Communi::TagsRef tags, const MessageParseArgs &args);
 
-    void addWords(const QStringList &words,
+    void addWords(QStringView content,
                   const std::vector<TwitchEmoteOccurrence> &twitchEmotes,
                   const std::vector<TwitchGifOccurrence> &twitchGifs,
                   TextState &state, int gigantifiedEmoteStart = -1);

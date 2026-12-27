@@ -8,6 +8,7 @@
 #include "controllers/accounts/AccountController.hpp"
 #include "messages/layouts/MessageLayoutContext.hpp"
 #include "messages/layouts/MessageLayoutElement.hpp"
+#include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
 #include "mocks/BaseApplication.hpp"
@@ -23,6 +24,39 @@
 #include <memory>
 
 using namespace chatterino;
+
+TEST(MessageSearchText, PreservesFormattingAndIndependentClones)
+{
+    Message message;
+    message.loginName = QStringLiteral("sample");
+    message.localizedName = QStringLiteral("名前");
+    message.messageText = QStringLiteral("hello   chat 😀");
+    const auto suffix = QStringLiteral("extra");
+    for (const auto &name :
+         {message.loginName, message.localizedName,
+          QStringLiteral("sample(名前)"), QStringLiteral("custom nickname")})
+    {
+        const auto expected =
+            name + QStringLiteral(" 名前 sample: hello   chat 😀 extra");
+        message.setTwitchSearchText(name, suffix);
+        EXPECT_EQ(message.searchText(), expected);
+        for (const auto &needle : {QStringLiteral("SAMPLE"),
+                                   QStringLiteral("chat 😀"),
+                                   QStringLiteral("名前"),
+                                   QStringLiteral("sample(名"),
+                                   QStringLiteral("sample: hello"),
+                                   QStringLiteral("not present")})
+        {
+            EXPECT_EQ(message.searchTextContains(needle),
+                      expected.contains(needle, Qt::CaseInsensitive));
+        }
+        auto copy = message.clone();
+        copy->messageText = QStringLiteral("a translation");
+        EXPECT_EQ(copy->searchText(), expected);
+        message.appendSearchText(QStringLiteral(" header"));
+        EXPECT_EQ(message.searchText(), expected + QStringLiteral(" header"));
+    }
+}
 
 namespace {
 

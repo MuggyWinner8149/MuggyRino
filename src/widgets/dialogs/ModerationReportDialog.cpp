@@ -2190,7 +2190,7 @@ void ModerationReportDialog::addSharedReportMessage(
                               MessageColor::Link, FontStyle::ChatMediumBold)
         ->setLink({Link::Url, url});
     builder->messageText = prefix + linkText;
-    builder->searchText = builder->messageText;
+    builder->setSearchText(builder->messageText);
     channel->addMessage(builder.release(), MessageContext::Original);
 }
 

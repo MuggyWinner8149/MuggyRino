@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
+#include <QStringBuilder>
 
 #include <algorithm>
 
@@ -188,7 +189,8 @@ std::shared_ptr<Message> Message::clone() const
     cloned->flags = this->flags;
     cloned->parseTime = this->parseTime;
     cloned->id = this->id;
-    cloned->searchText = this->searchText;
+    // A writable clone can edit its message or author independently.
+    cloned->setSearchText(this->searchText());
     cloned->messageText = this->messageText;
     cloned->loginName = this->loginName;
     cloned->displayName = this->displayName;
@@ -229,12 +231,92 @@ std::shared_ptr<Message> Message::clone() const
     return cloned;
 }
 
+QString Message::makeTwitchSearchText(const QString &formattedLogin) const
+{
+    return formattedLogin % u' ' % this->localizedName % u' ' %
+           this->loginName % u": "_s % this->messageText % u' ' %
+           this->searchText_;
+}
+
+QString Message::searchText() const
+{
+    switch (this->searchTextFormat_)
+    {
+        case SearchTextFormat::Literal:
+            return this->searchText_;
+        case SearchTextFormat::TwitchLogin:
+            return this->makeTwitchSearchText(this->loginName);
+        case SearchTextFormat::TwitchLocalized:
+            return this->makeTwitchSearchText(this->localizedName);
+        case SearchTextFormat::TwitchCombined:
+            return this->makeTwitchSearchText(this->loginName % u'(' %
+                                              this->localizedName % u')');
+    }
+    return this->searchText_;
+}
+
+bool Message::searchTextContains(const QString &needle) const
+{
+    constexpr auto sensitivity = Qt::CaseInsensitive;
+    if (this->searchTextFormat_ == SearchTextFormat::Literal)
+    {
+        return this->searchText_.contains(needle, sensitivity);
+    }
+    if (needle.contains(u' ') || needle.contains(u'(') ||
+        needle.contains(u')') || needle.contains(u':'))
+    {
+        return this->searchText().contains(needle, sensitivity);
+    }
+    // A match without separators cannot cross one of the assembled fields.
+    return this->loginName.contains(needle, sensitivity) ||
+           this->localizedName.contains(needle, sensitivity) ||
+           this->messageText.contains(needle, sensitivity) ||
+           this->searchText_.contains(needle, sensitivity);
+}
+
+void Message::setSearchText(QString text)
+{
+    this->searchTextFormat_ = SearchTextFormat::Literal;
+    this->searchText_ = std::move(text);
+}
+
+void Message::appendSearchText(const QString &text)
+{
+    if (this->searchTextFormat_ != SearchTextFormat::Literal)
+    {
+        this->setSearchText(this->searchText());
+    }
+    this->searchText_ += text;
+}
+
+void Message::setTwitchSearchText(const QString &formattedLogin, QString suffix)
+{
+    this->searchText_ = std::move(suffix);
+    if (formattedLogin == this->loginName)
+    {
+        this->searchTextFormat_ = SearchTextFormat::TwitchLogin;
+    }
+    else if (formattedLogin == this->localizedName)
+    {
+        this->searchTextFormat_ = SearchTextFormat::TwitchLocalized;
+    }
+    else if (formattedLogin ==
+             QString(this->loginName % u'(' % this->localizedName % u')'))
+    {
+        this->searchTextFormat_ = SearchTextFormat::TwitchCombined;
+    }
+    else
+    {
+        this->setSearchText(this->makeTwitchSearchText(formattedLogin));
+    }
+}
+
 QJsonObject Message::toJson() const
 {
     QJsonObject msg{
         {"flags"_L1, qmagicenum::enumFlagsName(this->flags.value())},
         {"id"_L1, this->id},
-        {"searchText"_L1, this->searchText},
+        {"searchText"_L1, this->searchText()},
         {"messageText"_L1, this->messageText},
         {"loginName"_L1, this->loginName},
         {"displayName"_L1, this->displayName},

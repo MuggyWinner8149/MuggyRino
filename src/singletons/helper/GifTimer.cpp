@@ -8,6 +8,7 @@
 #include "messages/Image.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/WindowManager.hpp"
+#include "util/WindowVisibility.hpp"
 
 #include <QApplication>
 #include <QEvent>
@@ -40,6 +41,8 @@ void GIFTimer::initialize()
             this->queueSurfaceRefresh();
         }
     });
+    QObject::connect(WindowVisibility::get(), &WindowVisibility::changed, this,
+                     &GIFTimer::queueSurfaceRefresh);
     qApp->installEventFilter(this);
 
     QObject::connect(&this->timer, &QTimer::timeout, this, [this] {
@@ -113,14 +116,8 @@ void GIFTimer::queueSurfaceRefresh()
 
 void GIFTimer::refreshTimer()
 {
-    const auto appState = QGuiApplication::applicationState();
-    this->hasAnimationSurfaces_ =
-        appState != Qt::ApplicationHidden &&
-        appState != Qt::ApplicationSuspended &&
-        std::ranges::any_of(
-            QApplication::topLevelWidgets(), [](const QWidget *widget) {
-                return widget->isVisible() && !widget->isMinimized();
-            });
+    this->hasAnimationSurfaces_ = std::ranges::any_of(
+        QApplication::topLevelWidgets(), &WindowVisibility::canDraw);
     const bool animate = this->shouldAnimate();
     if (animate == this->timer.isActive())
     {

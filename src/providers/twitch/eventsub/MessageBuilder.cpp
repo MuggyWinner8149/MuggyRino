@@ -422,10 +422,10 @@ void EventSubMessageBuilder::appendUser(const lib::String &userName,
 void EventSubMessageBuilder::setMessageAndSearchText(const QString &text)
 {
     assert(this->message().messageText.isNull());
-    assert(this->message().searchText.isNull());
+    assert(this->message().searchText().isNull());
 
     this->message().messageText = text;
-    this->message().searchText = text;
+    this->message().setSearchText(text);
 }
 
 void makeModerateMessage(EventSubMessageBuilder &builder,
@@ -1217,10 +1217,10 @@ MessagePtr makeAutoModReviewMessage(TwitchChannel *channel,
         appendHeldMessageText(builder, channel, item.messageText);
 
         builder->messageText = item.messageText;
-        builder->searchText = item.broadcasterLogin % u' ' % item.userLogin %
-                              u' ' % item.messageText % u' ' %
-                              item.reasonSummary % u' ' %
-                              automod::reviewStateLabel(item);
+        builder->setSearchText(item.broadcasterLogin % u' ' % item.userLogin %
+                               u' ' % item.messageText % u' ' %
+                               item.reasonSummary % u' ' %
+                               automod::reviewStateLabel(item));
         return builder.release();
     }
 
@@ -1465,9 +1465,9 @@ MessagePtr makeAutoModReviewMessage(TwitchChannel *channel,
     }
 
     builder->messageText = item.messageText;
-    builder->searchText = item.broadcasterLogin % u' ' % item.userLogin % u' ' %
-                          item.messageText % u' ' % item.reasonSummary % u' ' %
-                          automod::reviewStateLabel(item);
+    builder->setSearchText(item.broadcasterLogin % u' ' % item.userLogin %
+                           u' ' % item.messageText % u' ' % item.reasonSummary %
+                           u' ' % automod::reviewStateLabel(item));
     return builder.release();
 }
 

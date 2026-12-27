@@ -50,7 +50,6 @@ struct Message {
     mutable MessageFlags flags;
     QTime parseTime;
     QString id;
-    QString searchText;
     QString messageText;
 
     QString loginName;
@@ -137,12 +136,33 @@ struct Message {
 
     std::shared_ptr<Message> clone() const;
 
+    QString searchText() const;
+    bool searchTextContains(const QString &needle) const;
+    void setSearchText(QString text);
+    void appendSearchText(const QString &text);
+    void setTwitchSearchText(const QString &formattedLogin, QString suffix);
+
     QJsonObject toJson() const;
 
     void freeze() const
     {
         this->frozen = true;
     }
+
+private:
+    enum class SearchTextFormat : std::uint8_t {
+        Literal,
+        TwitchLogin,
+        TwitchLocalized,
+        TwitchCombined,
+    };
+
+    QString makeTwitchSearchText(const QString &formattedLogin) const;
+
+    // Twitch chat stores only the extra search terms when its search text
+    // can be reproduced exactly from the retained message and author names.
+    QString searchText_;
+    SearchTextFormat searchTextFormat_ = SearchTextFormat::Literal;
 };
 
 }

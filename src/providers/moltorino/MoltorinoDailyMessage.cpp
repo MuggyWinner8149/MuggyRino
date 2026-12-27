@@ -506,7 +506,7 @@ MessagePtr makeDailyMessage(const QString &quote, const QString &leadIn)
                             MessageElementFlag::AlwaysShow},
         MessageColor::System);
     builder->messageText = plainText;
-    builder->searchText = plainText;
+    builder->setSearchText(plainText);
     builder->serverReceivedTime = QDateTime::currentDateTime();
     return builder.release();
 }

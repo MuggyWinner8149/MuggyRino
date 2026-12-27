@@ -4,11 +4,9 @@
 
 #include "singletons/helper/LoggingChannel.hpp"
 
-#include "Application.hpp"
 #include "common/QLogging.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageThread.hpp"
-#include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 
 #include <QDateTime>
@@ -119,7 +117,8 @@ QString generateDateString(const QDateTime &now)
 
 namespace chatterino {
 
-LoggingChannel::LoggingChannel(QString _channelName, QString _platform)
+LoggingChannel::LoggingChannel(QString _channelName, QString _platform,
+                               QString directory)
     : channelName(std::move(_channelName))
     , fileSystemName(filesystemSafeComponent(this->channelName))
     , platform(std::move(_platform))
@@ -154,16 +153,15 @@ LoggingChannel::LoggingChannel(QString _channelName, QString _platform)
                          this->platform.mid(1).toLower() + QDir::separator() +
                          this->subDirectory;
 
-    getSettings()->logPath.connect(
-        [this](const QString &logPath, auto) {
-            this->baseDirectory =
-                logPath.isEmpty() ? getApp()->getPaths().messageLogDirectory
-                                  : logPath;
-            this->openLogFile(QDateTime::currentDateTime());
-            this->currentStreamFileHandle.close();
-            this->currentStreamID.clear();
-        },
-        this->settingConnections_);
+    this->changeDirectory(std::move(directory));
+}
+
+void LoggingChannel::changeDirectory(QString directory)
+{
+    this->baseDirectory = std::move(directory);
+    this->openLogFile(QDateTime::currentDateTime());
+    this->currentStreamFileHandle.close();
+    this->currentStreamID.clear();
 }
 
 LoggingChannel::~LoggingChannel()
@@ -193,6 +191,7 @@ void LoggingChannel::flushPending()
 void LoggingChannel::openLogFile(const QDateTime &date)
 {
     this->flushPending();
+    this->date_ = date.date();
     this->dateString = generateDateString(date);
 
     if (this->fileHandle.isOpen())
@@ -263,24 +262,51 @@ void LoggingChannel::openStreamLogFile(const QString &streamID)
     appendLine(this->currentStreamFileHandle, generateOpeningString(now));
 }
 
-void LoggingChannel::addMessage(const MessagePtr &message,
-                                const QString &streamID)
+LoggingChannel::Row LoggingChannel::Row::capture(const Message &message,
+                                                 const QString &streamID)
 {
-    QDateTime messageTimestamp;
-    if (getSettings()->tryUseTwitchTimestamps &&
-        !message->serverReceivedTime.isNull())
+    const auto *settings = getSettings();
+    Row row{
+        .timestamp = settings->tryUseTwitchTimestamps &&
+                             !message.serverReceivedTime.isNull()
+                         ? message.serverReceivedTime
+                         : QDateTime::currentDateTime(),
+        .timestampFormat = settings->logTimestampFormat.getValue(),
+        .login = message.loginName,
+        .localizedName = message.localizedName,
+        .text = message.messageText,
+        .header = message.getHeaderText(),
+        .sourceChannel = message.channelName,
+        .streamID = settings->separatelyStoreStreamLogs ? streamID : QString{},
+    };
+    if (message.flags.has(MessageFlag::ReplyMessage) &&
+        settings->stripReplyMention && !settings->hideReplyContext)
     {
-        messageTimestamp = message->serverReceivedTime;
+        if (message.replyParent)
+        {
+            row.replyAuthor = message.replyParent->loginName;
+        }
+        else if (message.replyThread)
+        {
+            row.replyAuthor = message.replyThread->root()->loginName;
+        }
     }
-    else
-    {
-        messageTimestamp = QDateTime::currentDateTime();
-    }
+    return row;
+}
 
-    QString messageDateString = generateDateString(messageTimestamp);
-    if (messageDateString != this->dateString)
+qsizetype LoggingChannel::Row::textSize() const
+{
+    return this->timestampFormat.size() + this->login.size() +
+           this->localizedName.size() + this->text.size() +
+           this->header.size() + this->sourceChannel.size() +
+           this->replyAuthor.size() + this->streamID.size();
+}
+
+void LoggingChannel::addMessage(const Row &message)
+{
+    if (message.timestamp.date() != this->date_)
     {
-        this->openLogFile(messageTimestamp);
+        this->openLogFile(message.timestamp);
     }
 
     QString str;
@@ -288,63 +314,46 @@ void LoggingChannel::addMessage(const MessagePtr &message,
         this->channelName.startsWith("/automod") ||
         this->channelName.startsWith("/activity"))
     {
-        str.append("#" + message->channelName + " ");
+        str.append("#" + message.sourceChannel + " ");
     }
 
-    QString logTimestampFormat = getSettings()->logTimestampFormat;
-    if (logTimestampFormat != "Disable")
+    if (message.timestampFormat != "Disable")
     {
         str.append('[');
-        str.append(messageTimestamp.toString(logTimestampFormat));
+        str.append(message.timestamp.toString(message.timestampFormat));
         str.append("] ");
     }
 
     QString messageText;
-    if (message->loginName.isEmpty())
+    if (message.login.isEmpty())
     {
-
-        messageText = message->messageText;
+        messageText = message.text;
     }
     else
     {
-        if (message->localizedName.isEmpty())
+        if (message.localizedName.isEmpty())
         {
-            messageText = message->loginName + ": " + message->messageText;
+            messageText = message.login + ": " + message.text;
         }
         else
         {
-            messageText = message->localizedName + " " + message->loginName +
-                          ": " + message->messageText;
+            messageText = message.localizedName + " " + message.login + ": " +
+                          message.text;
         }
     }
 
-    if ((message->flags.has(MessageFlag::ReplyMessage) &&
-         getSettings()->stripReplyMention) &&
-        !getSettings()->hideReplyContext)
+    if (!message.replyAuthor.isEmpty())
     {
         qsizetype colonIndex = messageText.indexOf(':');
         if (colonIndex != -1)
         {
-            QString rootMessageChatter;
-            if (message->replyParent)
-            {
-                rootMessageChatter = message->replyParent->loginName;
-            }
-            else if (message->replyThread)
-            {
-
-                rootMessageChatter = message->replyThread->root()->loginName;
-            }
-            if (!rootMessageChatter.isEmpty())
-            {
-                messageText.insert(colonIndex + 1, " @" + rootMessageChatter);
-            }
+            messageText.insert(colonIndex + 1, " @" + message.replyAuthor);
         }
     }
-    if (const auto headerText = message->getHeaderText(); !headerText.isEmpty())
+    if (!message.header.isEmpty())
     {
         const auto prefix = str;
-        str.append(headerText);
+        str.append(message.header);
         str.append(ENDLINE);
         str.append(prefix);
     }
@@ -357,11 +366,11 @@ void LoggingChannel::addMessage(const MessagePtr &message,
         bufferLine(this->fileHandle, encoded, this->filePending_);
     }
 
-    if (!streamID.isEmpty() && getSettings()->separatelyStoreStreamLogs)
+    if (!message.streamID.isEmpty())
     {
-        if (this->currentStreamID != streamID)
+        if (this->currentStreamID != message.streamID)
         {
-            this->openStreamLogFile(streamID);
+            this->openStreamLogFile(message.streamID);
         }
 
         if (this->currentStreamFileHandle.isOpen())
@@ -371,5 +380,4 @@ void LoggingChannel::addMessage(const MessagePtr &message,
         }
     }
 }
-
 }

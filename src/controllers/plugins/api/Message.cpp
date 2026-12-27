@@ -737,15 +737,18 @@ void createUserType(sol::table &c2)
                 checkWritable(msg);
                 msg->parseTime = datetimeFromOffset(ms).time();
             }),
-        "id", memberAccessor<&Message::id>(),
-        "search_text", memberAccessor<&Message::searchText>(),
-        "message_text", memberAccessor<&Message::messageText>(),
-        "login_name", memberAccessor<&Message::loginName>(),
-        "display_name", memberAccessor<&Message::displayName>(),
-        "localized_name", memberAccessor<&Message::localizedName>(),
-        "user_id", memberAccessor<&Message::userID>(),
-        "channel_name", memberAccessor<&Message::channelName>(),
-        "username_color",
+        "id", memberAccessor<&Message::id>(), "search_text",
+        sol::property(&Message::searchText,
+                      [](Message *msg, QString text) {
+                          checkWritable(msg);
+                          msg->setSearchText(std::move(text));
+                      }),
+        "message_text", memberAccessor<&Message::messageText>(), "login_name",
+        memberAccessor<&Message::loginName>(), "display_name",
+        memberAccessor<&Message::displayName>(), "localized_name",
+        memberAccessor<&Message::localizedName>(), "user_id",
+        memberAccessor<&Message::userID>(), "channel_name",
+        memberAccessor<&Message::channelName>(), "username_color",
         sol::property(
             [](Message *msg) {
                 return msg->usernameColor.name(QColor::HexArgb);
@@ -844,7 +847,7 @@ std::shared_ptr<Message> messageFromTable(const sol::table &tbl)
     }
 
     msg->id = tbl.get_or("id", QString{});
-    msg->searchText = tbl.get_or("search_text", QString{});
+    msg->setSearchText(tbl.get_or("search_text", QString{}));
     msg->messageText = tbl.get_or("message_text", QString{});
     msg->loginName = tbl.get_or("login_name", QString{});
     msg->displayName = tbl.get_or("display_name", QString{});

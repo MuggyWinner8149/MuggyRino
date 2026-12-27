@@ -1526,7 +1526,7 @@ MessagePtr makeUsercardModLogMessage(const GqlUsercardMessage &message,
     builder->displayName = displayName;
     builder->userID = userId;
     builder->messageText = body;
-    builder->searchText = displayName + QStringLiteral(": ") + body;
+    builder->setSearchText(displayName + QStringLiteral(": ") + body);
     builder->channelName = channelName;
     builder->serverReceivedTime = sentAt;
     builder->usernameColor = color;

@@ -116,7 +116,7 @@ namespace {
         builder->displayName = displayName;
         builder->userID = pin.authorId;
         builder->messageText = body;
-        builder->searchText = displayName + QStringLiteral(": ") + body;
+        builder->setSearchText(displayName + QStringLiteral(": ") + body);
         builder->channelName = channel->getName();
         builder->usernameColor = color;
         builder->flags.set(MessageFlag::DoNotLog,
@@ -139,7 +139,7 @@ namespace {
 
         MessageBuilder builder;
         builder->messageText = text;
-        builder->searchText = text;
+        builder->setSearchText(text);
         builder->channelName = channel->getName();
         builder->flags.set(MessageFlag::DoNotLog,
                            MessageFlag::DoNotTriggerNotification);

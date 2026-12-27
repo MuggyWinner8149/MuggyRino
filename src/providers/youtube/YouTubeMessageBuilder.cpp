@@ -530,24 +530,24 @@ std::pair<MessagePtrMut, HighlightAlert> YouTubeMessageBuilder::makeChatMessage(
     {
         builder->messageText = source.amountDisplayString;
     }
-    builder->searchText = displayName;
+    builder->setSearchText(displayName);
     if (!handle.isEmpty() &&
         handle.compare(displayName, Qt::CaseInsensitive) != 0)
     {
-        builder->searchText += u" @"_s + handle;
+        builder->appendSearchText(u" @"_s + handle);
     }
-    builder->searchText += u' ';
-    builder->searchText += source.author.channelId;
-    builder->searchText += u": "_s;
+    builder->appendSearchText(QString(u' '));
+    builder->appendSearchText(source.author.channelId);
+    builder->appendSearchText(u": "_s);
     if (!source.amountDisplayString.isEmpty())
     {
-        builder->searchText += source.amountDisplayString + u' ';
+        builder->appendSearchText(source.amountDisplayString + u' ');
     }
     if (!source.eventText.isEmpty())
     {
-        builder->searchText += source.eventText + u' ';
+        builder->appendSearchText(source.eventText + u' ');
     }
-    builder->searchText += source.text;
+    builder->appendSearchText(source.text);
 
     auto alert = processHighlights(builder, source);
     if (source.kind == YouTubeMessageKind::SuperChat &&
@@ -778,7 +778,7 @@ MessagePtrMut YouTubeMessageBuilder::makeSystemEvent(
     {
         builder->messageText = text.trimmed();
     }
-    builder->searchText = builder->messageText;
+    builder->setSearchText(builder->messageText);
     return builder.release();
 }
 

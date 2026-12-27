@@ -129,7 +129,7 @@ void addOrReplaceChannelTimeout(const Buf &buffer, MessagePtr message,
 
             MessageBuilder replacement(timeoutMessage, message->timeoutUser,
                                        message->loginName, message->channelName,
-                                       message->searchText, count,
+                                       message->searchText(), count,
                                        message->serverReceivedTime);
 
             replacement->timeoutUser = message->timeoutUser;

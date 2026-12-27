@@ -420,7 +420,7 @@ void addModLogsReadyMessage(const ChannelPtr &channel,
     builder->flags.set(MessageFlag::System);
     builder->flags.set(MessageFlag::DoNotTriggerNotification);
     builder->messageText = fullText;
-    builder->searchText = fullText;
+    builder->setSearchText(fullText);
     builder.emplace<TimestampElement>();
     builder.emplace<TextElement>(prefix, MessageElementFlag::Text,
                                  MessageColor::System);
@@ -464,7 +464,7 @@ void addNameHistorySystemMessage(const ChannelPtr &channel,
     builder->flags.set(MessageFlag::System);
     builder->flags.set(MessageFlag::DoNotTriggerNotification);
     builder->messageText = searchText;
-    builder->searchText = searchText;
+    builder->setSearchText(searchText);
 
     channel->addMessage(builder.release(), MessageContext::Original);
 }

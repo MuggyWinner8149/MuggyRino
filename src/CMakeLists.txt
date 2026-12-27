@@ -904,6 +904,8 @@ set(SOURCE_FILES
         util/WidgetHelpers.hpp
         util/WindowsHelper.cpp
         util/WindowsHelper.hpp
+        util/WindowVisibility.cpp
+        util/WindowVisibility.hpp
         util/XDGDesktopFile.cpp
         util/XDGDesktopFile.hpp
         util/XDGDirectory.cpp

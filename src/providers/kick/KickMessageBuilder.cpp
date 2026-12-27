@@ -593,8 +593,8 @@ std::pair<MessagePtrMut, HighlightAlert> KickMessageBuilder::makeChatMessage(
     parseContent(builder, messageText, content);
     appendReplyButtons(builder);
 
-    builder->searchText =
-        builder->loginName % ' ' % builder->displayName % u": " % messageText;
+    builder->setSearchText(builder->loginName % ' ' % builder->displayName %
+                           u": " % messageText);
     builder->messageText = messageText;
 
     MessageParseArgs args;
@@ -682,7 +682,7 @@ MessagePtrMut KickMessageBuilder::makeTimeoutMessage(KickChannel *channel,
 
     builder.emplaceSystemTextAndUpdate(".", text);
     builder->messageText = text;
-    builder->searchText = text;
+    builder->setSearchText(text);
     builder->timeoutUser = timedOutUsername.toLower();
 
     return builder.release();
@@ -737,7 +737,7 @@ MessagePtrMut KickMessageBuilder::makeUntimeoutMessage(KickChannel *channel,
 
     builder.emplaceSystemTextAndUpdate(".", text);
     builder->messageText = text;
-    builder->searchText = text;
+    builder->setSearchText(text);
     builder->timeoutUser = timedOutUsername;
 
     return builder.release();
@@ -774,7 +774,7 @@ MessagePtrMut KickMessageBuilder::makePinnedMessage(KickChannel *channel,
                               MessageColor::Text)
         ->setLink({Link::JumpToMessage, messageID});
 
-    builder->searchText = text;
+    builder->setSearchText(text);
     builder->messageText = text;
     builder->loginName = creator.toLower();
     return builder.release();
@@ -794,7 +794,7 @@ MessagePtrMut KickMessageBuilder::makeHostMessage(KickChannel *channel,
             plural(u"viewers", viewers) % '.',
         text);
 
-    builder->searchText = text;
+    builder->setSearchText(text);
     builder->messageText = text;
     builder->loginName = user.toLower();
     return builder.release();
@@ -824,7 +824,7 @@ std::tuple<MessagePtrMut, MessagePtrMut, HighlightAlert>
         parseContent(builder, text, customMessageText);
 
         builder->messageText = text;
-        builder->searchText = username % ": " % text;
+        builder->setSearchText(username % ": " % text);
 
         MessageParseArgs args;
         args.isSubscriptionMessage = true;
@@ -841,7 +841,7 @@ std::tuple<MessagePtrMut, MessagePtrMut, HighlightAlert>
         u"subscribed for " % QString::number(months) %
             plural(u" months", months) % '.',
         text);
-    builder->searchText = text;
+    builder->setSearchText(text);
     builder->messageText = text;
     builder->loginName = username;
 
@@ -899,7 +899,7 @@ MessagePtrMut KickMessageBuilder::makeGiftedSubscriptionMessage(
         text);
 
     builder->messageText = text;
-    builder->searchText = text;
+    builder->setSearchText(text);
     builder->loginName = gifter;
 
     return builder.release();
@@ -934,7 +934,7 @@ MessagePtrMut KickMessageBuilder::makeRewardRedeemedMessage(
     if (userInput.isEmpty())
     {
         builder->messageText = text;
-        builder->searchText = text;
+        builder->setSearchText(text);
     }
     else
     {
@@ -944,7 +944,7 @@ MessagePtrMut KickMessageBuilder::makeRewardRedeemedMessage(
         QString redeemedText;
         parseContent(builder, redeemedText, userInput);
         builder->messageText = text;
-        builder->searchText = text % ' ' % username % u": " % redeemedText;
+        builder->setSearchText(text % ' ' % username % u": " % redeemedText);
     }
     builder->loginName = username;
     return builder.release();
@@ -989,7 +989,7 @@ MessagePtrMut KickMessageBuilder::makeKicksGiftedMessage(KickChannel *channel,
     if (userInput.isEmpty())
     {
         builder->messageText = text;
-        builder->searchText = text;
+        builder->setSearchText(text);
     }
     else
     {
@@ -999,7 +999,7 @@ MessagePtrMut KickMessageBuilder::makeKicksGiftedMessage(KickChannel *channel,
         QString redeemedText;
         parseContent(builder, redeemedText, userInput);
         builder->messageText = text;
-        builder->searchText = text % ' ' % username % u": " % redeemedText;
+        builder->setSearchText(text % ' ' % username % u": " % redeemedText);
     }
     builder->loginName = username;
     return builder.release();
@@ -1033,7 +1033,7 @@ MessagePtrMut KickMessageBuilder::makeRoomModeMessage(
     builder.emplaceSystemTextAndUpdate(u"."_s, text);
 
     builder->messageText = text;
-    builder->searchText = text;
+    builder->setSearchText(text);
     return builder.release();
 }
 

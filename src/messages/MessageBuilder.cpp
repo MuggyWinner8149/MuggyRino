@@ -77,6 +77,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QStringBuilder>
+#include <QStringTokenizer>
 #include <QTimeZone>
 
 #include <algorithm>
@@ -136,6 +137,22 @@ bool isFirstMessage(Communi::TagsRef tags)
 
     return !tags.getOrEmpty(u"source-room-id"_s).isEmpty() &&
            firstSharedMessages.contains(sourceID);
+}
+
+QString reuseAuthorString(QString value)
+{
+    if (value.isEmpty() || value.size() > 128)
+    {
+        return value;
+    }
+    // Copy-on-write shares repeated author strings without retaining messages.
+    thread_local QCache<QString, QString> authors(4096);
+    if (const auto *cached = authors.object(value))
+    {
+        return *cached;
+    }
+    authors.insert(value, new QString(value));
+    return value;
 }
 
 void finalizeMessageMetadata(Message &message)
@@ -807,7 +824,7 @@ MessageBuilder::MessageBuilder(SystemMessageTag, const QString &text,
     this->message().flags.set(MessageFlag::System);
     this->message().flags.set(MessageFlag::DoNotTriggerNotification);
     this->message().messageText = text;
-    this->message().searchText = text;
+    this->message().setSearchText(text);
 }
 
 MessagePtrMut MessageBuilder::makeSystemMessageWithUser(
@@ -834,7 +851,7 @@ MessagePtrMut MessageBuilder::makeSystemMessageWithUser(
     builder->flags.set(MessageFlag::System);
     builder->flags.set(MessageFlag::DoNotTriggerNotification);
     builder->messageText = text;
-    builder->searchText = text;
+    builder->setSearchText(text);
 
     auto tags = ircMessage.tags();
 
@@ -952,7 +969,7 @@ MessagePtrMut MessageBuilder::makeSubgiftMessage(Communi::TagsRef tags,
     builder->flags.set(MessageFlag::System);
     builder->flags.set(MessageFlag::DoNotTriggerNotification);
     builder->messageText = text;
-    builder->searchText = text;
+    builder->setSearchText(text);
 
     builder.parseMessageTags(tags, channel, true);
 
@@ -1016,7 +1033,7 @@ MessageBuilder::MessageBuilder(TimeoutMessageTag, const QString &timeoutUser,
         messageText);
 
     this->message().messageText = messageText;
-    this->message().searchText = messageText;
+    this->message().setSearchText(messageText);
     this->message().serverReceivedTime = time;
 }
 
@@ -1066,7 +1083,7 @@ MessageBuilder::MessageBuilder(TimeoutMessageTag, const QString &username,
 
     this->emplaceSystemTextAndUpdate(text, fullText);
     this->message().messageText = fullText;
-    this->message().searchText = fullText;
+    this->message().setSearchText(fullText);
     this->message().serverReceivedTime = time;
 }
 
@@ -1101,7 +1118,7 @@ MessageBuilder::MessageBuilder(LiveUpdatesAddEmoteMessageTag /*unused*/,
 
     this->message().loginName = actor;
     this->message().messageText = finalText;
-    this->message().searchText = finalText;
+    this->message().setSearchText(finalText);
     this->message().serverReceivedTime = time;
 
     this->message().flags.set(MessageFlag::System);
@@ -1140,7 +1157,7 @@ MessageBuilder::MessageBuilder(LiveUpdatesRemoveEmoteMessageTag /*unused*/,
 
     this->message().loginName = actor;
     this->message().messageText = finalText;
-    this->message().searchText = finalText;
+    this->message().setSearchText(finalText);
     this->message().serverReceivedTime = time;
 
     this->message().flags.set(MessageFlag::System);
@@ -1188,7 +1205,7 @@ MessageBuilder::MessageBuilder(LiveUpdatesUpdateEmoteMessageTag /*unused*/,
 
     this->message().loginName = actor;
     this->message().messageText = finalText;
-    this->message().searchText = finalText;
+    this->message().setSearchText(finalText);
 
     this->message().flags.set(MessageFlag::System);
     this->message().flags.set(MessageFlag::LiveUpdatesUpdate);
@@ -1214,7 +1231,7 @@ MessageBuilder::MessageBuilder(LiveUpdatesUpdateEmoteSetMessageTag /*unused*/,
 
     this->message().loginName = actor;
     this->message().messageText = finalText;
-    this->message().searchText = finalText;
+    this->message().setSearchText(finalText);
 
     this->message().flags.set(MessageFlag::System);
     this->message().flags.set(MessageFlag::LiveUpdatesUpdate);
@@ -1236,7 +1253,7 @@ MessageBuilder::MessageBuilder(ImageUploaderResultTag /*unused*/,
     auto addText = [this](QString text,
                           MessageColor color =
                               MessageColor::System) -> TextElement * {
-        this->message().searchText += text;
+        this->message().appendSearchText(text);
         this->message().messageText += text;
         return this->emplace<TextElement>(text, MEF::Text, color);
     };
@@ -1284,7 +1301,7 @@ MessageBuilder::MessageBuilder(UrlShortenerResultTag /*unused*/,
     using MEF = MessageElementFlag;
     auto addText = [this](QString text,
                           MessageColor color = MessageColor::System) {
-        this->message().searchText += text;
+        this->message().appendSearchText(text);
         this->message().messageText += text;
         return this->emplace<TextElement>(text, MEF::Text, color);
     };
@@ -1395,8 +1412,14 @@ bool MessageBuilder::isIgnored(const QString &originalMessage,
 MessageElement *MessageBuilder::appendOrEmplaceText(
     const QString &text, MessageColor color, MessageElementFlags messageFlags)
 {
+    return this->appendOrEmplaceText(QStringView(text), color, messageFlags);
+}
+
+MessageElement *MessageBuilder::appendOrEmplaceText(
+    QStringView text, MessageColor color, MessageElementFlags messageFlags)
+{
     auto fallback = [&] {
-        return this->emplace<TextElement>(text, messageFlags, color);
+        return this->emplace<TextElement>(text.toString(), messageFlags, color);
     };
     if (this->message_->elements.empty())
     {
@@ -1536,7 +1559,7 @@ void MessageBuilder::appendChannelPointRewardMessage(
 
     textList.append({redeemed, reward.title, QString::number(reward.cost)});
     this->message().messageText = textList.join(" ");
-    this->message().searchText = textList.join(" ");
+    this->message().setSearchText(textList.join(" "));
     if (!reward.user.login.isEmpty())
     {
         this->message().loginName = reward.user.login;
@@ -1585,7 +1608,7 @@ MessagePtr MessageBuilder::makeLiveMessage(const HelixMinimalUser &channel,
     }
 
     builder.message().messageText = text;
-    builder.message().searchText = text;
+    builder.message().setSearchText(text);
     builder.message().id = channel.id;
 
     if (!extraFlags.isEmpty())
@@ -1612,7 +1635,7 @@ MessagePtr MessageBuilder::makeOfflineSystemMessage(
                                  MessageColor::System);
     auto text = QString("%1 is now offline.").arg(channelName);
     builder.message().messageText = text;
-    builder.message().searchText = text;
+    builder.message().setSearchText(text);
     builder.message().id = channel.id;
 
     return builder.release();
@@ -1651,7 +1674,7 @@ MessagePtr MessageBuilder::makeHostingSystemMessage(const QString &channelName,
             QString("%1 has gone offline. Exiting host mode.").arg(channelName);
     }
     builder.message().messageText = text;
-    builder.message().searchText = text;
+    builder.message().setSearchText(text);
     return builder.release();
 }
 
@@ -1693,7 +1716,7 @@ MessagePtr MessageBuilder::makeDeletionMessageFromIRC(
         QString("A message from %1 was deleted: %2")
             .arg(originalMessage->loginName, deletedMessageText);
     builder.message().messageText = deletionText;
-    builder.message().searchText = deletionText;
+    builder.message().setSearchText(deletionText);
 
     return builder.release();
 }
@@ -1708,7 +1731,7 @@ MessagePtr MessageBuilder::makeListOfUsersMessage(QString prefix,
     QString text = prefix + users.join(", ");
 
     builder.message().messageText = text;
-    builder.message().searchText = text;
+    builder.message().setSearchText(text);
 
     builder.emplace<TimestampElement>();
     builder.message().flags.set(MessageFlag::System);
@@ -1801,7 +1824,7 @@ MessagePtr MessageBuilder::makeListOfUsersMessage(
     }
 
     builder.message().messageText = text;
-    builder.message().searchText = text;
+    builder.message().setSearchText(text);
 
     if (!extraFlags.isEmpty())
     {
@@ -1822,7 +1845,7 @@ MessagePtrMut MessageBuilder::makeMissingScopesMessage(
     MessageBuilder builder;
     QString text = warnText % ' ' % linkText;
     builder->messageText = text;
-    builder->searchText = text;
+    builder->setSearchText(text);
     builder->flags.set(MessageFlag::System,
                        MessageFlag::DoNotTriggerNotification);
 
@@ -1874,7 +1897,7 @@ MessagePtrMut MessageBuilder::makeClearChatMessage(const QDateTime &now,
     }
 
     builder->messageText = messageText;
-    builder->searchText = messageText;
+    builder->setSearchText(messageText);
 
     return builder.release();
 }
@@ -1904,7 +1927,9 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
 
     auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel);
 
-    auto userID = tags.getOrEmpty("user-id");
+    const auto userID = twitchChannel
+                            ? reuseAuthorString(tags.getOrEmpty("user-id"))
+                            : tags.getOrEmpty("user-id");
 
     MessageBuilder builder;
     // calculate timestamp
@@ -2097,10 +2122,7 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
             }
         }
 
-        // words
-        QStringList splits = content.split(' ');
-
-        builder.addWords(splits, twitchEmotes, twitchGifs, textState,
+        builder.addWords(content, twitchEmotes, twitchGifs, textState,
                          gigantifiedEmoteStart);
         appendRepeatedMessageCounter(builder, channel, tags, content,
                                      senderIsBroadcaster);
@@ -2109,9 +2131,7 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
             stylizeUsername(builder->loginName, builder.message());
 
         builder->messageText = content;
-        builder->searchText = stylizedUsername + " " + builder->localizedName +
-                              " " + builder->loginName + ": " + content + " " +
-                              builder->searchText;
+        builder->setTwitchSearchText(stylizedUsername, builder->searchText());
 
         if (builder->flags.hasAny(MessageFlag::Announcement,
                                   MessageFlag::Subscription,
@@ -2120,7 +2140,7 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
             if (const auto headerText = builder->getHeaderText();
                 !headerText.isEmpty())
             {
-                builder->searchText += " " + headerText;
+                builder->appendSearchText(" " + headerText);
             }
         }
 
@@ -2174,7 +2194,7 @@ void MessageBuilder::addEmoji(const EmotePtr &emote)
     this->emplace<EmoteElement>(emote, MessageElementFlag::EmojiAll);
 }
 
-void MessageBuilder::addTextOrEmote(TextState &state, QString string)
+void MessageBuilder::addTextOrEmote(TextState &state, QStringView string)
 {
     if (string.size() > 2)
     {
@@ -2213,16 +2233,17 @@ void MessageBuilder::addTextOrEmote(TextState &state, QString string)
         }
     }
 
+    const EmoteName name{string.toString()};
     if (!this->pendingPrefixModifiers_.empty())
     {
-        if (this->tryAppendEmote(state.twitchChannel, state.userID, {string}))
+        if (this->tryAppendEmote(state.twitchChannel, state.userID, name))
         {
             return;
         }
         this->flushPendingModifiers();
     }
 
-    if (state.hasBits && this->tryAppendCheermote(state, string))
+    if (state.hasBits && this->tryAppendCheermote(state, name.string))
     {
         // This string was parsed as a cheermote
         return;
@@ -2233,7 +2254,7 @@ void MessageBuilder::addTextOrEmote(TextState &state, QString string)
     // Emote name: "forsenPuke" - if string in ignoredEmotes
     // Will match emote regardless of source (i.e. bttv, ffz)
     // Emote source + name: "bttv:nyanPls"
-    if (this->tryAppendEmote(state.twitchChannel, state.userID, {string}))
+    if (this->tryAppendEmote(state.twitchChannel, state.userID, name))
     {
         // Successfully appended an emote
         return;
@@ -2354,7 +2375,7 @@ void MessageBuilder::addWordFromUserMessage(QStringView string,
         }
     }
 
-    this->appendOrEmplaceText(string.toString(), textColor);
+    this->appendOrEmplaceText(string, textColor);
 }
 
 bool MessageBuilder::isEmpty() const
@@ -2431,10 +2452,12 @@ void MessageBuilder::parseUsername(const Communi::IrcMessage *ircMessage,
         userName = ircMessage->tag("login").toString();
     }
 
-    this->message_->loginName = userName;
+    this->message_->loginName =
+        twitchChannel ? reuseAuthorString(userName) : userName;
     if (twitchChannel != nullptr)
     {
-        twitchChannel->setUserColor(userName, this->message_->usernameColor);
+        twitchChannel->setUserColor(this->message_->loginName,
+                                    this->message_->usernameColor);
     }
 
     // Update current user color if this is our message
@@ -2602,7 +2625,7 @@ void MessageBuilder::parseMessageTags(Communi::TagsRef tags,
                     else
                     {
                         this->message_->messageText = messageText;
-                        this->message_->searchText = messageText;
+                        this->message_->setSearchText(messageText);
 
                         // Message doesn't contain any user input, flag it as a system message
                         this->message().flags.set(MessageFlag::System);
@@ -2698,7 +2721,7 @@ void MessageBuilder::parseMessageTags(Communi::TagsRef tags,
             else
             {
                 this->message_->messageText = messageText;
-                this->message_->searchText = messageText;
+                this->message_->setSearchText(messageText);
 
                 // Message doesn't contain any user input, flag it as a system message
                 this->message().flags.set(MessageFlag::System);
@@ -3028,6 +3051,10 @@ void MessageBuilder::appendUsername(Communi::TagsRef tags,
     if (iterator.has_value())
     {
         QString displayName = parseTagString((*iterator)).trimmed();
+        if (!args.isReceivedWhisper && !args.isSentWhisper)
+        {
+            displayName = reuseAuthorString(std::move(displayName));
+        }
 
         if (QString::compare(displayName, username, Qt::CaseInsensitive) == 0)
         {
@@ -3082,7 +3109,8 @@ void MessageBuilder::appendUsername(Communi::TagsRef tags,
             usernameText += ":";
         }
 
-        this->emplace<TextElement>(usernameText, MessageElementFlag::Username,
+        this->emplace<TextElement>(reuseAuthorString(std::move(usernameText)),
+                                   MessageElementFlag::Username,
                                    this->usernameColor_,
                                    FontStyle::ChatMediumBold)
             ->setLink({Link::UserInfo, this->message().loginName});
@@ -3267,12 +3295,11 @@ void MessageBuilder::appendEmote(const EmotePtr &emote)
 }
 
 void MessageBuilder::addWords(
-    const QStringList &words,
-    const std::vector<TwitchEmoteOccurrence> &twitchEmotes,
+    QStringView content, const std::vector<TwitchEmoteOccurrence> &twitchEmotes,
     const std::vector<TwitchGifOccurrence> &twitchGifs, TextState &state,
     int gigantifiedEmoteStart)
 {
-    const auto appendParsedText = [this, &state](const QString &text) {
+    const auto appendParsedText = [this, &state](QStringView text) {
         for (auto variant : getApp()->getEmotes()->getEmojis()->parse(text))
         {
             std::visit(variant::Overloaded{
@@ -3280,7 +3307,7 @@ void MessageBuilder::addWords(
                                this->addEmoji(emote);
                            },
                            [&](QStringView textView) {
-                               this->addTextOrEmote(state, textView.toString());
+                               this->addTextOrEmote(state, textView);
                            },
                        },
                        variant);
@@ -3292,7 +3319,7 @@ void MessageBuilder::addWords(
         // cursor currently indicates what character index we're currently operating in the full list of words
         qsizetype cursor = 0;
         auto twitchEmoteIt = twitchEmotes.begin();
-        for (auto word : words)
+        for (auto word : content.tokenize(u' '))
         {
             if (word.isEmpty())
             {
@@ -3346,7 +3373,7 @@ void MessageBuilder::addWords(
                     this->appendParsedEmote(
                         twitchEmoteIt->ptr,
                         twitchEmoteIt->start == gigantifiedEmoteStart);
-                    word.remove(0, static_cast<qsizetype>(spanLength));
+                    word = word.sliced(static_cast<qsizetype>(spanLength));
                     cursor += static_cast<qsizetype>(spanLength);
                     ++twitchEmoteIt;
 
@@ -3367,7 +3394,7 @@ void MessageBuilder::addWords(
                 const auto prefixLength =
                     static_cast<qsizetype>(twitchEmoteIt->start) - cursor;
                 appendParsedText(word.left(prefixLength));
-                word.remove(0, prefixLength);
+                word = word.sliced(prefixLength);
                 cursor += prefixLength;
             }
 
@@ -3395,7 +3422,6 @@ void MessageBuilder::addWords(
     std::vector<ParsedOccurrence> occurrences;
     occurrences.reserve(twitchEmotes.size() + twitchGifs.size());
 
-    const QString content = words.join(' ');
     const auto appendOccurrence = [&occurrences, &content](
                                       int start, int end, const EmotePtr &emote,
                                       const EmoteName &name, bool isGif,
@@ -3672,7 +3698,7 @@ void MessageBuilder::appendUserText(Communi::TagsRef tags,
         return a.start < b.start;
     });
 
-    this->addWords(text.split(' '), twitchEmotes, twitchGifs, state);
+    this->addWords(text, twitchEmotes, twitchGifs, state);
 }
 
 void MessageBuilder::appendUserBadges(Communi::TagsRef tags,
