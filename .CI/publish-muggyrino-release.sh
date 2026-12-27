@@ -113,6 +113,27 @@ missing_draft_assets() {
     '
 }
 
+wait_for_draft() {
+    local require_all_assets=$1
+    local attempt
+    for attempt in {1..6}; do
+        releases=$(load_releases) || return 1
+        verify_latest_version <<< "$releases" || return 1
+        release=$(tag_release <<< "$releases") || return 1
+        if [[ -n "$release" ]]; then
+            missing=$(missing_draft_assets <<< "$release") || return 1
+            if [[ "$require_all_assets" == false || "$missing" == '[]' ]]; then
+                return 0
+            fi
+        fi
+        if [[ "$attempt" != 6 ]]; then
+            sleep 5
+        fi
+    done
+    echo 'GitHub has not listed the expected release draft and assets yet.' >&2
+    return 1
+}
+
 verify_tag
 if [[ "$attestation_inputs" == true ]]; then
     {
@@ -133,11 +154,11 @@ if [[ -z "$release" ]]; then
     fi
     gh release create "$tag" --repo "$repo" --title "MuggyRino ${tag#v}" \
         --verify-tag "${notes[@]}" --draft
-    releases=$(load_releases)
-    release=$(tag_release <<< "$releases")
+    wait_for_draft false
+else
+    missing=$(missing_draft_assets <<< "$release")
 fi
 
-missing=$(missing_draft_assets <<< "$release")
 if [[ "$missing" != '[]' ]]; then
     upload=()
     for package in "${packages[@]}"; do
@@ -149,13 +170,7 @@ if [[ "$missing" != '[]' ]]; then
     # Keep matching uploads in place when resuming an interrupted release.
     verify_tag
     gh release upload "$tag" "${upload[@]}" --repo "$repo"
-    releases=$(load_releases)
-    release=$(tag_release <<< "$releases")
-    missing=$(missing_draft_assets <<< "$release")
-    if [[ "$missing" != '[]' ]]; then
-        echo 'The release draft is still missing platform assets.' >&2
-        exit 1
-    fi
+    wait_for_draft true
 fi
 
 verify_latest_version <<< "$releases"
