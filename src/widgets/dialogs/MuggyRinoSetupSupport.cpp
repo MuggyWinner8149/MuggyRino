@@ -36,7 +36,7 @@ using namespace literals;
 
 constexpr auto DOWNLOADS = u"https://muggywinner8149.github.io/MuggyRino/";
 constexpr auto RELEASES = u"https://github.com/MuggyWinner8149/MuggyRino/releases/latest";
-constexpr auto SETUP_HIGHLIGHTS_VERSION = u"1.0.32";
+constexpr auto SETUP_HIGHLIGHTS_VERSION = u"1.0.33";
 
 QLabel *label(const QString &text, QWidget *parent)
 {

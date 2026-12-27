@@ -132,7 +132,7 @@ public:
     void addLayout(QLayout *layout);
     void addStretch();
     void scrollToTop();
-    void scrollToWidget(QWidget *widget);
+    void scrollToWidget(QWidget *widget, bool alignTop = false);
 
     TitleLabel *addTitle(const QString &text);
     SubtitleLabel *addSubtitle(const QString &text);

@@ -23,11 +23,13 @@ public:
 
     bool filterElements(const QString &query) override;
     void onShow() override;
+    void showBadgeSources();
 
 private:
     void initLayout(GeneralPageView &layout);
 
     GeneralPageView *view_{};
+    QWidget *badgeSources_{};
 };
 
 }

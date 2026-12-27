@@ -106,12 +106,19 @@ void GeneralPageView::scrollToTop()
     scrollBar->setValue(scrollBar->minimum());
 }
 
-void GeneralPageView::scrollToWidget(QWidget *widget)
+void GeneralPageView::scrollToWidget(QWidget *widget, bool alignTop)
 {
-    if (widget != nullptr)
+    if (widget == nullptr)
     {
-        this->contentScrollArea_->ensureWidgetVisible(widget, 12, 12);
+        return;
     }
+    if (alignTop)
+    {
+        const auto top = widget->mapTo(this->contentScrollArea_->widget(), QPoint{}).y();
+        this->contentScrollArea_->verticalScrollBar()->setValue(top - 12);
+        return;
+    }
+    this->contentScrollArea_->ensureWidgetVisible(widget, 12, 12);
 }
 
 void GeneralPageView::registerWidget(QWidget *widget,

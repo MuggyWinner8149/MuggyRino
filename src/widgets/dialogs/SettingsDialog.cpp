@@ -759,7 +759,6 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
 
         case SettingsDialogPreference::VisibleBadges:
             instance->selectTab(SettingsTabId::General);
-            instance->setElementFilter(QStringLiteral("Visible badges"));
             break;
 
         case SettingsDialogPreference::Moltorino: {
@@ -809,6 +808,16 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
     {
         // this is needed because each time the settings are opened, the query is reset
         instance->setElementFilter("Streamer Mode");
+    }
+    else if (preferredTab == SettingsDialogPreference::VisibleBadges)
+    {
+        if (auto *tab = instance->tab(SettingsTabId::General))
+        {
+            if (auto *page = dynamic_cast<GeneralPage *>(tab->page()))
+            {
+                QTimer::singleShot(0, page, [page] { page->showBadgeSources(); });
+            }
+        }
     }
     instance->activateWindow();
     instance->raise();

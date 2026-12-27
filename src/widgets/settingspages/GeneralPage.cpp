@@ -1408,7 +1408,7 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         "establish its similarity rating. Messages in the history will be "
         "compared to only if they are new enough.");
 
-    layout.addSubtitle("Visible badges");
+    this->badgeSources_ = layout.addSubtitle("Visible badges");
     layout.addDropdown<float>(
         "Badge size", {"0.5x", "0.75x", "Default", "1.25x", "1.5x", "2x"},
         s.badgeScale,
@@ -2054,6 +2054,11 @@ void GeneralPage::initLayout(GeneralPageView &layout)
 void GeneralPage::onShow()
 {
     getTheme()->reloadAvailableThemes();
+}
+
+void GeneralPage::showBadgeSources()
+{
+    this->view_->scrollToWidget(this->badgeSources_, true);
 }
 
 }
