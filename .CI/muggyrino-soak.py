@@ -312,8 +312,14 @@ def seed_bundle(source, output, rooms, scrollback, fixture_name="Soak"):
 
     storage = app / "Contents/MacOS"
     (storage / "modes").write_text("portable\n")
+    seed_profile(storage, rooms, scrollback)
+    return app, storage, metadata["CFBundleShortVersionString"]
+
+
+def seed_profile(storage, rooms, scrollback):
+    """Use the same anonymous tabs and local emote for package tests."""
     settings = storage / "Settings"
-    settings.mkdir()
+    settings.mkdir(parents=True)
     (settings / "settings.json").write_text(
         json.dumps(
             {
@@ -377,7 +383,6 @@ def seed_bundle(source, output, rooms, scrollback, fixture_name="Soak"):
         for header in (b"User-Agent", b"user-agent"):
             filename = hashlib.sha256(url + header).hexdigest()
             (cache / filename).write_bytes(image)
-    return app, storage, metadata["CFBundleShortVersionString"]
 
 
 class LogCheck:
@@ -425,8 +430,9 @@ class LogCheck:
 def wait_for(check, process, seconds, description):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        if process.poll() is not None:
-            raise RuntimeError(f"MuggyRino exited while {description}")
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise RuntimeError(f"MuggyRino exited with code {exit_code} while {description}")
         if check():
             return
         time.sleep(0.1)
@@ -439,19 +445,28 @@ def save_result(output, result):
     temporary.replace(output / "report.json")
 
 
-def launch_copy(storage, port, proxy_port, output_stream):
-    env = {
-        **os.environ,
+def application_environment():
+    return {
+        name: value for name, value in os.environ.items()
+        if name not in {"GH_TOKEN", "GITHUB_TOKEN", "CHATTERINO_LOG_TO_FILE"}
+        and not name.startswith("ACTIONS_")
+    }
+
+
+def fixture_environment(port, proxy_port):
+    return application_environment() | {
         "CHATTERINO2_TWITCH_SERVER_HOST": "127.0.0.1",
         "CHATTERINO2_TWITCH_SERVER_SECURE": "false",
         "CHATTERINO2_TWITCH_SERVER_PORT": str(port),
         "CHATTERINO2_PROXY_URL": f"http://127.0.0.1:{proxy_port}",
         "QT_LOGGING_RULES": "chatterino.http.debug=true;chatterino.helper.debug=true",
     }
-    env.pop("CHATTERINO_LOG_TO_FILE", None)
+
+
+def launch_copy(storage, port, proxy_port, output_stream):
     return subprocess.Popen(
         [str(storage / "MuggyRino"), "--safe-mode", "--login", "soak_guest"],
-        env=env,
+        env=fixture_environment(port, proxy_port),
         stdout=output_stream,
         stderr=subprocess.STDOUT,
     )
@@ -476,6 +491,7 @@ def run(args, output):
         "scrollback": args.scrollback,
         "steady_messages_per_second": args.rooms * args.rate,
         "sample_every_seconds": args.sample_seconds,
+        "reconnects": [],
     }
     save_result(output, result)
     application, storage, version = seed_bundle(
@@ -558,14 +574,32 @@ def run(args, output):
                 csv_writer.writerow(sample())
                 sample_file.flush()
                 next_sample = started + args.sample_seconds
+                reconnect_delay = 0.0
                 for pulse in range(args.seconds * args.rate):
-                    deadline = started + pulse / args.rate
+                    deadline = started + pulse / args.rate + reconnect_delay
                     time.sleep(max(0, deadline - time.monotonic()))
                     largest_send_delay = max(
                         largest_send_delay, time.monotonic() - deadline
                     )
                     if process.poll() is not None:
                         raise RuntimeError("MuggyRino exited during the replay")
+                    if pulse and args.reconnect_every and pulse % (
+                        args.reconnect_every * args.rate
+                    ) == 0:
+                        # Finish the current batch before dropping the fixture
+                        # connection so every sent message remains checkable.
+                        wait_for(
+                            lambda sent=sent: checker.caught_up(sent), process, 20,
+                            "logging messages before the disconnect",
+                        )
+                        disconnected = time.monotonic()
+                        irc.disconnect()
+                        wait_for(irc.ready, process, 75,
+                                 "rejoining all rooms during the replay")
+                        elapsed = time.monotonic() - disconnected
+                        reconnect_delay += max(0, time.monotonic() - deadline)
+                        result["reconnects"].append(round(elapsed, 2))
+                        save_result(output, result)
                     count = 8 if pulse and pulse % (args.rate * 300) == 0 else 1
                     irc.send(sent, count)
                     sent += count
@@ -573,7 +607,7 @@ def run(args, output):
                         csv_writer.writerow(sample())
                         sample_file.flush()
                         next_sample += args.sample_seconds
-                time.sleep(max(0, started + args.seconds - time.monotonic()))
+                time.sleep(max(0, started + args.seconds + reconnect_delay - time.monotonic()))
                 wait_for(
                     lambda: checker.caught_up(sent),
                     process,
@@ -850,6 +884,10 @@ def main():
     )
     parser.add_argument("--scrollback", type=positive, default=1000)
     parser.add_argument("--sample-seconds", type=positive, default=60)
+    parser.add_argument(
+        "--reconnect-every", type=positive,
+        help="Drop the fixture connection after this many seconds of replay",
+    )
     parser.add_argument(
         "--faults",
         action="store_true",

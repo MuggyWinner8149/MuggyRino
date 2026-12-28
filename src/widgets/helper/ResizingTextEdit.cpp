@@ -21,6 +21,8 @@
 #include <QTextDocument>
 #include <QtMath>
 
+#include <algorithm>
+
 namespace chatterino {
 
 ResizingTextEdit::ResizingTextEdit()
@@ -111,8 +113,35 @@ void ResizingTextEdit::changeEvent(QEvent *event)
         // document's default font. Keep them in sync so the live document
         // relayout tracks scale changes correctly.
         this->document()->setDefaultFont(this->font());
+        if (!this->singleLinePlaceholder_.isEmpty())
+        {
+            this->refreshSingleLinePlaceholder();
+        }
         this->invalidateAncestorLayouts();
     }
+}
+
+void ResizingTextEdit::setSingleLinePlaceholderText(const QString &text)
+{
+    this->singleLinePlaceholder_ = text;
+    this->refreshSingleLinePlaceholder();
+}
+
+void ResizingTextEdit::resizeEvent(QResizeEvent *event)
+{
+    QTextEdit::resizeEvent(event);
+    if (!this->singleLinePlaceholder_.isEmpty())
+    {
+        this->refreshSingleLinePlaceholder();
+    }
+}
+
+void ResizingTextEdit::refreshSingleLinePlaceholder()
+{
+    const int width =
+        this->viewport()->width() - qCeil(2 * this->document()->documentMargin());
+    QTextEdit::setPlaceholderText(this->fontMetrics().elidedText(
+        this->singleLinePlaceholder_, Qt::ElideRight, std::max(0, width)));
 }
 
 void ResizingTextEdit::invalidateAncestorLayouts()

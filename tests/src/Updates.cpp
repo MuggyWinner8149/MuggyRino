@@ -127,10 +127,10 @@ TEST(Updates, SelectsExactMuggyRinoPackageForBuild)
     EXPECT_EQ(portableArm->downloadUrl.fileName(),
               u"MuggyRino-windows-arm64-portable.zip"_s);
 
-    const auto linux = parseMuggyRinoRelease(RELEASE_REPOSITORY, response,
-                                             MuggyRinoPackageTarget::LinuxX64);
-    ASSERT_TRUE(linux);
-    EXPECT_EQ(linux->downloadUrl.fileName(),
+    const auto linuxX64 = parseMuggyRinoRelease(
+        RELEASE_REPOSITORY, response, MuggyRinoPackageTarget::LinuxX64);
+    ASSERT_TRUE(linuxX64);
+    EXPECT_EQ(linuxX64->downloadUrl.fileName(),
               u"MuggyRino-linux-x86_64.AppImage"_s);
 
     const auto linuxArm = parseMuggyRinoRelease(

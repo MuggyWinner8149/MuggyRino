@@ -1,0 +1,95 @@
+---
+name: MuggyRino profile upgrade
+
+on:
+  workflow_call:
+    inputs:
+      previousTag:
+        required: true
+        type: string
+      releaseRepository:
+        required: true
+        type: string
+      macAsset:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      previousTag:
+        description: 'Older published MuggyRino tag'
+        required: true
+        type: string
+      candidateTag:
+        description: 'Newer published MuggyRino tag'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: Upgrade an existing profile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-15, platform: macos, artifact: MuggyRino-macos-universal}
+          - {os: macos-15-intel, platform: macos, artifact: MuggyRino-macos-universal}
+          - {os: windows-2022, platform: windows-x64, artifact: MuggyRino-windows-x64, file: MuggyRino-windows-x64-setup.exe}
+          - {os: windows-11-arm, platform: windows-arm64, artifact: MuggyRino-windows-arm64, file: MuggyRino-windows-arm64-setup.exe}
+          - {os: ubuntu-22.04, platform: linux-x64, artifact: MuggyRino-linux-x86_64, file: MuggyRino-linux-x86_64.AppImage}
+          - {os: ubuntu-24.04-arm, platform: linux-arm64, artifact: MuggyRino-linux-aarch64, file: MuggyRino-linux-aarch64.AppImage}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v7
+        if: inputs.candidateTag == ''
+        with:
+          name: ${{ matrix.artifact }}
+          path: candidate
+      - name: Install the Linux desktop runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
+      - name: Install the old package, interrupt the transfer, and retry the upgrade
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPO: ${{ inputs.releaseRepository || github.repository }}
+          BASELINE: ${{ inputs.previousTag }}
+          CANDIDATE_TAG: ${{ inputs.candidateTag }}
+          PLATFORM: ${{ matrix.platform }}
+          ASSET: ${{ matrix.file || inputs.macAsset }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$CANDIDATE_TAG" ]]; then
+            package=$(python .CI/muggyrino-package-check.py fetch --repo "$RELEASE_REPO" \
+              --tag "$CANDIDATE_TAG" --platform "$PLATFORM" --output candidate)
+            version="$CANDIDATE_TAG"
+            package_args=(--candidate "$package")
+          else
+            version=$(sed -nE 's/^ +VERSION ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' CMakeLists.txt)
+            package_args=(--candidate "candidate/$ASSET" --sums candidate/SHA256SUMS)
+          fi
+          launch=(python)
+          if [[ "$PLATFORM" == linux-* ]]; then launch=(xvfb-run -a python); fi
+          "${launch[@]}" .CI/muggyrino-package-check.py upgrade \
+            --repo "$RELEASE_REPO" --previous-tag "$BASELINE" \
+            --platform "$PLATFORM" "${package_args[@]}" --version "$version" --output upgrade-check
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: muggy-profile-upgrade-${{ matrix.os }}
+          path: |
+            upgrade-check/report.json
+            upgrade-check/*.log
+          if-no-files-found: ignore
+          retention-days: 14

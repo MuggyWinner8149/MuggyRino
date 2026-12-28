@@ -26,6 +26,26 @@ The runner drops the test connection, checks message order after a burst and a f
 
 The Windows, macOS, and Linux package jobs run the focused log recovery checks before packaging. For a local build configured with `-DBUILD_LOG_RECOVERY_TESTS=On`, run `ctest --test-dir build --no-tests=error -R 'MuggyRino[.]ChatLogRecovery' --output-on-failure`.
 
+## MuggyRino release checks
+
+The [package workflow](../.github/workflows/build.yml) rehearses an upgrade on Intel and Apple silicon Macs, x64 and Arm64 Windows, and x86-64 and Arm64 Linux. It pins the previous public release, installs it with a fresh test profile, and opens two anonymous chats. After rejecting a deliberately incomplete package transfer, it opens the old version again, applies the complete package, and starts the new version twice. It compares the tabs, filters, read-only mode, theme, badge size, drafts, saved messages, and chat log order across those restarts. A failure stops publication and leaves a report with the relevant app logs.
+
+To run the upgrade rehearsal in a manual all-platform package build, fill in **Optional verified GitHub owner/MuggyRino release repository** and use a candidate version newer than the public release. For a local Mac rehearsal, pass two verified disk images to `.CI/muggyrino-package-check.py`. The runner uses a temporary portable profile on a personal Mac.
+
+To check two versions that are already public, run [MuggyRino profile upgrade](../.github/workflows/muggyrino-profile-upgrade.yml) from Actions with the two stable tags.
+
+The rehearsal disables Qt’s regex JIT for published x86-64 AppImages up through v1.0.33 because those packages can crash at startup. It uses the packaged launcher’s settings for newer versions.
+
+```sh
+python3 .CI/muggyrino-package-check.py upgrade --platform macos \
+  --previous /path/to/old.dmg --candidate /path/to/new.dmg \
+  --version 1.0.35 --output /path/to/new-test-directory
+```
+
+The [chat and update workflow](../.github/workflows/muggyrino-ui-checks.yml) runs on pull requests and changes to `main`. It drives the Open channel picker, read-only composer, scroll, minimize/restore, and Jump to Live in the same test. The first failure keeps its CTest log and a screenshot when the test window is available.
+
+The [long chat replay](../.github/workflows/muggyrino-chat-replay.yml) runs weekly against the latest public Mac package. It replays three hours of chat in 50 rooms with periodic reconnects and records memory samples, message counts, and ordering. A manual run can pick an earlier stable tag or a shorter duration.
+
 ## Adding your own test
 
 1. Create a new file for the file you're adding tests for. If you're creating tests for `src/providers/emoji/Emojis.cpp`, create `tests/src/Emojis.cpp`.

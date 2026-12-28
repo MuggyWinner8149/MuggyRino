@@ -49,6 +49,7 @@ jobs:
     outputs:
       commit: ${{ steps.verify.outputs.commit }}
       native-matrix: ${{ steps.matrix.outputs.native }}
+      previous-tag: ${{ steps.baseline.outputs.tag }}
     steps:
       - name: Select the platform build matrix
         id: matrix
@@ -80,6 +81,19 @@ jobs:
             exit 1
           fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Pin the previous public release for upgrade checks
+        id: baseline
+        if: github.event_name == 'push' || (inputs.platform == 'all' && inputs.updateRepository != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$MUGGYRINO_UPDATE_REPOSITORY" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[Mm][Uu][Gg][Gg][Yy][Rr][Ii][Nn][Oo]$ ]]
+          tag=$(gh api "repos/$MUGGYRINO_UPDATE_REPOSITORY/releases/latest" --jq \
+            'select(.draft == false and .prerelease == false) | .tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Check Apple signing configuration before building
         if: github.event_name == 'push' && env.MUGGYRINO_MAC_RELEASE_ASSET == 'MuggyRino-macos-universal.dmg'
         shell: bash
@@ -192,8 +206,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             read -r _ version _ < version.txt
             test "$version" = "$GITHUB_REF_NAME"
-            sha256sum MuggyRino-linux-x86_64.AppImage > SHA256SUMS
           fi
+          sha256sum MuggyRino-linux-x86_64.AppImage > SHA256SUMS
 
       - name: Upload artifact - AppImage (Ubuntu)
         if: matrix.build-appimage
@@ -261,8 +275,8 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             read -r _ version _ < version.txt
             test "$version" = "$GITHUB_REF_NAME"
-            sha256sum MuggyRino-linux-aarch64.AppImage > SHA256SUMS
           fi
+          sha256sum MuggyRino-linux-aarch64.AppImage > SHA256SUMS
       - name: Upload artifact (Linux ARM64)
         uses: actions/upload-artifact@v7
         with:
@@ -562,12 +576,12 @@ jobs:
             if ("v$version" -cne $Env:GITHUB_REF_NAME) {
               throw 'The Windows package version does not match the release tag.'
             }
-            $files = 'MuggyRino-windows-${{ matrix.arch }}-setup.exe', 'MuggyRino-windows-${{ matrix.arch }}-portable.zip'
-            $files | ForEach-Object {
-              $hash = (Get-FileHash -LiteralPath "build/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
-              "$hash  $_"
-            } | Set-Content -LiteralPath 'build/SHA256SUMS' -Encoding ascii
           }
+          $files = 'MuggyRino-windows-${{ matrix.arch }}-setup.exe', 'MuggyRino-windows-${{ matrix.arch }}-portable.zip'
+          $files | ForEach-Object {
+            $hash = (Get-FileHash -LiteralPath "build/$_" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $_"
+          } | Set-Content -LiteralPath 'build/SHA256SUMS' -Encoding ascii
 
       - name: Upload artifact (Windows)
         if: startsWith(matrix.os, 'windows')
@@ -719,10 +733,20 @@ jobs:
             fi
           fi
 
+  upgrade-profile:
+    name: Upgrade an existing profile
+    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos]
+    if: needs.release-preflight.outputs.previous-tag != ''
+    uses: ./.github/workflows/muggyrino-profile-upgrade.yml
+    with:
+      previousTag: ${{ needs.release-preflight.outputs.previous-tag }}
+      releaseRepository: ${{ github.event_name == 'push' && github.repository || inputs.updateRepository }}
+      macAsset: ${{ github.event_name == 'push' && vars.MUGGYRINO_MAC_PREVIEW == 'true' && 'MuggyRino-macos-universal-preview.dmg' || 'MuggyRino-macos-universal.dmg' }}
+
   publish:
     name: Publish the complete MuggyRino release
     if: github.event_name == 'push'
-    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos]
+    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos, upgrade-profile]
     runs-on: ubuntu-latest
     concurrency:
       group: muggyrino-stable-release

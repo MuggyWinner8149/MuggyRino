@@ -1,0 +1,59 @@
+---
+name: MuggyRino chat and update checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: muggy-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    container: ghcr.io/chatterino/chatterino2-build-ubuntu-22.04@sha256:527a74297b874b8da70d71e00f87fb8962640457cf727bb2e456de460a858b39
+    timeout-minutes: 50
+    env:
+      QT_QPA_PLATFORM: minimal
+      MUGGYRINO_TEST_ARTIFACTS: ${{ github.workspace }}/build-ui/screenshots
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          apt-get update
+          apt-get install -y nasm meson ninja-build pkg-config libwebp-dev libwebkit2gtk-4.1-dev libjson-glib-dev libsecret-1-dev
+          bash .CI/build-video-dependencies.sh
+      - name: Build the Qt interaction tests
+        run: |
+          cmake -S . -B build-ui -G Ninja \
+            -DBUILD_APP=OFF -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O0 -DNDEBUG' \
+            -DUSE_PRECOMPILED_HEADERS=OFF \
+            -DCHATTERINO_STATIC_QT_BUILD=ON -DCHATTERINO_LTO=OFF \
+            -DPAJLADA_SETTINGS_USE_BOOST_FILESYSTEM=ON \
+            -DMOLTORINO_VELOPACK=OFF \
+            -DCMAKE_PREFIX_PATH="$MOLTORINO_VIDEO_PREFIX;$Qt6_DIR/lib/cmake" \
+            -DMOLTORINO_MEDIA_TOOLS_DIR="$MOLTORINO_VIDEO_PREFIX/support/media"
+          cmake --build build-ui --target chatterino-test --parallel 4
+      - name: Open and scroll a narrow chat, restore tabs, and check update controls
+        run: >-
+          ctest --test-dir build-ui --no-tests=error --output-on-failure --timeout 40
+          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|TestDrive|Updates|MuggyRinoUpdatesUi)\.'
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: muggy-ui-failure
+          path: |
+            build-ui/screenshots/
+            build-ui/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 14
