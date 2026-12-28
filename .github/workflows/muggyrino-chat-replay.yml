@@ -1,0 +1,66 @@
+---
+name: MuggyRino long chat replay
+
+on:
+  schedule:
+    - cron: '23 10 * * 1'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Stable release tag. Leave blank for the latest release.'
+        type: string
+      seconds:
+        description: 'Replay duration in seconds'
+        type: number
+        default: 10800
+      reconnectEvery:
+        description: 'Seconds of chat between forced reconnects'
+        type: number
+        default: 1800
+
+permissions:
+  contents: read
+
+concurrency:
+  group: muggyrino-chat-replay
+  cancel-in-progress: false
+
+jobs:
+  replay:
+    if: github.repository == 'MuggyWinner8149/MuggyRino'
+    runs-on: macos-15
+    timeout-minutes: 215
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Replay 50 Twitch chats against the released app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.version }}
+          REPLAY_SECONDS: ${{ inputs.seconds || 10800 }}
+          RECONNECT_EVERY: ${{ inputs.reconnectEvery || 1800 }}
+        run: |
+          set -euo pipefail
+          package=$(python3 .CI/muggyrino-package-check.py fetch \
+            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --platform macos --output "$RUNNER_TEMP/release")
+          mounted=$(mktemp -d "$RUNNER_TEMP/muggyrino-replay.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mounted" "$package"
+          trap 'hdiutil detach "$mounted"' EXIT
+          app="$mounted/MuggyRino.app"
+          codesign --verify --deep --strict "$app"
+          caffeinate -i python3 .CI/muggyrino-soak.py "$app" --rooms 50 \
+            --seconds "$REPLAY_SECONDS" --reconnect-every "$RECONNECT_EVERY" --output replay
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: muggy-chat-replay
+          path: |
+            replay/report.json
+            replay/samples.csv
+          if-no-files-found: ignore
+          retention-days: 30

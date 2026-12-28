@@ -11,10 +11,12 @@
 #include "controllers/commands/CommandController.hpp"
 #include "controllers/filters/FilterRecord.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
+#include "messages/MessageBuilder.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/EmoteController.hpp"
 #include "mocks/TwitchIrcServer.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
+#include "providers/youtube/YouTubeChatServer.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
@@ -24,9 +26,11 @@
 #include "util/MultiChannel.hpp"
 #include "util/PaletteFavorites.hpp"
 #include "widgets/buttons/DrawnButton.hpp"
+#include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
 #include "widgets/dialogs/PowerCommandPalette.hpp"
+#include "widgets/helper/ChannelView.hpp"
 #include "widgets/helper/ResizingTextEdit.hpp"
 #include "widgets/helper/SettingsDialogTab.hpp"
 #include "widgets/Notebook.hpp"
@@ -34,6 +38,7 @@
 #include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/SettingsPage.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
+#include "widgets/Scrollbar.hpp"
 #include "widgets/splits/ClosedSplits.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
@@ -42,11 +47,15 @@
 
 #include <QAccessible>
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QEventLoop>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -675,6 +684,132 @@ TEST(SplitInputTest, StatusLabelsReserveTextWidth)
     EXPECT_TRUE(input.ui_.sendWaitStatus->isHidden());
     EXPECT_EQ(input.ui_.sendWaitStatus->minimumWidth(), 0);
     EXPECT_EQ(input.ui_.emoteButton->size(), emoteButtonSize);
+}
+
+TEST(MuggyRinoJourney, OpenReadOnlyChatAndJumpToLive)
+{
+    struct VisibleChatApplication : ReopenChatApplication {
+        YouTubeChatServer *getYouTubeChatServer() override
+        {
+            return &this->youtube;
+        }
+        YouTubeChatServer youtube;
+    } app;
+    app.settings.chatFontSize = 18;
+    app.settings.enableSmoothScrolling = false;
+    app.settings.enableSmoothScrollingNewMessages = false;
+
+    Split split(nullptr);
+    SelectChannelDialog picker;
+    const auto saveFailure = qScopeGuard([&] {
+        const auto directory = qEnvironmentVariable("MUGGYRINO_TEST_ARTIFACTS");
+        if (!directory.isEmpty() && ::testing::Test::HasFailure() &&
+            QDir().mkpath(directory))
+        {
+            auto &target = picker.isVisible() ? static_cast<QWidget &>(picker)
+                                              : static_cast<QWidget &>(split);
+            target.grab().save(QDir(directory).filePath(u"read-only-chat.png"_s));
+        }
+    });
+    picker.setSelectedChannel(std::nullopt);
+    picker.show();
+    QCoreApplication::processEvents();
+    const auto fields = picker.findChildren<QLineEdit *>();
+    const auto channel = std::ranges::find_if(fields, [](auto *field) {
+        return field->accessibleName() == u"Twitch channel name"_s;
+    });
+    ASSERT_NE(channel, fields.end());
+    ASSERT_TRUE((*channel)->isVisible());
+    (*channel)->setText(u"fixture_chat"_s);
+
+    const auto checkboxes = picker.findChildren<QCheckBox *>();
+    const auto anonymous = std::ranges::find_if(checkboxes, [](auto *box) {
+        return box->text().startsWith(u"Join anonymously"_s);
+    });
+    ASSERT_NE(anonymous, checkboxes.end());
+    ASSERT_TRUE((*anonymous)->isVisible());
+    (*anonymous)->setFocus(Qt::TabFocusReason);
+    QKeyEvent pressSpace(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+    QKeyEvent releaseSpace(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+    QCoreApplication::sendEvent(*anonymous, &pressSpace);
+    QCoreApplication::sendEvent(*anonymous, &releaseSpace);
+    ASSERT_TRUE((*anonymous)->isChecked());
+
+    const auto *actions = picker.findChild<QDialogButtonBox *>();
+    ASSERT_NE(actions, nullptr);
+    auto *open = actions->button(QDialogButtonBox::Ok);
+    ASSERT_NE(open, nullptr);
+    ASSERT_TRUE(open->isVisible());
+    open->click();
+    ASSERT_TRUE(picker.hasSeletedChannel());
+    const auto selected = picker.getSelectedChannel();
+    const auto twitch = std::dynamic_pointer_cast<TwitchChannel>(selected.get());
+    ASSERT_NE(twitch, nullptr);
+    ASSERT_TRUE(twitch->isAnonymous());
+    split.setChannel(selected);
+    split.resize(640, 280);
+    split.show();
+    QCoreApplication::processEvents();
+    const auto *composer = split.getInput().findChild<QTextEdit *>();
+    ASSERT_NE(composer, nullptr);
+    const auto hint = u"Anonymous channel - read only"_s;
+    const int hintWidth = composer->fontMetrics().horizontalAdvance(hint);
+    split.resize(std::max(640, hintWidth + 180), 280);
+    QCoreApplication::processEvents();
+    ASSERT_EQ(composer->placeholderText(), hint)
+        << "Split width " << split.width() << ", composer viewport "
+        << composer->viewport()->width() << ", text advance "
+        << composer->fontMetrics().horizontalAdvance(hint);
+    split.resize(240, 280);
+    for (int message = 0; message < 64; ++message)
+    {
+        twitch->addMessage(makeSystemMessage(u"Sample chat line %1"_s.arg(message)),
+                           MessageContext::Repost);
+    }
+    QCoreApplication::processEvents();
+    EXPECT_EQ(composer->accessibleDescription(), hint);
+    EXPECT_TRUE(composer->placeholderText().endsWith(u'…'));
+
+    auto &view = split.getChannelView();
+    auto &scrollbar = view.getScrollBar();
+    ASSERT_TRUE(scrollbar.isAtBottom());
+    const QPoint center = view.rect().center();
+    QWheelEvent scrollBack(center, view.mapToGlobal(center), {}, {0, 120},
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(&view, &scrollBack);
+    ASSERT_FALSE(scrollbar.isAtBottom());
+    const auto before = view.captureReadingAnchor();
+    ASSERT_TRUE(before);
+    split.showMinimized();
+    twitch->addMessage(makeSystemMessage(u"New message while minimized"_s),
+                       MessageContext::Repost);
+    split.showNormal();
+    QCoreApplication::processEvents();
+    const auto after = view.captureReadingAnchor();
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after->message, before->message);
+
+    const auto widgets = view.findChildren<QWidget *>();
+    const auto found = std::ranges::find_if(widgets, [](auto *widget) {
+        return dynamic_cast<LabelButton *>(widget) != nullptr;
+    });
+    ASSERT_NE(found, widgets.end());
+    auto *jump = *found;
+    ASSERT_TRUE(jump->isVisible());
+    EXPECT_TRUE(view.rect().contains(jump->geometry()));
+    const auto local = jump->rect().center();
+    const auto global = jump->mapToGlobal(local);
+    QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(jump, &press);
+    QCoreApplication::sendEvent(jump, &release);
+    QEventLoop waitForJump;
+    QTimer::singleShot(300, &waitForJump, &QEventLoop::quit);
+    waitForJump.exec();
+    EXPECT_TRUE(scrollbar.isAtBottom());
+    EXPECT_FALSE(jump->isVisible());
 }
 
 TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)

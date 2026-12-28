@@ -13,14 +13,17 @@
 #include "singletons/Paths.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
+#include "util/WindowVisibility.hpp"
 #include "widgets/Scrollbar.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 
 #include <algorithm>
 #include <memory>
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QLabel>
 #include <QPointingDevice>
+#include <QThread>
 #include <QWheelEvent>
 
 using namespace chatterino;
@@ -260,6 +263,7 @@ TEST(ChannelViewTest, ChatBurstsKeepMessagesAndCoalesceVisibleLayout)
 {
     MockApplication mockApplication;
     QWidget surface;
+    surface.setWindowFlag(Qt::WindowStaysOnTopHint);
     surface.resize(440, 180);
 
     constexpr int numChannels = 50;
@@ -285,7 +289,17 @@ TEST(ChannelViewTest, ChatBurstsKeepMessagesAndCoalesceVisibleLayout)
 
     auto &visibleRoom = rooms.front();
     surface.show();
+    surface.raise();
     visibleRoom.view->show();
+    QElapsedTimer exposure;
+    exposure.start();
+    while (!WindowVisibility::canDraw(visibleRoom.view.get()) &&
+           exposure.elapsed() < 2000)
+    {
+        QApplication::processEvents();
+        QThread::msleep(5);
+    }
+    ASSERT_TRUE(WindowVisibility::canDraw(visibleRoom.view.get()));
     const auto append = [&rooms](const QString &text) -> MessagePtr {
         MessageBuilder builder;
         builder.appendOrEmplaceText(text, MessageColor::Text);

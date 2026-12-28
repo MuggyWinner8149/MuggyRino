@@ -45,12 +45,14 @@ public:
     bool selectCompletionRow(int row);
     void setGhostText(QString text);
     const QString &ghostText() const;
+    void setSingleLinePlaceholderText(const QString &text);
 
 protected:
     int heightForWidth(int) const override;
     void keyPressEvent(QKeyEvent *event) override;
     void changeEvent(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
 
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
@@ -62,6 +64,7 @@ protected:
 private:
     qreal documentHeightForWidth(int width) const;
     void invalidateAncestorLayouts();
+    void refreshSingleLinePlaceholder();
     void finishCompletion();
 
     QString textUnderCursor(bool *hadSpace = nullptr) const;
@@ -72,6 +75,7 @@ private:
 
     bool completionInProgress_ = false;
     QString ghostText_;
+    QString singleLinePlaceholder_;
 
     bool eventFilter(QObject *obj, QEvent *event) override;
 

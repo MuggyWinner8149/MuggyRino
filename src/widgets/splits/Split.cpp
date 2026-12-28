@@ -2083,7 +2083,7 @@ void Split::updateInputPlaceholder()
     // If the user disabled placeholder text, clear it and bail out
     if (!getSettings()->showInputPlaceholder)
     {
-        this->input_->ui_.textEdit->setPlaceholderText({});
+        this->input_->setPlaceholderText({});
         return;
     }
 
@@ -2093,19 +2093,19 @@ void Split::updateInputPlaceholder()
         const auto *active = multiChannel->activeChannel();
         if (!active)
         {
-            this->input_->ui_.textEdit->setPlaceholderText({});
+            this->input_->setPlaceholderText({});
         }
         else
         {
             if (auto *tc = dynamic_cast<TwitchChannel *>(active->channel.get());
                 tc && tc->isReadingAnonymously())
             {
-                this->input_->ui_.textEdit->setPlaceholderText(
+                this->input_->setPlaceholderText(
                     "Anonymous channel - read only");
             }
             else if (active->channel->isTikTokChannel())
             {
-                this->input_->ui_.textEdit->setPlaceholderText(
+                this->input_->setPlaceholderText(
                     tikTokInputPlaceholder(*active->channel, true));
             }
             else if (active->channel->isYouTubeChannel())
@@ -2121,11 +2121,11 @@ void Split::updateInputPlaceholder()
                         : QString(u"Send in " %
                                   active->channel->getDisplayName() % u" as " %
                                   identity % u"...");
-                this->input_->ui_.textEdit->setPlaceholderText(placeholder);
+                this->input_->setPlaceholderText(placeholder);
             }
             else
             {
-                this->input_->ui_.textEdit->setPlaceholderText(
+                this->input_->setPlaceholderText(
                     u"Send message in " % active->channel->getName() % u"...");
             }
         }
@@ -2141,7 +2141,7 @@ void Split::updateInputPlaceholder()
             }
             return QString(u"Send message as " % user->username() % u"...");
         }();
-        this->input_->ui_.textEdit->setPlaceholderText(placeholderText);
+        this->input_->setPlaceholderText(placeholderText);
         return;
     }
 
@@ -2155,19 +2155,20 @@ void Split::updateInputPlaceholder()
                 ? QStringLiteral(
                       "Connect a YouTube account to send messages...")
                 : QString(u"Send message as " % identity % u"...");
-        this->input_->ui_.textEdit->setPlaceholderText(placeholder);
+        this->input_->setPlaceholderText(placeholder);
         return;
     }
 
     if (this->getChannel()->isTikTokChannel())
     {
-        this->input_->ui_.textEdit->setPlaceholderText(
+        this->input_->setPlaceholderText(
             tikTokInputPlaceholder(*channel, false));
         return;
     }
 
     if (!this->getChannel()->isTwitchChannel())
     {
+        this->input_->setPlaceholderText({});
         return;
     }
 
@@ -2176,7 +2177,7 @@ void Split::updateInputPlaceholder()
     {
         if (twitchChannel->isReadingAnonymously())
         {
-            this->input_->ui_.textEdit->setPlaceholderText(
+            this->input_->setPlaceholderText(
                 "Anonymous channel - read only");
             return;
         }
@@ -2198,7 +2199,7 @@ void Split::updateInputPlaceholder()
                                        ->getUserName());
     }
 
-    this->input_->ui_.textEdit->setPlaceholderText(placeholderText);
+    this->input_->setPlaceholderText(placeholderText);
 }
 
 void Split::joinChannelInNewTab(const ChannelPtr &channel)

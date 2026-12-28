@@ -5696,7 +5696,8 @@ void SplitInput::setReply(MessagePtr target, std::weak_ptr<Channel> channel)
 
 void SplitInput::setPlaceholderText(const QString &text)
 {
-    this->ui_.textEdit->setPlaceholderText(text);
+    this->ui_.textEdit->setSingleLinePlaceholderText(text);
+    this->ui_.textEdit->setAccessibleDescription(text);
 }
 
 void SplitInput::clearInput()

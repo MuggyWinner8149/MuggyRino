@@ -3038,6 +3038,10 @@ void ChannelView::scrollToFollowedEdge(bool animate)
     {
         this->scrollBar_->scrollToBottom(animate);
     }
+    if (this->goToBottom_ && this->isAtFollowedEdge())
+    {
+        this->goToBottom_->hide();
+    }
 }
 
 bool ChannelView::canReleaseHiddenMessageLayouts() const
