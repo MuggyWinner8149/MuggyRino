@@ -28,7 +28,7 @@ concurrency:
 jobs:
   replay:
     if: github.repository == 'MuggyWinner8149/MuggyRino'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 215
     steps:
       - uses: actions/checkout@v6

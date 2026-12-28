@@ -158,10 +158,18 @@ find appdir/usr/bin appdir/usr/lib appdir/usr/plugins \
 
 echo "Run AppImageTool"
 
+# The Qt PCRE2 JIT can crash at startup in the x64 MuggyRino package.
+# Keep regular-expression matching on the interpreter for that package.
+regexp_environment=
+if [ "$app_executable" = MuggyRino ] && [ "$package_arch" = x86_64 ]; then
+    regexp_environment='export QT_ENABLE_REGEXP_JIT=0'
+fi
+
 # shellcheck disable=SC2016
 echo '#!/bin/sh
 here="$(dirname "$(readlink -f "${0}")")"
 export QT_QPA_PLATFORM_PLUGIN_PATH="$here/usr/plugins"
+'"$regexp_environment"'
 cd "$here/usr"
 exec "$here/usr/bin/'"$app_executable"'" "$@"' > appdir/AppRun
 chmod a+x appdir/AppRun

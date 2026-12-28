@@ -330,6 +330,14 @@ def quit_normally(process):
         raise RuntimeError("MuggyRino failed to shut down normally")
 
 
+def launch_options(options, platform, version):
+    if platform == "linux-x64" and version_parts(version) <= (1, 0, 33):
+        # These published AppImages predate the PCRE2 JIT launcher fix.
+        # New candidates are tested with their packaged launcher defaults.
+        return options | {"QT_ENABLE_REGEXP_JIT": "0"}
+    return options
+
+
 def reopen(executable, profile, version, first_message, output, options):
     settings = profile / "Settings" / "settings.json"
     preferences = read_json(settings)
@@ -456,11 +464,14 @@ def check_upgrade(args):
                 "The candidate must be newer than the previous installer"
             )
         report.update(previous=previous_version, candidate=args.version)
+        old_options = launch_options(options, args.platform, previous_version)
         populate_profile(profile)
         expected = profile_state(profile)
         verify_state(
             expected,
-            reopen(old, profile, previous_version, 0, output / "previous.log", options),
+            reopen(
+                old, profile, previous_version, 0, output / "previous.log", old_options
+            ),
         )
         report["steps"].append(
             "previous package loaded and saved the populated profile"
@@ -486,7 +497,7 @@ def check_upgrade(args):
                 previous_version,
                 4,
                 output / "after-interruption.log",
-                options,
+                old_options,
             ),
         )
         report["steps"].append("incomplete transfer rejected and previous app reopened")
@@ -503,14 +514,22 @@ def check_upgrade(args):
                 "The installed candidate does not match the expected version"
             )
         verify_state(expected, profile_state(profile))
+        current_options = launch_options(options, args.platform, version)
         verify_state(
             expected,
-            reopen(current, profile, version, 8, output / "candidate.log", options),
+            reopen(
+                current, profile, version, 8, output / "candidate.log", current_options
+            ),
         )
         verify_state(
             expected,
             reopen(
-                current, profile, version, 12, output / "candidate-reopen.log", options
+                current,
+                profile,
+                version,
+                12,
+                output / "candidate-reopen.log",
+                current_options,
             ),
         )
         report["steps"].append(

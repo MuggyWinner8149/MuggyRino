@@ -34,6 +34,8 @@ To run the upgrade rehearsal in a manual all-platform package build, fill in **O
 
 To check two versions that are already public, run [MuggyRino profile upgrade](../.github/workflows/muggyrino-profile-upgrade.yml) from Actions with the two stable tags.
 
+The rehearsal disables Qt’s regex JIT for published x86-64 AppImages up through v1.0.33 because those packages can crash at startup. It uses the packaged launcher’s settings for newer versions.
+
 ```sh
 python3 .CI/muggyrino-package-check.py upgrade --platform macos \
   --previous /path/to/old.dmg --candidate /path/to/new.dmg \
