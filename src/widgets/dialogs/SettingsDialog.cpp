@@ -693,6 +693,7 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
                                const HighlightMatch *recordedRule)
 {
     static QPointer<SettingsDialog> instance;
+    const bool opening = !instance || !instance->isVisible();
     if (instance == nullptr)
     {
         instance = new SettingsDialog(&getApp()->getWindows()->getMainWindow());
@@ -702,8 +703,11 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
         instance->refresh();
     }
 
-    // Resets the cancel button.
-    getSettings()->saveSnapshot();
+    // Keep pending edits cancelable when a shortcut navigates an open window.
+    if (opening)
+    {
+        getSettings()->saveSnapshot();
+    }
 
     switch (preferredTab)
     {
@@ -718,6 +722,7 @@ void SettingsDialog::showDialog(SettingsDialogPreference preferredTab,
             break;
 
         case SettingsDialogPreference::Accounts:
+            instance->setElementFilter({});
             instance->selectTab(SettingsTabId::Accounts);
             break;
 

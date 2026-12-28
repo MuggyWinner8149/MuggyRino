@@ -200,6 +200,15 @@ AboutPage::AboutPage()
         sectionLayout->addWidget(shortcut);
         auto *actions = new FlowLayout(FlowLayout::Options{0, 8, 8});
         sectionLayout->addLayout(actions);
+        auto *gettingStarted = actionButton(
+            *actions, QStringLiteral("Getting started…"),
+            QStringLiteral("Open a chat or bring tabs and appearance from another fork."));
+        QObject::connect(gettingStarted, &QPushButton::clicked, this, [activeChatWindow] {
+            if (auto *window = activeChatWindow())
+            {
+                showMuggyRinoWelcome(window);
+            }
+        });
         auto *testDrive = actionButton(*actions, QStringLiteral("Test Drive…"),
                                        QStringLiteral("Try a different look in two sample chats."));
         QObject::connect(testDrive, &QPushButton::clicked, this, [this] {

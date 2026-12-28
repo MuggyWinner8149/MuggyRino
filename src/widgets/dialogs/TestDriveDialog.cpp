@@ -12,6 +12,7 @@
 #include "widgets/dialogs/AppImageSetupDialog.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/SetupPackDialog.hpp"
+#include "widgets/dialogs/WorkspaceScenesDialog.hpp"
 #include "widgets/layout/FlowLayout.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 
@@ -28,7 +29,6 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
-#include <QMenu>
 #include <QPainter>
 #include <QPropertyAnimation>
 #include <QPushButton>
@@ -393,6 +393,52 @@ private:
     std::array<SampleChat *, 2> chats_{};
 };
 
+void showSwitchFromFork(Window *window)
+{
+    auto *dialog = new QDialog(window);
+    dialog->setObjectName(u"MuggyRinoSwitchFromFork"_s);
+    dialog->setWindowTitle(u"Switch from another fork"_s);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    applyDialogPalette(dialog);
+
+    auto *layout = new QVBoxLayout(dialog);
+    layout->addWidget(textLabel(
+        u"Bring a copy of your chat tabs or appearance from a compatible profile, or open a MuggyRino setup pack."_s,
+        dialog));
+    auto *tabs = new QPushButton(u"Preview chat tabs…"_s, dialog);
+    auto *appearance = new QPushButton(u"Import appearance…"_s, dialog);
+    auto *pack = new QPushButton(u"Open a setup pack…"_s, dialog);
+    layout->addWidget(tabs);
+    layout->addWidget(appearance);
+    layout->addWidget(pack);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
+    auto *back = buttons->addButton(u"Back"_s, QDialogButtonBox::ActionRole);
+    layout->addWidget(buttons);
+
+    QObject::connect(tabs, &QPushButton::clicked, dialog, [dialog, window] {
+        if (importForkChatTabs(window, dialog))
+        {
+            dialog->accept();
+        }
+    });
+    QObject::connect(appearance, &QPushButton::clicked, dialog, [dialog] {
+        dialog->accept();
+        SettingsDialog::showDialog(SettingsDialogPreference::CustomizationImport);
+    });
+    QObject::connect(pack, &QPushButton::clicked, dialog, [dialog, window] {
+        dialog->accept();
+        showSetupPack(window, true);
+    });
+    QObject::connect(back, &QPushButton::clicked, dialog, [dialog, window] {
+        dialog->accept();
+        showMuggyRinoWelcome(window);
+    });
+    QObject::connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    dialog->resize(420, dialog->sizeHint().height());
+    dialog->show();
+}
+
 }  // namespace
 
 void showTestDrive(QWidget *parent)
@@ -410,6 +456,30 @@ void showTestDrive(QWidget *parent)
 
 void showMuggyRinoWelcome(Window *window)
 {
+    if (!window)
+    {
+        return;
+    }
+    if (auto *existing = window->findChild<QDialog *>(
+            u"MuggyRinoWelcome"_s, Qt::FindDirectChildrenOnly))
+    {
+        if (existing->isVisible())
+        {
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
+    }
+    if (auto *existing = window->findChild<QDialog *>(
+            u"MuggyRinoSwitchFromFork"_s, Qt::FindDirectChildrenOnly))
+    {
+        if (existing->isVisible())
+        {
+            existing->raise();
+            existing->activateWindow();
+            return;
+        }
+    }
     auto *dialog = new QDialog(window);
     dialog->setObjectName(u"MuggyRinoWelcome"_s);
     dialog->setWindowTitle(u"Welcome to MuggyRino"_s);
@@ -418,23 +488,25 @@ void showMuggyRinoWelcome(Window *window)
 
     auto *layout = new QVBoxLayout(dialog);
     layout->addWidget(new SetupArtwork(dialog));
-    layout->addWidget(textLabel(u"Open a channel, try a sample chat, or bring a setup you already like."_s, dialog));
+    layout->addWidget(textLabel(
+        u"Paste a channel link or enter a name to open chat. You can read Twitch chat before signing in."_s,
+        dialog));
     auto *open = new QPushButton(u"Open a chat…"_s, dialog);
     auto *test = new QPushButton(u"Try a sample chat"_s, dialog);
-    auto *bring = new QPushButton(u"Bring my setup"_s, dialog);
     layout->addWidget(open);
     layout->addWidget(test);
+    auto *account = new QPushButton(u"Sign in…"_s, dialog);
+    layout->addWidget(account);
+    auto *bring = new QPushButton(u"Switch from another fork…"_s, dialog);
     layout->addWidget(bring);
-    auto *imports = new QMenu(bring);
-    imports->addAction(u"Open a setup pack…"_s, dialog, [dialog, window] {
+    QObject::connect(account, &QPushButton::clicked, dialog, [dialog] {
         dialog->accept();
-        showSetupPack(window, true);
+        SettingsDialog::showDialog(SettingsDialogPreference::Accounts);
     });
-    imports->addAction(u"Import a theme or appearance…"_s, dialog, [dialog] {
+    QObject::connect(bring, &QPushButton::clicked, dialog, [dialog, window] {
         dialog->accept();
-        SettingsDialog::showDialog(SettingsDialogPreference::CustomizationImport);
+        showSwitchFromFork(window);
     });
-    bring->setMenu(imports);
     if (!appimage::runningImage().isEmpty())
     {
         auto *launcher = new QPushButton(u"AppImage setup…"_s, dialog);
@@ -449,19 +521,17 @@ void showMuggyRinoWelcome(Window *window)
     QObject::connect(close, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
     QObject::connect(open, &QPushButton::clicked, dialog, [dialog, window] {
         dialog->accept();
-        auto *page = window->getNotebook().getSelectedPage();
-        if (!page)
-        {
-            page = window->getNotebook().addPage(true);
-        }
-        page->appendNewSplit(true);
+        window->getNotebook().getOrAddSelectedPage()->appendNewSplit(true);
     });
     QObject::connect(test, &QPushButton::clicked, dialog, [dialog, window] {
         dialog->accept();
         showTestDrive(window);
     });
     dialog->resize(420, dialog->sizeHint().height());
+    open->setDefault(true);
     dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
 }
 
 }  // namespace chatterino

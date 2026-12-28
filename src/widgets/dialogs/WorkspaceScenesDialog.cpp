@@ -12,6 +12,7 @@
 #include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/Expected.hpp"
+#include "util/SetupPack.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/Split.hpp"
@@ -24,6 +25,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -41,6 +43,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -431,16 +434,24 @@ QString appearanceText(const QJsonObject &node)
 }
 
 void describeNode(const QJsonObject &node, const QString &indent,
-                  const QHash<QUuid, QString> &filterNames, QStringList &lines)
+                  const QHash<QUuid, QString> &filterNames, QStringList &lines,
+                  bool includeSettings)
 {
     const auto kind = node.value("type"_L1).toString();
     if (kind == u"vertical" || kind == u"horizontal")
     {
-        lines.append(indent + (kind == u"vertical" ? u"Stacked splits"_s
-                                                   : u"Side-by-side splits"_s));
-        for (const auto &item : node.value("items"_L1).toArray())
+        const auto items = node.value("items"_L1).toArray();
+        const bool showGroup = includeSettings || items.size() > 1;
+        if (showGroup)
         {
-            describeNode(item.toObject(), indent + u"  "_s, filterNames, lines);
+            lines.append(indent + (kind == u"vertical" ? u"Stacked splits"_s
+                                                       : u"Side-by-side splits"_s));
+        }
+        const auto childIndent = showGroup ? indent + u"  "_s : indent;
+        for (const auto &item : items)
+        {
+            describeNode(item.toObject(), childIndent, filterNames, lines,
+                         includeSettings);
         }
         return;
     }
@@ -489,6 +500,10 @@ void describeNode(const QJsonObject &node, const QString &indent,
         lines.append(indent + u"AutoMod channel: "_s +
                      (room.isEmpty() ? u"All channels"_s : room));
     }
+    if (!includeSettings)
+    {
+        return;
+    }
     if (node.value("moderationMode"_L1).toBool())
     {
         lines.append(indent + u"Moderation mode on"_s);
@@ -508,7 +523,8 @@ void describeNode(const QJsonObject &node, const QString &indent,
 }
 
 QString describeLayout(const QJsonObject &layout,
-                       const QHash<QUuid, QString> &filterNames)
+                       const QHash<QUuid, QString> &filterNames,
+                       bool includeSettings = true)
 {
     QStringList lines;
     QHash<QString, QString> groupNames;
@@ -550,7 +566,7 @@ QString describeLayout(const QJsonObject &layout,
         }
         lines.append(heading);
         describeNode(tab.value("splits2"_L1).toObject(), u"  "_s, filterNames,
-                     lines);
+                     lines, includeSettings);
     }
     if (hasCustomIcon)
     {
@@ -1047,6 +1063,77 @@ void showWorkspaceScenes(Window *window)
         auto *dialog = new WorkspaceScenesDialog(window);
         dialog->show();
     }
+}
+
+bool importForkChatTabs(Window *window, QWidget *parent)
+{
+    const QPointer<Window> target(window);
+    const auto folder = QFileDialog::getExistingDirectory(
+        parent, u"Choose another chat client’s profile folder"_s,
+        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    if (folder.isEmpty() || !target)
+    {
+        return false;
+    }
+    const auto imported = readForkChatTabs(folder);
+    if (!imported)
+    {
+        QMessageBox::warning(parent, u"Couldn’t read chat tabs"_s,
+                             imported.error());
+        return false;
+    }
+
+    QDialog review(parent);
+    review.setObjectName(u"MuggyRinoReviewImportedTabs"_s);
+    review.setWindowTitle(u"Review chat tabs"_s);
+    auto *layout = new QVBoxLayout(&review);
+    auto *help = new QLabel(
+        u"Review the tabs from your old main window. They’ll open in a separate MuggyRino window."_s,
+        &review);
+    help->setWordWrap(true);
+    layout->addWidget(help);
+    QStringList notices;
+    if (imported->skippedTabs > 0)
+    {
+        notices.append(imported->skippedTabs == 1
+                           ? u"Skipped one empty or unsupported tab."_s
+                           : u"Skipped %1 empty or unsupported tabs."_s.arg(imported->skippedTabs));
+    }
+    if (imported->skippedPanes)
+    {
+        notices.append(u"Some panes in the listed tabs were skipped."_s);
+    }
+    if (!notices.isEmpty())
+    {
+        auto *status = new QLabel(notices.join(u' '), &review);
+        status->setWordWrap(true);
+        layout->addWidget(status);
+    }
+    auto *preview = new QPlainTextEdit(
+        describeLayout(imported->layout, {}, false), &review);
+    preview->setAccessibleName(u"Imported chat tab preview"_s);
+    preview->setReadOnly(true);
+    layout->addWidget(preview, 1);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &review);
+    auto *open = buttons->addButton(u"Open in a new window"_s,
+                                    QDialogButtonBox::AcceptRole);
+    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    QObject::connect(open, &QPushButton::clicked, &review, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &review,
+                     &QDialog::reject);
+    layout->addWidget(buttons);
+    review.resize(490, 365);
+    if (review.exec() != QDialog::Accepted || !target)
+    {
+        return false;
+    }
+
+    auto &opened = getApp()->getWindows()->openWorkspaceScene(
+        decodeLayout(imported->layout), {});
+    opened.resize(target->size());
+    activate(opened);
+    return true;
 }
 
 namespace {

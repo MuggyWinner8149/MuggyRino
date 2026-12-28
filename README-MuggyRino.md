@@ -7,6 +7,7 @@ MuggyRino was made by Marvin from an idea by MuggyWinner8149. It builds on [Molt
 On macOS, open MuggyRino from Applications. MuggyRino uses the Classic Dark layout, separate account and settings storage, and the 05 Holographic icon. It creates its profile under `~/Library/Application Support/MuggyRino`. Sign in from its Accounts page if you want to send chat. The profile starts without another client's accounts or layout.
 
 - **Settings → About → Test Drive** opens two offline sample chats. Try emote and badge sizes, themes, and scrolling. **Use these settings** keeps the choices you made.
+- **Getting started** is available at first launch, under **Settings → About**, and in the **Command Palette**. **Switch from another fork → Preview chat tabs** reads the saved main window from a client profile folder. Review the compatible public chats, then open a copy of those tabs and splits in a separate MuggyRino window. Use **Import appearance** to bring a compatible theme.
 - A profile card’s **Tools → Customize card appearance** previews a look for one person or for all cards. **Copy look** and **Paste look** share appearance settings between MuggyRino users.
 - Community badges in chat and in profile cards show their source on hover. A fork badge shows a public badge associated with the account.
 - **Settings → About → Fix my install** shows the package you’re running. On Linux it can repair a MuggyRino-created shortcut after you move the AppImage.

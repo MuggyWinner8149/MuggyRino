@@ -41,6 +41,14 @@ struct SetupPackDestination {
     bool operator==(const SetupPackDestination &) const = default;
 };
 
+struct ImportedChatTabs {
+    QJsonObject layout;
+    qsizetype skippedTabs = 0;
+    bool skippedPanes = false;
+};
+
+ExpectedStr<ImportedChatTabs> readForkChatTabs(const QString &profileFolder);
+
 QString setupPackKindLabel(SetupPackKind kind);
 QString setupPackItemSummary(const SetupPackItem &item);
 SetupPackCatalog loadSetupPackCatalog(const QString &directory,

@@ -47,12 +47,19 @@ TEST(GifTimerTest, MacCoveredWindowBecomesDrawableAgain)
     chat.show();
     chat.raise();
     chat.activateWindow();
-    ASSERT_TRUE(waitFor([&] { return WindowVisibility::canDraw(&chat); }));
 
     auto *view = (__bridge NSView *)reinterpret_cast<void *>(
         chat.effectiveWinId());
     NSWindow *chatWindow = view.window;
     ASSERT_TRUE(chatWindow != nil);
+    const auto appKitSaysVisible = [chatWindow] {
+        return (chatWindow.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    };
+    if (!waitFor(appKitSaysVisible))
+    {
+        GTEST_SKIP() << "AppKit did not expose the fixture window in this display session";
+    }
+    ASSERT_TRUE(WindowVisibility::canDraw(&chat));
 
     // AppKit only occludes a window when an opaque window covers it.
     NSWindow *cover = [[NSWindow alloc]
@@ -70,9 +77,6 @@ TEST(GifTimerTest, MacCoveredWindowBecomesDrawableAgain)
     });
     [cover makeKeyAndOrderFront:nil];
     ASSERT_TRUE(NSContainsRect(cover.frame, chatWindow.frame));
-    const auto appKitSaysVisible = [chatWindow] {
-        return (chatWindow.occlusionState & NSWindowOcclusionStateVisible) != 0;
-    };
     if (!waitFor([&] { return !appKitSaysVisible(); }))
     {
         GTEST_SKIP()

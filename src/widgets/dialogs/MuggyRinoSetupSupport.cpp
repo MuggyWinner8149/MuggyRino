@@ -227,6 +227,18 @@ void showMuggyRinoWhatsNew(Window *window)
             u"Jump to Live clears as soon as you reach the latest message after restoring a chat window."_s,
             dialog));
     }
+    else if (Version::instance().version() == u"1.0.37"_s)
+    {
+        layout->addWidget(label(
+            u"Getting started helps you open your first chat and preview tabs from another fork. Imported tabs open in a separate window."_s,
+            dialog));
+        auto *started = new QPushButton(u"Getting started…"_s, dialog);
+        layout->addWidget(started, 0, Qt::AlignLeft);
+        QObject::connect(started, &QPushButton::clicked, dialog, [dialog, window] {
+            dialog->accept();
+            showMuggyRinoWelcome(window);
+        });
+    }
     if (hasWorkspaceBeforeUpdate())
     {
         layout->addWidget(label(u"Your main workspace from before the update can open in a separate window."_s, dialog));

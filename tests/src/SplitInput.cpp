@@ -29,6 +29,7 @@
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
+#include "widgets/dialogs/TestDriveDialog.hpp"
 #include "widgets/dialogs/PowerCommandPalette.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/helper/ResizingTextEdit.hpp"
@@ -757,6 +758,53 @@ TEST(SplitReadingSpotTest, ReturnActionWorksInNormalAndNarrowSplits)
         EXPECT_DOUBLE_EQ(restored->fraction, saved->fraction);
         EXPECT_FALSE(view.hasReadingReturnPoint());
     }
+}
+
+TEST(MuggyRinoJourney, GettingStartedReopensAndRoutesForkUsers)
+{
+    MockApplication app;
+    Window window(WindowType::Popup, nullptr);
+    const auto originalTabs = window.getNotebook().getPageCount();
+    const auto findDialog = [&window](const QString &name) {
+        return window.findChild<QDialog *>(name, Qt::FindDirectChildrenOnly);
+    };
+    const auto button = [](QDialog *dialog, const QString &text) {
+        const auto buttons = dialog->findChildren<QPushButton *>();
+        const auto found = std::ranges::find_if(
+            buttons, [&text](auto *candidate) { return candidate->text() == text; });
+        return found == buttons.end() ? nullptr : *found;
+    };
+    showMuggyRinoWelcome(&window);
+    auto *welcome = findDialog(u"MuggyRinoWelcome"_s);
+    ASSERT_NE(welcome, nullptr);
+    showMuggyRinoWelcome(&window);
+    EXPECT_EQ(window.findChildren<QDialog *>(u"MuggyRinoWelcome"_s,
+                                                Qt::FindDirectChildrenOnly).size(), 1);
+    auto *switchClient = button(welcome, u"Switch from another fork…"_s);
+    ASSERT_NE(switchClient, nullptr);
+    switchClient->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    auto *options = findDialog(u"MuggyRinoSwitchFromFork"_s);
+    ASSERT_NE(options, nullptr);
+    EXPECT_NE(button(options, u"Preview chat tabs…"_s), nullptr);
+    EXPECT_NE(button(options, u"Import appearance…"_s), nullptr);
+    EXPECT_NE(button(options, u"Open a setup pack…"_s), nullptr);
+    options->resize(370, options->height());
+    QCoreApplication::processEvents();
+    auto *back = button(options, u"Back"_s);
+    ASSERT_NE(back, nullptr);
+    EXPECT_TRUE(options->rect().contains(
+        QRect(back->mapTo(options, QPoint{}), back->size())));
+    back->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    welcome = findDialog(u"MuggyRinoWelcome"_s);
+    ASSERT_NE(welcome, nullptr);
+    auto *sample = button(welcome, u"Try a sample chat"_s);
+    ASSERT_NE(sample, nullptr);
+    sample->click();
+    EXPECT_NE(findDialog(u"MuggyRinoTestDrive"_s), nullptr);
+    EXPECT_EQ(window.getNotebook().getPageCount(), originalTabs);
 }
 
 TEST(MuggyRinoJourney, OpenReadOnlyChatAndJumpToLive)

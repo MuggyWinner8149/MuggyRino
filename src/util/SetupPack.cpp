@@ -324,6 +324,66 @@ std::optional<QJsonObject> portableScene(const QJsonObject &layout,
                                                    : std::nullopt;
 }
 
+std::optional<QJsonObject> importedChatNode(const QJsonObject &node, int depth,
+                                           int &nodes, bool &skippedPanes)
+{
+    if (depth > MAX_DEPTH)
+    {
+        skippedPanes = true;
+        return {};
+    }
+    if (++nodes > MAX_SCENE_NODES)
+    {
+        return {};
+    }
+    const auto type = node.value("type"_L1).toString();
+    QJsonObject result{{"type"_L1, type}};
+    for (const auto key : {"flexh"_L1, "flexv"_L1})
+    {
+        const auto flex = node.value(key);
+        if (flex.isDouble())
+        {
+            result.insert(key, std::clamp(flex.toDouble(), 0.01, 1000.0));
+        }
+    }
+
+    if (type == u"split")
+    {
+        const auto source = portableSource(node.value("data"_L1).toObject());
+        if (!source || source->value("type"_L1).toString() == u"none")
+        {
+            skippedPanes = true;
+            return {};
+        }
+        result.insert("data"_L1, *source);
+        return result;
+    }
+    if (type != u"vertical" && type != u"horizontal")
+    {
+        skippedPanes |= !node.isEmpty();
+        return {};
+    }
+    QJsonArray children;
+    for (const auto &child : node.value("items"_L1).toArray())
+    {
+        if (auto portable = importedChatNode(child.toObject(), depth + 1,
+                                             nodes, skippedPanes))
+        {
+            children.append(*portable);
+        }
+        if (nodes > MAX_SCENE_NODES)
+        {
+            return {};
+        }
+    }
+    if (children.isEmpty())
+    {
+        return {};
+    }
+    result.insert("items"_L1, children);
+    return result;
+}
+
 std::optional<QJsonObject> portableTheme(const QJsonObject &body,
                                          const QString &name, int &omitted)
 {
@@ -665,6 +725,109 @@ ExpectedStr<SetupPackContents> readSetupPack(const QString &path)
                     .arg(safeDisplayText(name, 80)));
     }
     return result;
+}
+
+ExpectedStr<ImportedChatTabs> readForkChatTabs(const QString &profileFolder)
+{
+    const QFileInfo folder(profileFolder);
+    const auto canonical = folder.canonicalFilePath();
+    if (!folder.isDir() || folder.isSymLink() || canonical.isEmpty())
+    {
+        return makeUnexpected(u"Choose the client’s profile or Settings folder."_s);
+    }
+    const QDir root(canonical);
+    const QFileInfo settingsFolder(root.filePath(u"Settings"_s));
+    auto path = root.filePath(u"window-layout.json"_s);
+    if (settingsFolder.isDir() && !settingsFolder.isSymLink())
+    {
+        const auto nested =
+            QDir(settingsFolder.absoluteFilePath()).filePath(u"window-layout.json"_s);
+        if (QFileInfo::exists(nested))
+        {
+            path = nested;
+        }
+    }
+    if (!QFileInfo::exists(path))
+    {
+        return makeUnexpected(
+            u"Choose the profile or Settings folder containing window-layout.json."_s);
+    }
+    const auto layout = readObject(path, MAX_PACK_BYTES);
+    if (!layout)
+    {
+        return makeUnexpected(layout.error());
+    }
+    const auto windows = layout->value("windows"_L1).toArray();
+    if (windows.isEmpty())
+    {
+        return makeUnexpected(u"No saved chat windows were found in this layout."_s);
+    }
+    auto main = windows.first().toObject();
+    for (const auto &value : windows)
+    {
+        const auto window = value.toObject();
+        if (window.value("type"_L1).toString() == u"main")
+        {
+            main = window;
+            break;
+        }
+    }
+    const auto tabs = main.value("tabs"_L1).toArray();
+    if (tabs.size() > 64)
+    {
+        return makeUnexpected(u"Choose a layout with up to 64 tabs in its main window."_s);
+    }
+
+    ImportedChatTabs imported;
+    QJsonArray safeTabs;
+    bool selected = false;
+    int nodes = 0;
+    for (const auto &value : tabs)
+    {
+        const auto tab = value.toObject();
+        bool skippedInTab = false;
+        const auto splits = importedChatNode(tab.value("splits2"_L1).toObject(),
+                                             0, nodes, skippedInTab);
+        if (nodes > MAX_SCENE_NODES)
+        {
+            return makeUnexpected(u"This workspace has too many splits to preview."_s);
+        }
+        if (!splits)
+        {
+            ++imported.skippedTabs;
+            continue;
+        }
+        imported.skippedPanes |= skippedInTab;
+        QJsonObject safeTab{{"splits2"_L1, *splits}};
+        if (const auto title = safeDisplayText(tab.value("title"_L1).toString(), 200);
+            !title.isEmpty())
+        {
+            safeTab.insert("title"_L1, title);
+        }
+        copyColor(safeTab, tab, "tabColor"_L1);
+        if (!selected && tab.value("selected"_L1).toBool())
+        {
+            safeTab.insert("selected"_L1, true);
+            selected = true;
+        }
+        safeTabs.append(safeTab);
+    }
+    if (safeTabs.isEmpty())
+    {
+        return makeUnexpected(u"No compatible public chat tabs were found in the main window."_s);
+    }
+    if (!selected)
+    {
+        auto first = safeTabs.first().toObject();
+        first.insert("selected"_L1, true);
+        safeTabs.replace(0, first);
+    }
+    imported.layout.insert("tabs"_L1, safeTabs);
+    if (!validateWorkspaceSceneLayout(imported.layout))
+    {
+        return makeUnexpected(u"This workspace is too large to preview safely."_s);
+    }
+    return imported;
 }
 
 ExpectedStr<void> writeSetupPack(const QString &path,

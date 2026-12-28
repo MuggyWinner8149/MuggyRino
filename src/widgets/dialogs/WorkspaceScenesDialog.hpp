@@ -10,6 +10,8 @@
 #include <QJsonObject>
 #include <QString>
 
+class QWidget;
+
 namespace chatterino {
 
 class Window;
@@ -17,6 +19,7 @@ class Window;
 inline constexpr int MAX_WORKSPACE_SCENES = 24;
 
 void showWorkspaceScenes(Window *window);
+bool importForkChatTabs(Window *window, QWidget *parent);
 void undoWorkspaceScene(Window *window);
 bool saveWorkspaceBeforeUpdate();
 bool hasWorkspaceBeforeUpdate();

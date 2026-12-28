@@ -47,7 +47,7 @@ jobs:
       - name: Open and scroll a narrow chat, restore tabs, and check update controls
         run: >-
           ctest --test-dir build-ui --no-tests=error --output-on-failure --timeout 40
-          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|TestDrive|Updates|MuggyRinoUpdatesUi)\.'
+          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|TestDrive|SetupPack|Updates|MuggyRinoUpdatesUi)\.'
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

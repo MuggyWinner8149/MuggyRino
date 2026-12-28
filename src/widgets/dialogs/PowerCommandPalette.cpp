@@ -110,6 +110,11 @@ struct PaletteEntry {
 std::vector<PaletteEntry> builtInTools(const CommandContext &context)
 {
     return {
+        {u"builtin:getting-started"_s, u"Getting started"_s,
+         u"Open a chat, try a sample chat, or bring settings from another Chatterino fork."_s,
+         [context] {
+             showMuggyRinoWelcome(context.window);
+         }},
         {u"builtin:quick-switcher"_s, u"Quick Switcher"_s,
          u"Find a channel or tab you already have open."_s,
          [context] {

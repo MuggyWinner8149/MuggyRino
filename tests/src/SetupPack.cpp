@@ -9,6 +9,8 @@
 #include "widgets/dialogs/WorkspaceScenesDialog.hpp"
 
 #include <QFile>
+#include <QDir>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 
 using namespace chatterino;
@@ -41,6 +43,91 @@ QJsonObject setupScene()
 }
 
 }  // namespace
+
+TEST(SetupPack, ForkChatPreviewKeepsPublicSplitsInTheSavedMainWindow)
+{
+    QTemporaryDir folder;
+    ASSERT_TRUE(folder.isValid());
+    ASSERT_TRUE(QDir(folder.path()).mkdir(u"Settings"_s));
+    const QJsonObject twitch{{"type"_L1, u"split"_s},
+                             {"flexh"_L1, 2.0},
+                             {"data"_L1,
+                              QJsonObject{{"type"_L1, u"twitch"_s},
+                                          {"name"_L1, u"fixture_room"_s},
+                                          {"anonymous"_L1, true},
+                                          {"credentials"_L1, u"FAKE_PRIVATE_ACCOUNT"_s}}},
+                             {"filters"_L1, QJsonArray{u"foreign-filter"_s}},
+                             {"moderationMode"_L1, true}};
+    const QJsonObject kick{{"type"_L1, u"split"_s},
+                           {"data"_L1,
+                            QJsonObject{{"type"_L1, u"kick"_s},
+                                        {"name"_L1, u"second_room"_s}}}};
+    const QJsonObject whispers{{"type"_L1, u"split"_s},
+                               {"data"_L1, QJsonObject{{"type"_L1, u"whispers"_s}}}};
+    const QJsonObject first{{"title"_L1, u"Old channels"_s},
+                            {"splits2"_L1,
+                             QJsonObject{{"type"_L1, u"horizontal"_s},
+                                         {"items"_L1, QJsonArray{twitch, whispers, kick}}}}};
+    const QJsonObject second{{"selected"_L1, true}, {"splits2"_L1, kick}};
+    const QJsonObject privateTab{{"splits2"_L1, whispers}};
+    const QJsonObject popup{{"type"_L1, u"popup"_s}, {"tabs"_L1, QJsonArray{second}}};
+    const QJsonObject main{{"type"_L1, u"main"_s},
+                           {"tabs"_L1, QJsonArray{first, second, privateTab}}};
+    const auto bytes =
+        QJsonDocument(QJsonObject{{"windows"_L1, QJsonArray{popup, main}}}).toJson();
+    QFile file(folder.filePath(u"Settings/window-layout.json"_s));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(file.write(bytes), bytes.size());
+    file.close();
+
+    const auto preview = readForkChatTabs(folder.path());
+    ASSERT_TRUE(preview) << preview.error().toStdString();
+    EXPECT_EQ(preview->skippedTabs, 1);
+    EXPECT_TRUE(preview->skippedPanes);
+    const auto tabs = preview->layout.value("tabs"_L1).toArray();
+    ASSERT_EQ(tabs.size(), 2);
+    EXPECT_EQ(tabs.first().toObject().value("title"_L1).toString(), u"Old channels"_s);
+    EXPECT_TRUE(tabs.last().toObject().value("selected"_L1).toBool());
+    const auto splits = tabs.first().toObject().value("splits2"_L1).toObject();
+    EXPECT_EQ(splits.value("type"_L1).toString(), u"horizontal"_s);
+    const auto rooms = splits.value("items"_L1).toArray();
+    ASSERT_EQ(rooms.size(), 2);
+    EXPECT_EQ(rooms.first().toObject().value("flexh"_L1).toDouble(), 2.0);
+    const auto source = rooms.first().toObject().value("data"_L1).toObject();
+    EXPECT_EQ(source.value("name"_L1).toString(), u"fixture_room"_s);
+    EXPECT_TRUE(source.value("anonymous"_L1).toBool());
+    const auto sanitized = QJsonDocument(preview->layout).toJson();
+    EXPECT_FALSE(sanitized.contains("FAKE_PRIVATE_ACCOUNT"));
+    EXPECT_FALSE(sanitized.contains("foreign-filter"));
+    EXPECT_FALSE(sanitized.contains("moderationMode"));
+    EXPECT_FALSE(sanitized.contains("whispers"));
+
+    const auto direct = readForkChatTabs(folder.filePath(u"Settings"_s));
+    ASSERT_TRUE(direct);
+    EXPECT_EQ(direct->layout, preview->layout);
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    EXPECT_EQ(file.readAll(), bytes);
+}
+
+TEST(SetupPack, ForkChatPreviewReportsMissingOrUnsupportedLayouts)
+{
+    QTemporaryDir folder;
+    ASSERT_TRUE(folder.isValid());
+    EXPECT_FALSE(readForkChatTabs(folder.path()));
+
+    QFile layout(folder.filePath(u"window-layout.json"_s));
+    ASSERT_TRUE(layout.open(QIODevice::WriteOnly));
+    ASSERT_GT(layout.write("invalid JSON"), 0);
+    layout.close();
+    EXPECT_FALSE(readForkChatTabs(folder.path()));
+
+    ASSERT_TRUE(layout.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    ASSERT_GT(layout.write(R"({"windows":[{"type":"main","tabs":[{
+        "splits2":{"type":"split","data":{"type":"whispers","name":"private"}}
+    }]}]})"), 0);
+    layout.close();
+    EXPECT_FALSE(readForkChatTabs(folder.path()));
+}
 
 TEST(SetupPack, RoundtripKeepsPortableDataAndNeverOverwrites)
 {
