@@ -54,9 +54,11 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: candidate
-      - name: Install a virtual display
+      - name: Install the Linux desktop runtime
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb xauth
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
       - name: Install the old package, interrupt the transfer, and retry the upgrade
         shell: bash
         env:

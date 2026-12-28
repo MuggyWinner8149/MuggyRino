@@ -36,7 +36,8 @@ jobs:
         run: |
           cmake -S . -B build-ui -G Ninja \
             -DBUILD_APP=OFF -DBUILD_TESTS=ON -DBUILD_BENCHMARKS=OFF \
-            -DCMAKE_BUILD_TYPE=Release -DUSE_PRECOMPILED_HEADERS=OFF \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE='-O0 -DNDEBUG' \
+            -DUSE_PRECOMPILED_HEADERS=OFF \
             -DCHATTERINO_STATIC_QT_BUILD=ON -DCHATTERINO_LTO=OFF \
             -DPAJLADA_SETTINGS_USE_BOOST_FILESYSTEM=ON \
             -DMOLTORINO_VELOPACK=OFF \
@@ -46,7 +47,7 @@ jobs:
       - name: Open and scroll a narrow chat, restore tabs, and check update controls
         run: >-
           ctest --test-dir build-ui --no-tests=error --output-on-failure --timeout 40
-          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|TestDrive|MuggyRinoUpdatesUi)\.'
+          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|TestDrive|Updates|MuggyRinoUpdatesUi)\.'
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

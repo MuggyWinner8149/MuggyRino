@@ -244,7 +244,19 @@ def install_package(platform, package, program, work, portable=False):
         staged.replace(image)
         run([image, "--appimage-extract"], cwd=work, stdout=subprocess.DEVNULL)
         unpacked = work / "squashfs-root"
-        return unpacked / "AppRun", unpacked / "usr" / "bin"
+        binary_dir = unpacked / "usr" / "bin"
+        dependencies = subprocess.check_output(
+            ["ldd", str(binary_dir / "MuggyRino")],
+            text=True,
+            timeout=20,
+            env=fixture.application_environment(),
+        )
+        missing = [
+            line.strip() for line in dependencies.splitlines() if "=> not found" in line
+        ]
+        if missing:
+            raise RuntimeError("Missing Linux desktop libraries: " + ", ".join(missing))
+        return unpacked / "AppRun", binary_dir
 
     bundle = program / "MuggyRino.app"
     staged = work / bundle.name
@@ -318,7 +330,15 @@ def quit_normally(process):
         raise RuntimeError("MuggyRino failed to shut down normally")
 
 
-def reopen(executable, profile, first_message, output, options):
+def reopen(executable, profile, version, first_message, output, options):
+    settings = profile / "Settings" / "settings.json"
+    preferences = read_json(settings)
+    # The fixture has no accounts or plugins. Dismiss the first-run card in
+    # the fixture and use the same launch command as a normal installation.
+    preferences.setdefault("muggyrino", {}).setdefault("welcome", {})[
+        "lastSeenVersion"
+    ] = version
+    write_json(settings, preferences)
     server = fixture.ChatServer(ROOMS)
     with (
         fixture.serving(server) as port,
@@ -327,7 +347,7 @@ def reopen(executable, profile, first_message, output, options):
     ):
         env = fixture.fixture_environment(port, proxy_port) | options
         process = subprocess.Popen(
-            [str(executable), "--safe-mode", "--login", "upgrade_fixture_guest"],
+            [str(executable)],
             stdout=log,
             stderr=subprocess.STDOUT,
             env=env,
@@ -400,7 +420,10 @@ def check_upgrade(args):
         if args.platform.startswith("linux"):
             profile = output / "profiles/MuggyRino"
             options["XDG_DATA_HOME"] = str(profile.parent)
-            options["QT_QPA_PLATFORM"] = "xcb"
+            # Match the graphics backends used by the AppImage smoke tests.
+            options["QT_QPA_PLATFORM"] = (
+                "minimal" if args.platform == "linux-x64" else "xcb"
+            )
             options["APPIMAGE"] = str(output / "program/MuggyRino.AppImage")
         elif not portable:
             root = (
@@ -436,7 +459,8 @@ def check_upgrade(args):
         populate_profile(profile)
         expected = profile_state(profile)
         verify_state(
-            expected, reopen(old, profile, 0, output / "previous.log", options)
+            expected,
+            reopen(old, profile, previous_version, 0, output / "previous.log", options),
         )
         report["steps"].append(
             "previous package loaded and saved the populated profile"
@@ -456,7 +480,14 @@ def check_upgrade(args):
                 raise RuntimeError("An interrupted package transfer was accepted")
         verify_state(
             expected,
-            reopen(old, profile, 4, output / "after-interruption.log", options),
+            reopen(
+                old,
+                profile,
+                previous_version,
+                4,
+                output / "after-interruption.log",
+                options,
+            ),
         )
         report["steps"].append("incomplete transfer rejected and previous app reopened")
 
@@ -466,18 +497,21 @@ def check_upgrade(args):
         current, current_bin = install_package(
             args.platform, candidate, program, candidate_work, portable
         )
-        if version_parts(app_version(current, current_bin)) != version_parts(
-            args.version
-        ):
+        version = app_version(current, current_bin)
+        if version_parts(version) != version_parts(args.version):
             raise RuntimeError(
                 "The installed candidate does not match the expected version"
             )
+        verify_state(expected, profile_state(profile))
         verify_state(
-            expected, reopen(current, profile, 8, output / "candidate.log", options)
+            expected,
+            reopen(current, profile, version, 8, output / "candidate.log", options),
         )
         verify_state(
             expected,
-            reopen(current, profile, 12, output / "candidate-reopen.log", options),
+            reopen(
+                current, profile, version, 12, output / "candidate-reopen.log", options
+            ),
         )
         report["steps"].append(
             "candidate installed and the same profile survived two launches"

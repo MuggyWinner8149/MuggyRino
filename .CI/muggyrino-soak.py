@@ -430,8 +430,9 @@ class LogCheck:
 def wait_for(check, process, seconds, description):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        if process.poll() is not None:
-            raise RuntimeError(f"MuggyRino exited while {description}")
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise RuntimeError(f"MuggyRino exited with code {exit_code} while {description}")
         if check():
             return
         time.sleep(0.1)
