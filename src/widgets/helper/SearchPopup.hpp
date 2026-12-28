@@ -12,6 +12,7 @@
 #include <memory>
 
 class QAction;
+class QLabel;
 class QLineEdit;
 class QPushButton;
 
@@ -55,6 +56,7 @@ private:
     std::vector<MessagePtr> snapshot_;
     QLineEdit *searchInput_{};
     QPushButton *filtersButton_{};
+    QLabel *noSearchResults_{};
     QList<QAction *> quickFilters_;
     ChannelView *channelView_{};
     QString channelName_{};

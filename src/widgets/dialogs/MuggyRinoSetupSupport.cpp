@@ -37,6 +37,7 @@ using namespace literals;
 constexpr auto DOWNLOADS = u"https://muggywinner8149.github.io/MuggyRino/";
 constexpr auto RELEASES = u"https://github.com/MuggyWinner8149/MuggyRino/releases/latest";
 constexpr auto SETUP_HIGHLIGHTS_VERSION = u"1.0.33";
+constexpr auto UI_FIXES_VERSION = u"1.0.35";
 
 QLabel *label(const QString &text, QWidget *parent)
 {
@@ -210,6 +211,21 @@ void showMuggyRinoWhatsNew(Window *window)
             dialog->accept();
             SettingsDialog::showDialog(SettingsDialogPreference::VisibleBadges);
         });
+    }
+    else if (Version::instance().version() == QStringView(UI_FIXES_VERSION))
+    {
+        layout->addWidget(label(
+            u"Jump to live chat, then use Back to reading spot in the split menu to return to your message."_s,
+            dialog));
+        layout->addWidget(label(
+            u"Test Drive keeps the choices you save. The channel picker explains what’s missing, and empty searches show a message."_s,
+            dialog));
+    }
+    else if (Version::instance().version() == u"1.0.36"_s)
+    {
+        layout->addWidget(label(
+            u"Jump to Live clears as soon as you reach the latest message after restoring a chat window."_s,
+            dialog));
     }
     if (hasWorkspaceBeforeUpdate())
     {

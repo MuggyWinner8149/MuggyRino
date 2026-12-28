@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+class QLabel;
+
 namespace chatterino {
 
 struct Link;
@@ -54,6 +56,7 @@ private:
     ChannelView *favouritesView_{};
 
     ChannelView *searchView_{};
+    QLabel *noSearchResults_{};
 
     ChannelPtr channel_;
     TwitchChannel *twitchChannel_{};

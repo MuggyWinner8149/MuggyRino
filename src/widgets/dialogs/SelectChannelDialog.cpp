@@ -740,6 +740,11 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
             QObject::connect(remove, &QPushButton::clicked, this, [this] {
                 delete this->ui_.multiView->currentItem();
             });
+            remove->setEnabled(false);
+            QObject::connect(ui.multiView, &QListWidget::currentItemChanged,
+                             remove, [remove](QListWidgetItem *item) {
+                                 remove->setEnabled(item != nullptr);
+                             });
         }
 
         ui.multiView->setAutoScroll(true);
@@ -811,6 +816,8 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
         QObject::connect(field, &QLineEdit::textEdited, ui.openChannelStatus,
                          &QLabel::hide);
     }
+    QObject::connect(ui.multiView->model(), &QAbstractItemModel::rowsInserted,
+                     ui.openChannelStatus, &QLabel::hide);
 
     auto *buttonBox =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -1106,6 +1113,31 @@ void SelectChannelDialog::openOrFocus()
 
 void SelectChannelDialog::ok()
 {
+    const auto &ui = this->ui_;
+    QLineEdit *requiredSource = nullptr;
+    if (ui.notebook->isSelected(ui.twitchPage) && ui.channel->isChecked())
+    {
+        requiredSource = ui.channelName;
+    }
+    else if (ui.notebook->isSelected(ui.kickPage))
+    {
+        requiredSource = ui.kickName;
+    }
+    else if (ui.notebook->isSelected(ui.youtubePage))
+    {
+        requiredSource = ui.youtubeSource;
+    }
+    if (requiredSource && requiredSource->text().trimmed().isEmpty())
+    {
+        this->showOpenChannelStatus("Enter a channel name or paste a link.");
+        requiredSource->setFocus();
+        return;
+    }
+    if (ui.notebook->isSelected(ui.multiPage) && ui.multiView->count() == 0)
+    {
+        this->showOpenChannelStatus("Add at least one channel to this split.");
+        return;
+    }
     if (this->ui_.notebook->isSelected(this->ui_.tiktokPage) &&
         !normalizeTikTokHandle(this->ui_.tiktokSource->text()))
     {

@@ -111,6 +111,7 @@ private:
 
     void installEvents();
     void resetTargetState();
+    void setDisplayedUserId(const QString &id);
     void updateIdentityLayout();
     void clearSevenTVAvatar();
     void updateSevenTVAvatarSize();
@@ -397,6 +398,7 @@ private:
         Label *followerCountLabel = nullptr;
         Label *createdDateLabel = nullptr;
         Label *userIDLabel = nullptr;
+        PixmapButton *userIDCopyButton = nullptr;
         QLabel *bannedAvatarLabel = nullptr;
         UsercardBanner *ivrBanner = nullptr;
         QWidget *followageRow = nullptr;

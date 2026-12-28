@@ -25,6 +25,7 @@
 #include "widgets/splits/Split.hpp"
 
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
@@ -314,8 +315,10 @@ void SearchPopup::search()
     this->filtersButton_->setText(activeFilters == 0
                                       ? QStringLiteral("Filters")
                                       : QStringLiteral("Filters (%1)").arg(activeFilters));
-    this->channelView_->setChannel(
-        filter(query, this->channelName_, this->snapshot_));
+    const auto results = filter(query, this->channelName_, this->snapshot_);
+    this->noSearchResults_->setVisible(!query.trimmed().isEmpty() &&
+                                        results->countMessages() == 0);
+    this->channelView_->setChannel(results);
 }
 
 std::vector<MessagePtr> SearchPopup::buildSnapshot()
@@ -423,6 +426,14 @@ void SearchPopup::initLayout()
         }
 
         {
+            this->noSearchResults_ =
+                new QLabel(QStringLiteral("No messages match your search."), this);
+            this->noSearchResults_->setAlignment(Qt::AlignCenter);
+            this->noSearchResults_->setWordWrap(true);
+            this->noSearchResults_->setContentsMargins(8, 8, 8, 4);
+            this->noSearchResults_->hide();
+            layout1->addWidget(this->noSearchResults_);
+
             this->channelView_ = new ChannelView(
                 this, this->split_, ChannelView::Context::Search,
                 sanitizeScrollbackLimit(

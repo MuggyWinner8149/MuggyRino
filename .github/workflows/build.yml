@@ -688,6 +688,45 @@ jobs:
           xcrun stapler validate build/MuggyRino-macos-universal.dmg
           (cd build && shasum -a 256 MuggyRino-macos-universal.dmg > SHA256SUMS)
 
+      - uses: actions/setup-python@v6
+        if: startsWith(matrix.os, 'macos') && needs.release-preflight.outputs.previous-tag != ''
+        with:
+          python-version: '3.12'
+
+      # Use the Apple silicon build runner for the actual upgrade and launch.
+      # This keeps both checks required without two additional runner queues.
+      - name: Rehearse the update on Apple silicon
+        if: startsWith(matrix.os, 'macos') && needs.release-preflight.outputs.previous-tag != ''
+        shell: bash
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ needs.release-preflight.outputs.previous-tag }}
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^ +VERSION ([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' CMakeLists.txt)
+          python3 .CI/muggyrino-package-check.py upgrade \
+            --repo "$MUGGYRINO_UPDATE_REPOSITORY" --previous-tag "$BASELINE" \
+            --platform macos --candidate "build/$MUGGYRINO_MAC_RELEASE_ASSET" \
+            --sums build/SHA256SUMS --version "$version" --output upgrade-check
+
+      - uses: actions/upload-artifact@v7
+        if: always() && startsWith(matrix.os, 'macos') && needs.release-preflight.outputs.previous-tag != ''
+        with:
+          name: muggy-profile-upgrade-macos-15
+          path: |
+            upgrade-check/report.json
+            upgrade-check/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Smoke-test the disk image on Apple silicon
+        if: startsWith(matrix.os, 'macos')
+        shell: bash
+        env:
+          EXPECTED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: bash .CI/smoke-muggyrino-macos.sh "build/$MUGGYRINO_MAC_RELEASE_ASSET" "$EXPECTED_TAG"
+
       - name: Upload artifact (MacOS)
         if: startsWith(matrix.os, 'macos')
         uses: actions/upload-artifact@v7
@@ -699,49 +738,34 @@ jobs:
           if-no-files-found: error
 
   smoke-macos:
-    name: Smoke-test universal package on ${{ matrix.os }}
+    name: Smoke-test universal package on Intel Mac
     needs: build
     if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-15-intel]
+    runs-on: macos-15-intel
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
           name: MuggyRino-macos-universal
+          path: candidate
       - name: Mount and start the packaged app
         shell: bash
-        run: |
-          set -euo pipefail
-          shasum -a 256 -c SHA256SUMS
-          mount_root="$(mktemp -d)"
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_root" "$MUGGYRINO_MAC_RELEASE_ASSET"
-          trap 'hdiutil detach "$mount_root"' EXIT
-          app="$mount_root/MuggyRino.app"
-          codesign --verify --deep --strict "$app"
-          "$app/Contents/MacOS/support/media/ffprobe" -version > ffprobe-version.txt
-          grep '^ffprobe version ' ffprobe-version.txt
-          QT_QPA_PLATFORM=cocoa "$app/Contents/MacOS/MuggyRino" --version > version.txt
-          grep -E '^MuggyRino v[0-9]+[.][0-9]+[.][0-9]+' version.txt
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            read -r _ version _ < version.txt
-            test "$version" = "$GITHUB_REF_NAME"
-            if [ "$MUGGYRINO_MAC_RELEASE_ASSET" = MuggyRino-macos-universal.dmg ]; then
-              xcrun stapler validate "$MUGGYRINO_MAC_RELEASE_ASSET"
-            fi
-          fi
+        env:
+          EXPECTED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: bash .CI/smoke-muggyrino-macos.sh "candidate/$MUGGYRINO_MAC_RELEASE_ASSET" "$EXPECTED_TAG"
 
   upgrade-profile:
     name: Upgrade an existing profile
-    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos]
+    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build]
     if: needs.release-preflight.outputs.previous-tag != ''
     uses: ./.github/workflows/muggyrino-profile-upgrade.yml
     with:
       previousTag: ${{ needs.release-preflight.outputs.previous-tag }}
       releaseRepository: ${{ github.event_name == 'push' && github.repository || inputs.updateRepository }}
       macAsset: ${{ github.event_name == 'push' && vars.MUGGYRINO_MAC_PREVIEW == 'true' && 'MuggyRino-macos-universal-preview.dmg' || 'MuggyRino-macos-universal.dmg' }}
+      appleSiliconOnBuild: true
 
   publish:
     name: Publish the complete MuggyRino release

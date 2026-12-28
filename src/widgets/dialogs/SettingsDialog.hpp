@@ -15,6 +15,7 @@
 #include <functional>
 
 class QComboBox;
+class QLabel;
 class QLineEdit;
 class QScrollArea;
 class QStackedWidget;
@@ -90,6 +91,7 @@ private:
         QVBoxLayout *tabContainer{};
         QScrollArea *pageScroll{};
         QStackedWidget *pageStack{};
+        QLabel *noSearchResults{};
         QPushButton *okButton{};
         QPushButton *cancelButton{};
         QLineEdit *search{};

@@ -442,7 +442,7 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                                            this->managedConnections_);
 
     SettingWidget::checkbox("Always on top", s.windowTopMost)
-        ->setTooltip("Always keep Moltorino as the top window.")
+        ->setTooltip("Keep MuggyRino above other windows.")
         ->addTo(layout);
 
 #ifdef USEWINSDK

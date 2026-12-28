@@ -2435,7 +2435,9 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             this->ui_.localizedNameLabel->hide();
             this->ui_.localizedNameCopyButton->hide();
             identityDetails->setStretchFactor(this->ui_.localizedNameLabel, 1);
-            this->ui_.userIDLabel = addCopyableLabel(identityDetails, "Copy ID");
+            this->ui_.userIDLabel = addCopyableLabel(
+                identityDetails, "Copy ID", &this->ui_.userIDCopyButton);
+            this->ui_.userIDCopyButton->setEnabled(false);
             this->ui_.userIDLabel->setShouldElide(true);
             identityDetails->setStretchFactor(this->ui_.userIDLabel, 1);
 
@@ -3590,8 +3592,27 @@ void UserInfoPopup::refreshAvatarVisibility()
     }
 }
 
+void UserInfoPopup::setDisplayedUserId(const QString &id)
+{
+    QString text;
+    if (!id.isEmpty())
+    {
+        text = TEXT_USER_ID % id;
+    }
+    else if (!this->isTikTok_)
+    {
+        text = u"ID " % TEXT_UNAVAILABLE;
+    }
+    this->ui_.userIDLabel->setText(text);
+    this->ui_.userIDLabel->setProperty("copy-text", id);
+    this->ui_.userIDCopyButton->setEnabled(!id.isEmpty());
+    this->ui_.userIDCopyButton->setToolTip(id.isEmpty() ? "User ID unavailable"
+                                                      : "Copy ID");
+}
+
 void UserInfoPopup::resetTargetState()
 {
+    this->setDisplayedUserId({});
     if (this->appearanceDialog_)
     {
         this->appearanceDialog_->reject();
@@ -5097,9 +5118,7 @@ void UserInfoPopup::updateUserData()
 
         this->ui_.nameLabel->setText(this->userName_);
 
-        this->ui_.userIDLabel->setText(u"ID " % TEXT_UNAVAILABLE);
-        this->ui_.userIDLabel->setProperty("copy-text",
-                                           TEXT_UNAVAILABLE.toString());
+        this->setDisplayedUserId({});
 
         if (getSettings()->showUsercardFollowage)
         {
@@ -5216,8 +5235,7 @@ void UserInfoPopup::updateUserData()
             this->ui_.createdDateLabel->setMouseTracking(true);
             this->ui_.createdDateLabel->setVisible(true);
         }
-        this->ui_.userIDLabel->setText(TEXT_USER_ID % user.id);
-        this->ui_.userIDLabel->setProperty("copy-text", user.id);
+        this->setDisplayedUserId(user.id);
 
         if (getApp()->getStreamerMode()->isEnabled() &&
             getSettings()->streamerModeHideUsercardAvatars)
@@ -5835,9 +5853,7 @@ void UserInfoPopup::updateKickUserData()
                 ? QStringLiteral("User ID %1").arg(self->userId_)
                 : self->userName_);
 
-        self->ui_.userIDLabel->setText(u"ID " % TEXT_UNAVAILABLE);
-        self->ui_.userIDLabel->setProperty("copy-text",
-                                           TEXT_UNAVAILABLE.toString());
+        self->setDisplayedUserId({});
 
         self->seventvUserRequestGeneration_++;
         self->seventvUserID_.clear();
@@ -5893,8 +5909,7 @@ void UserInfoPopup::updateKickUserData()
             self->ui_.createdDateLabel->setMouseTracking(true);
             self->ui_.createdDateLabel->setVisible(true);
         }
-        self->ui_.userIDLabel->setText(TEXT_USER_ID % userIDStr);
-        self->ui_.userIDLabel->setProperty("copy-text", userIDStr);
+        self->setDisplayedUserId(userIDStr);
 
         if (getApp()->getStreamerMode()->isEnabled() &&
             getSettings()->streamerModeHideUsercardAvatars)
@@ -8584,8 +8599,7 @@ void UserInfoPopup::setYouTubeData(const MessagePtr &message,
         "copy-text", showHandle ? u'@' + this->platformHandle_ : QString{});
     this->ui_.localizedNameLabel->setVisible(showHandle);
     this->ui_.localizedNameCopyButton->setVisible(showHandle);
-    this->ui_.userIDLabel->setText(TEXT_USER_ID % this->userId_);
-    this->ui_.userIDLabel->setProperty("copy-text", this->userId_);
+    this->setDisplayedUserId(this->userId_);
 
     this->ui_.nameHistoryButton->hide();
     if (this->ui_.pronounsLabel)
@@ -8717,9 +8731,7 @@ void UserInfoPopup::setTikTokData(const TikTokAuthor &author,
     this->ui_.localizedNameLabel->setProperty("copy-text", handleText);
     this->ui_.localizedNameLabel->setVisible(showHandle);
     this->ui_.localizedNameCopyButton->setVisible(showHandle);
-    this->ui_.userIDLabel->setText(
-        this->userId_.isEmpty() ? QString{} : TEXT_USER_ID % this->userId_);
-    this->ui_.userIDLabel->setProperty("copy-text", this->userId_);
+    this->setDisplayedUserId(this->userId_);
     this->ui_.nameHistoryButton->hide();
     this->ui_.bioLabel->setText(author.bio);
     this->ui_.bioLabel->setVisible(!author.bio.isEmpty());

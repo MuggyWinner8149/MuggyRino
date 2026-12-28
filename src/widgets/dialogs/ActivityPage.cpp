@@ -165,6 +165,10 @@ ActivityPage::ActivityPage(QWidget *parent)
             this->allOpen_->setText("All open chats");
         }
         this->sourceControls_->setDisabled(all);
+        if (all)
+        {
+            this->error_->hide();
+        }
         this->updateAlerts();
     });
     connect(this->sources_, &QListWidget::itemChanged, this, [this] {
@@ -431,7 +435,7 @@ void ActivityPage::updateAlerts()
         (mask & TWITCH)
             ? QStringLiteral(
                   "Twitch follows need a broadcaster or moderator "
-                  "account saved in Settings > Moltorino > Authentication.")
+                  "account saved in Settings > MuggyRino > Authentication.")
             : QString();
     this->alerts_[EventType::Follow]->setToolTip(followHint);
     this->alerts_[EventType::Follow]->setAccessibleDescription(followHint);

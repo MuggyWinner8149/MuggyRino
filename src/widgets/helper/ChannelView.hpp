@@ -169,6 +169,8 @@ public:
     std::optional<ReadingAnchor> captureReadingAnchor();
     bool restoreReadingAnchor(const ReadingAnchor &anchor);
     void jumpToLiveForCommand();
+    bool hasReadingReturnPoint() const;
+    bool returnToReadingSpot();
     std::optional<SavedMessage> publicMessageForTools(const Message &message) const;
     std::optional<SavedMessage> selectedMessageForCommand();
 
@@ -424,6 +426,7 @@ private:
     bool isLogicallyAtTop() const;
     bool isAtFollowedEdge() const;
     void scrollToFollowedEdge(bool animate = false);
+    void jumpToLiveWithReturnPoint(bool animate);
     bool canReleaseHiddenMessageLayouts() const;
     void materializeMessageLayouts();
     void releaseHiddenMessageLayouts();
@@ -557,6 +560,7 @@ private:
 
     Scrollbar *scrollBar_;
     LabelButton *goToBottom_{};
+    std::optional<ReadingAnchor> readingReturnPoint_;
     bool showScrollBar_ = false;
 
     FilterSetPtr channelFilters_;

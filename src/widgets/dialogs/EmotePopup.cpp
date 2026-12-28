@@ -40,6 +40,7 @@
 #include <QAbstractButton>
 #include <QAction>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QMenu>
 #include <QPointer>
 #include <QRegularExpression>
@@ -604,6 +605,14 @@ EmotePopup::EmotePopup(QWidget *parent)
 
         return view;
     };
+
+    this->noSearchResults_ =
+        new QLabel(QStringLiteral("No emotes match your search."));
+    this->noSearchResults_->setWordWrap(true);
+    this->noSearchResults_->setAlignment(Qt::AlignCenter);
+    this->noSearchResults_->setContentsMargins(8, 12, 8, 4);
+    this->noSearchResults_->hide();
+    layout->addWidget(this->noSearchResults_);
 
     this->searchView_ = makeView("", false);
     this->searchView_->hide();
@@ -1434,6 +1443,7 @@ void EmotePopup::filterEmotes(const QString &searchText)
     {
         this->notebook_->show();
         this->searchView_->hide();
+        this->noSearchResults_->hide();
         this->loadTabIfNeeded(this->notebook_->getSelectedPage());
 
         return;
@@ -1484,6 +1494,7 @@ void EmotePopup::filterEmotes(const QString &searchText)
     }
 
     this->notebook_->hide();
+    this->noSearchResults_->setVisible(searchChannel->countMessages() == 0);
     this->searchView_->show();
 }
 

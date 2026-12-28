@@ -1410,6 +1410,19 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
             showPowerCommandPalette(window, {}, split);
         }
     });
+    if (this->split_->getChannelView().hasReadingReturnPoint())
+    {
+        menu->addAction("Back to reading spot", this->split_,
+                        [split = this->split_] {
+            if (!split->getChannelView().returnToReadingSpot())
+            {
+                QToolTip::showText(
+                    QCursor::pos(),
+                    QStringLiteral("That spot is no longer in this split’s scrollback."),
+                    split);
+            }
+        });
+    }
     menu->addAction("Catch up in this split…", this->split_,
                     [split = this->split_] { showChatCatchUp(split); });
     menu->addAction("Personal inbox…", this->split_,

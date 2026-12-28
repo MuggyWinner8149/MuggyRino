@@ -13,6 +13,9 @@ on:
       macAsset:
         required: true
         type: string
+      appleSiliconOnBuild:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       previousTag:
@@ -28,20 +31,35 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.matrix.outputs.targets }}
+    steps:
+      - name: Select upgrade runners
+        id: matrix
+        env:
+          APPLE_SILICON_ON_BUILD: ${{ inputs.appleSiliconOnBuild }}
+        run: |
+          targets=$(jq -cn --arg apple "$APPLE_SILICON_ON_BUILD" '
+            [
+              {os:"macos-15", platform:"macos", artifact:"MuggyRino-macos-universal"},
+              {os:"macos-15-intel", platform:"macos", artifact:"MuggyRino-macos-universal"},
+              {os:"windows-2022", platform:"windows-x64", artifact:"MuggyRino-windows-x64", file:"MuggyRino-windows-x64-setup.exe"},
+              {os:"windows-11-arm", platform:"windows-arm64", artifact:"MuggyRino-windows-arm64", file:"MuggyRino-windows-arm64-setup.exe"},
+              {os:"ubuntu-22.04", platform:"linux-x64", artifact:"MuggyRino-linux-x86_64", file:"MuggyRino-linux-x86_64.AppImage"},
+              {os:"ubuntu-24.04-arm", platform:"linux-arm64", artifact:"MuggyRino-linux-aarch64", file:"MuggyRino-linux-aarch64.AppImage"}
+            ] | map(select(.os != "macos-15" or $apple != "true"))')
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
   upgrade:
     name: Upgrade an existing profile (${{ matrix.os }})
+    needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: macos-15, platform: macos, artifact: MuggyRino-macos-universal}
-          - {os: macos-15-intel, platform: macos, artifact: MuggyRino-macos-universal}
-          - {os: windows-2022, platform: windows-x64, artifact: MuggyRino-windows-x64, file: MuggyRino-windows-x64-setup.exe}
-          - {os: windows-11-arm, platform: windows-arm64, artifact: MuggyRino-windows-arm64, file: MuggyRino-windows-arm64-setup.exe}
-          - {os: ubuntu-22.04, platform: linux-x64, artifact: MuggyRino-linux-x86_64, file: MuggyRino-linux-x86_64.AppImage}
-          - {os: ubuntu-24.04-arm, platform: linux-arm64, artifact: MuggyRino-linux-aarch64, file: MuggyRino-linux-aarch64.AppImage}
+        include: ${{ fromJSON(needs.plan.outputs.targets) }}
     steps:
       - uses: actions/checkout@v6
         with:

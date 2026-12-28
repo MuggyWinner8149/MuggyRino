@@ -169,6 +169,7 @@ int MicroNotebook::addPage(QWidget *page, QString name)
         this->topBar.addSpacing(1);
     }
     auto *pageButton = new MicroNotebookButton(name);
+    pageButton->enableKeyboardNavigation(name);
     this->topBar.addWidget(pageButton);
     QObject::connect(pageButton, &MicroNotebookButton::leftClicked, this,
                      [this, index] {

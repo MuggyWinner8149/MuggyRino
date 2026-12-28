@@ -330,6 +330,14 @@ public:
             }
             settings->reverseChatScrolling = this->reverse_->isChecked();
             settings->enableSmoothScrolling = this->smooth_->isChecked();
+            // Keep these explicit choices if the Settings window cancels its
+            // own pending edits after Test Drive closes.
+            settings->updateSnapshotFor({
+                settings->emoteScale.getData(),
+                settings->badgeScale.getData(),
+                settings->reverseChatScrolling.getData(),
+                settings->enableSmoothScrolling.getData(),
+            });
             settings->requestSave();
             this->accept();
         });

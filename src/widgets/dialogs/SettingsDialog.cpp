@@ -425,6 +425,11 @@ void SettingsDialog::initUi()
     revealScrollbarOnScroll(pages->horizontalScrollBar());
     this->ui_.pageStack = new SettingsPageStack;
     pages->setWidget(this->ui_.pageStack);
+    this->ui_.noSearchResults =
+        new QLabel(QStringLiteral("No settings match your search."));
+    this->ui_.noSearchResults->setAlignment(Qt::AlignCenter);
+    this->ui_.noSearchResults->setWordWrap(true);
+    this->ui_.pageStack->addWidget(this->ui_.noSearchResults);
 
     outerBox->addSpacing(12);
 
@@ -451,29 +456,34 @@ void SettingsDialog::initUi()
 
 void SettingsDialog::filterElements(const QString &text)
 {
-    // filter elements and hide pages
+    SettingsDialogTab *firstMatch = nullptr;
     for (auto &&tab : this->tabs_)
     {
-        // filterElements returns true if anything on the page matches the search query
-        tab->setVisible(tab->page()->filterElements(text) ||
-                        tab->name().contains(text, Qt::CaseInsensitive));
+        const bool matches = tab->page()->filterElements(text) ||
+                             tab->name().contains(text, Qt::CaseInsensitive);
+        tab->setVisible(matches);
+        if (matches && !firstMatch)
+        {
+            firstMatch = tab;
+        }
     }
 
-    // find next visible page
-    if (this->lastSelectedByUser_ && this->lastSelectedByUser_->isVisible())
+    if (!firstMatch)
+    {
+        this->ui_.pageStack->setCurrentWidget(this->ui_.noSearchResults);
+        this->ui_.pageScroll->verticalScrollBar()->setValue(0);
+        this->ui_.pageScroll->horizontalScrollBar()->setValue(0);
+    }
+    else if (this->lastSelectedByUser_ && !this->lastSelectedByUser_->isHidden())
     {
         this->selectTab(this->lastSelectedByUser_, false);
     }
-    else if (!this->selectedTab_->isVisible())
+    else
     {
-        for (auto &&tab : this->tabs_)
-        {
-            if (tab->isVisible())
-            {
-                this->selectTab(tab, false);
-                break;
-            }
-        }
+        this->selectTab(this->selectedTab_ && !this->selectedTab_->isHidden()
+                            ? this->selectedTab_
+                            : firstMatch,
+                        false);
     }
 
     // remove duplicate spaces

@@ -160,6 +160,89 @@ TEST(ChannelViewTest, PrependingChatPreservesTheVisibleMessage)
     EXPECT_FALSE(bar.isAtBottom());
 }
 
+TEST(ChannelViewTest, JumpToLiveCanReturnToTheSameReadingSpot)
+{
+    MockApplication app;
+    QWidget surface;
+    surface.resize(380, 165);
+    ChannelView view(&surface, ChannelView::Context::None, 64);
+    view.resize(surface.size());
+    const auto source = std::make_shared<Channel>("reading", Channel::Type::None, 64);
+    view.setChannel(source);
+    for (int i = 0; i < 30; ++i)
+    {
+        MessageBuilder builder;
+        builder.appendOrEmplaceText(QStringLiteral("A wrapped test message ").repeated(6),
+                                    MessageColor::Text);
+        source->addMessage(builder.release(), MessageContext::Repost);
+    }
+    surface.show();
+    QApplication::processEvents();
+
+    auto &bar = view.getScrollBar();
+    ASSERT_GT(bar.getBottom() - bar.getMinimum(), 7.0);
+    bar.setDesiredValue(bar.getMinimum() + 6.5, false);
+    const auto saved = view.captureReadingAnchor();
+    ASSERT_TRUE(saved);
+    EXPECT_DOUBLE_EQ(saved->fraction, 0.5);
+
+    view.jumpToLiveForCommand();
+    ASSERT_TRUE(bar.isAtBottom());
+    view.jumpToLiveForCommand();
+    EXPECT_TRUE(view.hasReadingReturnPoint());
+    source->addMessage(makeSystemMessage(QStringLiteral("A newer message")),
+                       MessageContext::Repost);
+    QApplication::processEvents();
+
+    ASSERT_TRUE(view.returnToReadingSpot());
+    const auto restored = view.captureReadingAnchor();
+    ASSERT_TRUE(restored);
+    EXPECT_EQ(restored->message, saved->message);
+    EXPECT_DOUBLE_EQ(restored->fraction, saved->fraction);
+    EXPECT_FALSE(view.hasReadingReturnPoint());
+}
+
+TEST(ChannelViewTest, ReadingSpotExpiresSafelyAndStaysInItsOwnChat)
+{
+    MockApplication app;
+    QWidget surface;
+    surface.resize(365, 150);
+    ChannelView view(&surface, ChannelView::Context::None, 24);
+    view.resize(surface.size());
+    const auto source = std::make_shared<Channel>("first", Channel::Type::None, 24);
+    view.setChannel(source);
+    for (int i = 0; i < 24; ++i)
+    {
+        source->addMessage(makeSystemMessage(QStringLiteral("Older test message %1").arg(i)),
+                           MessageContext::Repost);
+    }
+    surface.show();
+    QApplication::processEvents();
+
+    auto &bar = view.getScrollBar();
+    ASSERT_GT(bar.getBottom() - bar.getMinimum(), 3.0);
+    bar.setDesiredValue(bar.getMinimum() + 2.5, false);
+    view.jumpToLiveForCommand();
+    ASSERT_TRUE(view.hasReadingReturnPoint());
+    for (int i = 0; i < 24; ++i)
+    {
+        source->addMessage(makeSystemMessage(QStringLiteral("Newer test message %1").arg(i)),
+                           MessageContext::Repost);
+    }
+    QApplication::processEvents();
+    const auto positionAfterEviction = bar.getDesiredValue();
+    EXPECT_FALSE(view.returnToReadingSpot());
+    EXPECT_FALSE(view.hasReadingReturnPoint());
+    EXPECT_DOUBLE_EQ(bar.getDesiredValue(), positionAfterEviction);
+
+    bar.setDesiredValue(bar.getMinimum() + 2.5, false);
+    view.jumpToLiveForCommand();
+    ASSERT_TRUE(view.hasReadingReturnPoint());
+    view.setChannel(std::make_shared<Channel>("second", Channel::Type::None, 24));
+    EXPECT_FALSE(view.hasReadingReturnPoint());
+    EXPECT_FALSE(view.returnToReadingSpot());
+}
+
 TEST(ChannelViewTest, ScrollSpeedDirectionAndSmoothingApplyImmediately)
 {
     MockApplication app;

@@ -61,6 +61,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
@@ -686,6 +687,78 @@ TEST(SplitInputTest, StatusLabelsReserveTextWidth)
     EXPECT_EQ(input.ui_.emoteButton->size(), emoteButtonSize);
 }
 
+TEST(SplitReadingSpotTest, ReturnActionWorksInNormalAndNarrowSplits)
+{
+    struct VisibleSplitApplication : MockApplication {
+        YouTubeChatServer *getYouTubeChatServer() override
+        {
+            return &this->youtube;
+        }
+        YouTubeChatServer youtube;
+    } app;
+    for (const auto width : {640, 320})
+    {
+        SCOPED_TRACE(width);
+        auto channel = std::make_shared<Channel>("reading", Channel::Type::Direct);
+        Split split(nullptr);
+        split.resize(width, 280);
+        split.setChannel(IndirectChannel(channel));
+        for (int i = 0; i < 32; ++i)
+        {
+            channel->addMessage(
+                makeSystemMessage(u"Reading spot sample %1"_s.arg(i)),
+                MessageContext::Repost);
+        }
+        split.show();
+        QCoreApplication::processEvents();
+        EXPECT_EQ(split.width(), width);
+        auto *header = split.findChild<SplitHeader *>();
+        ASSERT_NE(header, nullptr);
+        const auto buttons = header->findChildren<DrawnButton *>();
+        const auto menuButton = std::ranges::find_if(buttons, [](const auto *button) {
+            return button->accessibleName() == u"Split menu"_s;
+        });
+        ASSERT_NE(menuButton, buttons.end());
+        auto *button = *menuButton;
+        auto &view = split.getChannelView();
+        auto &scrollbar = view.getScrollBar();
+        ASSERT_GT(scrollbar.getBottom() - scrollbar.getMinimum(), 5.0);
+        scrollbar.setDesiredValue(scrollbar.getMinimum() + 4.5, false);
+        const auto saved = view.captureReadingAnchor();
+        ASSERT_TRUE(saved);
+        view.jumpToLiveForCommand();
+
+        const QPoint local{2, 2};
+        const auto global = button->mapToGlobal(local);
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global,
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(button, &press);
+        QCoreApplication::sendEvent(button, &release);
+        QCoreApplication::processEvents();
+        auto *menu = button->menu();
+        ASSERT_NE(menu, nullptr);
+        ASSERT_TRUE(menu->isVisible());
+        const auto actions = menu->actions();
+        const auto item = std::ranges::find_if(actions, [](const auto *action) {
+            return action->text() == u"Back to reading spot"_s;
+        });
+        ASSERT_NE(item, actions.end());
+        menu->setActiveAction(*item);
+        EXPECT_EQ(menu->activeAction(), *item);
+        EXPECT_TRUE(menu->actionGeometry(*item).isValid());
+        menu->close();
+        (*item)->trigger();
+
+        const auto restored = view.captureReadingAnchor();
+        ASSERT_TRUE(restored);
+        EXPECT_EQ(restored->message, saved->message);
+        EXPECT_DOUBLE_EQ(restored->fraction, saved->fraction);
+        EXPECT_FALSE(view.hasReadingReturnPoint());
+    }
+}
+
 TEST(MuggyRinoJourney, OpenReadOnlyChatAndJumpToLive)
 {
     struct VisibleChatApplication : ReopenChatApplication {
@@ -1245,4 +1318,102 @@ TEST(OpenChannelDialog, PasteFillsTheMatchingTabBeforeOpening)
     EXPECT_EQ((*target)->text(), QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
     EXPECT_FALSE(dialog.hasSeletedChannel());
     QApplication::clipboard()->clear();
+}
+
+TEST(OpenChannelDialog, KeyboardTabsKeepIncompleteSelectionsOpen)
+{
+    MockApplication app;
+    constexpr std::array cases{
+        std::pair{u"Twitch", u"Enter a channel name or paste a link."},
+        std::pair{u"Kick", u"Enter a channel name or paste a link."},
+        std::pair{u"YouTube", u"Enter a channel name or paste a link."},
+        std::pair{u"TikTok", u"Enter a TikTok handle or a profile or LIVE URL."},
+        std::pair{u"Multi", u"Add at least one channel to this split."},
+        std::pair{u"Activity", u"Pick a channel or choose All open chats."},
+    };
+    for (const auto &[platform, message] : cases)
+    {
+        const auto title = QString::fromUtf16(platform);
+        SCOPED_TRACE(title.toStdString());
+        SelectChannelDialog dialog;
+        dialog.setSelectedChannel(std::nullopt);
+        dialog.show();
+        const auto tabs = dialog.findChildren<Button *>();
+        const auto tab = std::ranges::find_if(tabs, [&](const auto *button) {
+            return button->accessibleName() == title;
+        });
+        ASSERT_NE(tab, tabs.end());
+        EXPECT_TRUE((*tab)->focusPolicy() & Qt::TabFocus);
+        QKeyEvent selectTab(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+        QCoreApplication::sendEvent(*tab, &selectTab);
+
+        auto *footer = dialog.findChild<QDialogButtonBox *>();
+        ASSERT_NE(footer, nullptr);
+        footer->button(QDialogButtonBox::Ok)->click();
+        EXPECT_TRUE(dialog.isVisible());
+        EXPECT_FALSE(dialog.hasSeletedChannel());
+        const auto labels = dialog.findChildren<QLabel *>();
+        const auto error = std::ranges::find_if(labels, [&](const auto *label) {
+            return label->isVisible() &&
+                   label->text() == QString::fromUtf16(message);
+        });
+        ASSERT_NE(error, labels.end());
+
+        if (title == u"Multi"_s)
+        {
+            const auto buttons = dialog.findChildren<QPushButton *>();
+            const auto remove = std::ranges::find_if(buttons, [](const auto *button) {
+                return button->isVisible() && button->text() == u"Remove"_s;
+            });
+            ASSERT_NE(remove, buttons.end());
+            EXPECT_FALSE((*remove)->isEnabled());
+        }
+        if (title == u"Activity"_s)
+        {
+            const auto boxes = dialog.findChildren<QCheckBox *>();
+            const auto all = std::ranges::find_if(boxes, [](const auto *box) {
+                return box->isVisible() && box->text() == u"All open chats"_s;
+            });
+            ASSERT_NE(all, boxes.end());
+            (*all)->click();
+            EXPECT_FALSE((*error)->isVisible());
+        }
+    }
+}
+
+TEST(SplitInputLayout, NarrowPlaceholderEllipsizesWithoutChangingMessageWrap)
+{
+    MockApplication app;
+    ResizingTextEdit field;
+    field.resize(125, 55);
+    field.show();
+    const auto full = u"Anonymous channel - read only"_s;
+    const auto originalWrap = field.lineWrapMode();
+    field.setSingleLinePlaceholderText(full);
+    QCoreApplication::processEvents();
+    ASSERT_NE(field.placeholderText(), full);
+    EXPECT_TRUE(field.placeholderText().endsWith(u'…'));
+    EXPECT_LE(field.fontMetrics().horizontalAdvance(field.placeholderText()),
+              field.viewport()->width());
+    EXPECT_EQ(field.lineWrapMode(), originalWrap);
+
+    field.resize(660, 55);
+    QCoreApplication::processEvents();
+    EXPECT_EQ(field.placeholderText(), full);
+    EXPECT_EQ(field.lineWrapMode(), originalWrap);
+}
+
+TEST(SplitInputLayout, AnonymousChannelSetsAccessiblePlaceholder)
+{
+    ReopenChatApplication app;
+    Split split(nullptr);
+    auto *field = split.getInput().findChild<QTextEdit *>();
+    ASSERT_NE(field, nullptr);
+    split.setChannel(
+        app.getTwitch()->getOrAddAnonymousChannel(u"fixture_room"_s));
+    EXPECT_EQ(field->accessibleDescription(), u"Anonymous channel - read only"_s);
+
+    app.settings.showInputPlaceholder = false;
+    EXPECT_TRUE(field->placeholderText().isEmpty());
+    EXPECT_TRUE(field->accessibleDescription().isEmpty());
 }

@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <string_view>
@@ -197,6 +198,8 @@ public:
 
     void saveSnapshot();
     void restoreSnapshot();
+    void updateSnapshotFor(
+        std::initializer_list<std::weak_ptr<pajlada::Settings::SettingData>> settings);
 
     QJsonObject registeredSettingsSnapshot() const;
 

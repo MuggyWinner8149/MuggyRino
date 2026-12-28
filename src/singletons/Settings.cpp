@@ -839,6 +839,49 @@ void Settings::restoreSnapshot()
     }
 }
 
+void Settings::updateSnapshotFor(
+    std::initializer_list<std::weak_ptr<pajlada::Settings::SettingData>> settings)
+{
+    if (!this->snapshot_)
+    {
+        return;
+    }
+
+    auto &snapshot = *this->snapshot_;
+    auto &allocator = snapshot.GetAllocator();
+    for (const auto &entry : settings)
+    {
+        const auto setting = entry.lock();
+        if (!setting)
+        {
+            continue;
+        }
+
+        const auto &path = setting->getPath();
+        const auto *value = setting->unmarshalJSON();
+        if (value == nullptr)
+        {
+            snapshot.RemoveMember(path.c_str());
+            this->snapshotUnsetPaths_.insert(path);
+            continue;
+        }
+
+        this->snapshotUnsetPaths_.erase(path);
+        const auto member = snapshot.FindMember(path.c_str());
+        if (member == snapshot.MemberEnd())
+        {
+            rapidjson::Value key(path.c_str(), allocator);
+            rapidjson::Value copy;
+            copy.CopyFrom(*value, allocator);
+            snapshot.AddMember(key.Move(), copy.Move(), allocator);
+        }
+        else
+        {
+            member->value.CopyFrom(*value, allocator);
+        }
+    }
+}
+
 QJsonObject Settings::registeredSettingsSnapshot() const
 {
     rapidjson::Document document(rapidjson::kObjectType);

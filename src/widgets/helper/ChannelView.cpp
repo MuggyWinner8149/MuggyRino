@@ -1896,14 +1896,22 @@ void ChannelView::initializeLayout()
     this->goToBottom_ = new LabelButton("More messages below", this);
     this->goToBottom_->setStyleSheet(
         "background-color: rgba(0,0,0,0.66); color: #FFF;");
+    if (this->context_ == Context::None)
+    {
+        this->goToBottom_->setToolTip(
+            u"Jump to live chat. Use Back to reading spot in the split menu to return."_s);
+    }
     this->goToBottom_->setVisible(false);
     this->updateGoToBottomFont();
     this->updateScrollWidgetGeometries();
 
     QObject::connect(this->goToBottom_, &Button::leftClicked, this, [this] {
-        QTimer::singleShot(180, this, [this] {
-            this->scrollToFollowedEdge(
-                getSettings()->enableSmoothScrollingNewMessages.getValue());
+        QTimer::singleShot(180, this, [this, channel = this->underlyingChannel_] {
+            if (this->underlyingChannel_ == channel)
+            {
+                this->jumpToLiveWithReturnPoint(
+                    getSettings()->enableSmoothScrollingNewMessages.getValue());
+            }
         });
     });
 }
@@ -2909,6 +2917,7 @@ void ChannelView::setVerticalOffset(int offset)
 void ChannelView::clearMessages()
 {
     this->setAutoModReviewSelectedKey({});
+    this->readingReturnPoint_.reset();
     this->recordingNotices_.clear();
     this->lastClearedMessage_.reset();
 
@@ -3584,6 +3593,7 @@ void ChannelView::setChannel(const ChannelPtr &underlyingChannel,
     if (sourceChanged)
     {
         this->unpause(PauseReason::CatchUp);
+        this->readingReturnPoint_.reset();
         /// Clear connections from the last channel
         this->channelConnections_.clear();
     }
@@ -5319,6 +5329,10 @@ void ChannelView::messageAddedAtStart(std::vector<MessagePtr> &messages)
 void ChannelView::messageReplaced(size_t hint, const MessagePtr &prev,
                                   const MessagePtr &replacement)
 {
+    if (this->readingReturnPoint_ && this->readingReturnPoint_->message == prev)
+    {
+        this->readingReturnPoint_->message = replacement;
+    }
     // "disconnected" gets replaced with "reconnected"
     if (replacement->isConnectionMessage() &&
         !this->connectionMessageTimer_.isActive())
@@ -6118,8 +6132,9 @@ std::optional<ChannelView::ReadingAnchor> ChannelView::captureReadingAnchor()
         return std::nullopt;
     }
     const auto relative = std::clamp(this->scrollBar_->getRelativeCurrentValue(),
-                                     qreal(0), static_cast<qreal>(snapshot.size() - 1));
-    const auto index = static_cast<size_t>(relative);
+                                      qreal(0), static_cast<qreal>(snapshot.size()));
+    const auto index =
+        std::min(static_cast<size_t>(relative), snapshot.size() - 1);
     return ReadingAnchor{snapshot[index]->getMessagePtr(),
                          relative - static_cast<qreal>(index)};
 }
@@ -6153,8 +6168,28 @@ bool ChannelView::restoreReadingAnchor(const ReadingAnchor &anchor)
 void ChannelView::jumpToLiveForCommand()
 {
     this->unpause(PauseReason::CatchUp);
+    this->jumpToLiveWithReturnPoint(false);
+}
+
+void ChannelView::jumpToLiveWithReturnPoint(bool animate)
+{
     this->flushAppendedMessageLayout();
-    this->scrollToFollowedEdge(false);
+    if (this->context_ == Context::None && !this->isAtFollowedEdge())
+    {
+        this->readingReturnPoint_ = this->captureReadingAnchor();
+    }
+    this->scrollToFollowedEdge(animate);
+}
+
+bool ChannelView::hasReadingReturnPoint() const
+{
+    return this->readingReturnPoint_.has_value();
+}
+
+bool ChannelView::returnToReadingSpot()
+{
+    const auto anchor = std::exchange(this->readingReturnPoint_, std::nullopt);
+    return anchor && this->restoreReadingAnchor(*anchor);
 }
 
 std::optional<SavedMessage> ChannelView::publicMessageForTools(
