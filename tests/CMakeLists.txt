@@ -13,6 +13,24 @@ if(BUILD_LOG_RECOVERY_TESTS)
     set_tests_properties(MuggyRino.ChatLogRecovery PROPERTIES TIMEOUT 25)
 endif()
 
+if(BUILD_ONBOARDING_TESTS)
+    add_executable(muggyrino-onboarding-test
+        src/main.cpp
+        src/Test.cpp
+        src/SplitInput.cpp
+        src/SetupPack.cpp
+        src/MuggyRinoUpdatesUi.cpp)
+    target_include_directories(muggyrino-onboarding-test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
+    target_link_libraries(muggyrino-onboarding-test PRIVATE chatterino-lib chatterino-mocks gtest gmock)
+    if(CHATTERINO_STATIC_QT_BUILD)
+        qt_import_plugins(muggyrino-onboarding-test INCLUDE_BY_TYPE
+            platforms Qt::QXcbIntegrationPlugin Qt::QMinimalIntegrationPlugin)
+    endif()
+    add_test(NAME MuggyRino.Onboarding COMMAND muggyrino-onboarding-test
+        --gtest_filter=MuggyRinoJourney.GettingStarted*:SetupPack.ForkChatPreview*:MuggyRinoUpdatesUi.MacPreviewReady*)
+    set_tests_properties(MuggyRino.Onboarding PROPERTIES TIMEOUT 40)
+endif()
+
 if(NOT BUILD_TESTS)
     return()
 endif()

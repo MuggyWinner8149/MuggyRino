@@ -417,10 +417,7 @@ void showSwitchFromFork(Window *window)
     layout->addWidget(buttons);
 
     QObject::connect(tabs, &QPushButton::clicked, dialog, [dialog, window] {
-        if (importForkChatTabs(window, dialog))
-        {
-            dialog->accept();
-        }
+        showForkChatImport(window, dialog);
     });
     QObject::connect(appearance, &QPushButton::clicked, dialog, [dialog] {
         dialog->accept();

@@ -14,6 +14,7 @@
 #include "util/Expected.hpp"
 #include "util/SetupPack.hpp"
 #include "widgets/helper/NotebookTab.hpp"
+#include "widgets/layout/FlowLayout.hpp"
 #include "widgets/Notebook.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
@@ -34,6 +35,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QLockFile>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -1065,75 +1068,300 @@ void showWorkspaceScenes(Window *window)
     }
 }
 
-bool importForkChatTabs(Window *window, QWidget *parent)
+namespace {
+
+QString importedTabTitle(const QJsonObject &tab)
 {
-    const QPointer<Window> target(window);
-    const auto folder = QFileDialog::getExistingDirectory(
-        parent, u"Choose another chat client’s profile folder"_s,
-        QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
-    if (folder.isEmpty() || !target)
+    if (auto title = tab.value("title"_L1).toString(); !title.isEmpty())
     {
-        return false;
+        return title;
     }
-    const auto imported = readForkChatTabs(folder);
-    if (!imported)
+    auto node = tab.value("splits2"_L1).toObject();
+    while (node.value("type"_L1).toString() != u"split")
     {
-        QMessageBox::warning(parent, u"Couldn’t read chat tabs"_s,
-                             imported.error());
-        return false;
+        const auto children = node.value("items"_L1).toArray();
+        if (children.isEmpty())
+        {
+            return u"Chat tab"_s;
+        }
+        node = children.first().toObject();
+    }
+    const auto source = node.value("data"_L1).toObject();
+    const auto channels = source.value("children"_L1).toArray();
+    const auto name = channels.isEmpty()
+                          ? source.value("name"_L1).toString()
+                          : channels.first().toObject().value("channel"_L1).toString();
+    return name.isEmpty() ? u"Chat tab"_s : name;
+}
+
+class ForkChatImportDialog final : public QDialog
+{
+public:
+    ForkChatImportDialog(Window *window, QDialog *parent)
+        : QDialog(parent)
+        , window_(window)
+    {
+        this->setObjectName(u"MuggyRinoReviewImportedTabs"_s);
+        this->setWindowTitle(u"Preview chat tabs"_s);
+        this->setAttribute(Qt::WA_DeleteOnClose);
+        this->setWindowModality(Qt::WindowModal);
+
+        auto *layout = new QVBoxLayout(this);
+        auto *help = new QLabel(
+            u"Choose an old profile folder or a saved window-layout.json file. Selected chats open in a separate MuggyRino window."_s,
+            this);
+        help->setWordWrap(true);
+        layout->addWidget(help);
+
+        this->path_ = new QLineEdit(this);
+        this->path_->setObjectName(u"forkChatLayoutPath"_s);
+        this->path_->setAccessibleName(u"Profile folder or layout file"_s);
+        this->path_->setPlaceholderText(u"Paste a profile folder or layout file path"_s);
+        layout->addWidget(this->path_);
+
+        auto *sourceActions = new FlowLayout(FlowLayout::Options{0, 6, 6});
+        layout->addLayout(sourceActions);
+        auto *folder = new QPushButton(u"Choose folder…"_s, this);
+        auto *file = new QPushButton(u"Choose file…"_s, this);
+        auto *load = new QPushButton(u"Preview"_s, this);
+        for (auto *button : {folder, file, load})
+        {
+            button->setAutoDefault(false);
+            sourceActions->addWidget(button);
+        }
+
+        this->sourceStatus_ = new QLabel(this);
+        this->sourceStatus_->setObjectName(u"forkChatSourceStatus"_s);
+        this->sourceStatus_->setTextFormat(Qt::PlainText);
+        this->sourceStatus_->setWordWrap(true);
+        this->sourceStatus_->hide();
+        layout->addWidget(this->sourceStatus_);
+
+        this->tabs_ = new QListWidget(this);
+        this->tabs_->setObjectName(u"forkChatTabs"_s);
+        this->tabs_->setAccessibleName(u"Compatible chat tabs"_s);
+        this->tabs_->setMinimumHeight(70);
+        layout->addWidget(this->tabs_, 2);
+        this->selection_ = new QPushButton(u"Select all"_s, this);
+        this->selection_->setAutoDefault(false);
+        this->selection_->setEnabled(false);
+        layout->addWidget(this->selection_, 0, Qt::AlignLeft);
+
+        this->preview_ = new QPlainTextEdit(this);
+        this->preview_->setAccessibleName(u"Selected tab preview"_s);
+        this->preview_->setPlaceholderText(u"Select a tab to review its rooms and splits."_s);
+        this->preview_->setReadOnly(true);
+        this->preview_->setMinimumHeight(56);
+        layout->addWidget(this->preview_, 1);
+
+        this->selectionStatus_ = new QLabel(this);
+        this->selectionStatus_->setTextFormat(Qt::PlainText);
+        this->selectionStatus_->setWordWrap(true);
+        this->selectionStatus_->hide();
+        layout->addWidget(this->selectionStatus_);
+        auto *actions = new QFormLayout;
+        actions->setRowWrapPolicy(QFormLayout::WrapLongRows);
+        actions->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        actions->setContentsMargins(0, 0, 0, 0);
+        auto *cancel = new QPushButton(u"Cancel"_s, this);
+        cancel->setDefault(true);
+        this->open_ = new QPushButton(u"Open tabs"_s, this);
+        this->open_->setAutoDefault(false);
+        this->open_->setObjectName(u"forkChatOpenSelected"_s);
+        this->open_->setEnabled(false);
+        auto *openRow = new QHBoxLayout;
+        openRow->addStretch();
+        openRow->addWidget(this->open_);
+        actions->addRow(cancel, openRow);
+        layout->addLayout(actions);
+
+        QObject::connect(this->path_, &QLineEdit::textChanged, this,
+                         [this] { this->clearPreview(); });
+        QObject::connect(this->path_, &QLineEdit::returnPressed, this,
+                         [this] { this->loadPreview(); });
+        QObject::connect(folder, &QPushButton::clicked, this,
+                         [this] { this->browse(QFileDialog::Directory); });
+        QObject::connect(file, &QPushButton::clicked, this,
+                         [this] { this->browse(QFileDialog::ExistingFile); });
+        QObject::connect(load, &QPushButton::clicked, this,
+                         [this] { this->loadPreview(); });
+        QObject::connect(this->tabs_, &QListWidget::itemChanged, this,
+                         [this] { this->updateSelection(); });
+        QObject::connect(this->tabs_, &QListWidget::currentItemChanged, this,
+                         [this](QListWidgetItem *item) {
+            this->preview_->setPlainText(item ? describeLayout(
+                {{"tabs"_L1, QJsonArray{item->data(Qt::UserRole).toJsonObject()}}},
+                {}, false) : QString{});
+        });
+        QObject::connect(this->selection_, &QPushButton::clicked, this, [this] {
+            this->setAllChecked(this->checkedTabs().isEmpty());
+        });
+        QObject::connect(cancel, &QPushButton::clicked, this,
+                         &QDialog::reject);
+        QObject::connect(this->open_, &QPushButton::clicked, this,
+                         [this] { this->openSelectedTabs(); });
+        this->resize(515, 470);
     }
 
-    QDialog review(parent);
-    review.setObjectName(u"MuggyRinoReviewImportedTabs"_s);
-    review.setWindowTitle(u"Review chat tabs"_s);
-    auto *layout = new QVBoxLayout(&review);
-    auto *help = new QLabel(
-        u"Review the tabs from your old main window. They’ll open in a separate MuggyRino window."_s,
-        &review);
-    help->setWordWrap(true);
-    layout->addWidget(help);
-    QStringList notices;
-    if (imported->skippedTabs > 0)
+private:
+    void browse(QFileDialog::FileMode mode)
     {
-        notices.append(imported->skippedTabs == 1
-                           ? u"Skipped one empty or unsupported tab."_s
-                           : u"Skipped %1 empty or unsupported tabs."_s.arg(imported->skippedTabs));
-    }
-    if (imported->skippedPanes)
-    {
-        notices.append(u"Some panes in the listed tabs were skipped."_s);
-    }
-    if (!notices.isEmpty())
-    {
-        auto *status = new QLabel(notices.join(u' '), &review);
-        status->setWordWrap(true);
-        layout->addWidget(status);
-    }
-    auto *preview = new QPlainTextEdit(
-        describeLayout(imported->layout, {}, false), &review);
-    preview->setAccessibleName(u"Imported chat tab preview"_s);
-    preview->setReadOnly(true);
-    layout->addWidget(preview, 1);
-
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &review);
-    auto *open = buttons->addButton(u"Open in a new window"_s,
-                                    QDialogButtonBox::AcceptRole);
-    buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
-    QObject::connect(open, &QPushButton::clicked, &review, &QDialog::accept);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &review,
-                     &QDialog::reject);
-    layout->addWidget(buttons);
-    review.resize(490, 365);
-    if (review.exec() != QDialog::Accepted || !target)
-    {
-        return false;
+        const auto start = QStandardPaths::writableLocation(
+            QStandardPaths::GenericDataLocation);
+        auto *picker = new QFileDialog(
+            this, mode == QFileDialog::Directory ? u"Choose a profile folder"_s
+                                                  : u"Choose a saved chat layout"_s,
+            start);
+        picker->setObjectName(u"forkChatSourcePicker"_s);
+        picker->setAttribute(Qt::WA_DeleteOnClose);
+        picker->setWindowModality(Qt::WindowModal);
+        picker->setFileMode(mode);
+        if (mode == QFileDialog::Directory)
+        {
+            picker->setOption(QFileDialog::ShowDirsOnly);
+        }
+        else
+        {
+            picker->setNameFilter(u"Chat layouts (*.json)"_s);
+        }
+        QObject::connect(picker, &QFileDialog::accepted, this, [this, picker] {
+            const auto selected = picker->selectedFiles().value(0);
+            if (!selected.isEmpty())
+            {
+                this->path_->setText(selected);
+                this->loadPreview();
+            }
+        });
+        picker->show();
     }
 
-    auto &opened = getApp()->getWindows()->openWorkspaceScene(
-        decodeLayout(imported->layout), {});
-    opened.resize(target->size());
-    activate(opened);
-    return true;
+    void clearPreview()
+    {
+        this->tabs_->clear();
+        this->preview_->clear();
+        this->sourceStatus_->hide();
+        this->updateSelection();
+    }
+
+    void loadPreview()
+    {
+        this->clearPreview();
+        const auto imported = readForkChatTabs(this->path_->text());
+        if (!imported)
+        {
+            this->sourceStatus_->setText(imported.error());
+            this->sourceStatus_->show();
+            return;
+        }
+
+        {
+            const QSignalBlocker blocked(this->tabs_);
+            for (const auto &window : imported->windows)
+            {
+                for (const auto &value : window.tabs)
+                {
+                    auto tab = value.toObject();
+                    const auto title = importedTabTitle(tab);
+                    tab.insert("previewTitle"_L1, title);
+                    const auto text = u"%1 · %2"_s.arg(window.label, title);
+                    auto *item = new QListWidgetItem(text, this->tabs_);
+                    item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled |
+                                   Qt::ItemIsUserCheckable);
+                    item->setToolTip(text.toHtmlEscaped());
+                    item->setData(Qt::UserRole, tab);
+                    item->setCheckState(Qt::Checked);
+                }
+            }
+        }
+        QStringList notices{
+            u"Found %1 compatible chat tabs."_s.arg(this->tabs_->count())};
+        if (imported->skippedTabs > 0)
+        {
+            notices.append(imported->skippedTabs == 1
+                               ? u"Skipped one empty or unsupported tab."_s
+                               : u"Skipped %1 empty or unsupported tabs."_s.arg(imported->skippedTabs));
+        }
+        if (imported->skippedPanes)
+        {
+            notices.append(u"Some panes in the listed tabs were skipped."_s);
+        }
+        this->sourceStatus_->setText(notices.join(u' '));
+        this->sourceStatus_->show();
+        this->tabs_->setCurrentRow(0);
+        this->updateSelection();
+    }
+
+    void setAllChecked(bool checked)
+    {
+        {
+            const QSignalBlocker blocked(this->tabs_);
+            for (int i = 0; i < this->tabs_->count(); ++i)
+            {
+                this->tabs_->item(i)->setCheckState(checked ? Qt::Checked
+                                                           : Qt::Unchecked);
+            }
+        }
+        this->updateSelection();
+    }
+
+    QJsonArray checkedTabs() const
+    {
+        QJsonArray selected;
+        for (int i = 0; i < this->tabs_->count(); ++i)
+        {
+            const auto *item = this->tabs_->item(i);
+            if (item->checkState() == Qt::Checked)
+            {
+                selected.append(item->data(Qt::UserRole).toJsonObject());
+            }
+        }
+        return selected;
+    }
+
+    void updateSelection()
+    {
+        auto selected = this->checkedTabs();
+        this->selection_->setEnabled(this->tabs_->count() > 0);
+        this->selection_->setText(selected.isEmpty() ? u"Select all"_s
+                                                     : u"Clear selection"_s);
+        const auto layout = forkChatSelection(std::move(selected));
+        this->layout_ = layout ? *layout : QJsonObject{};
+        this->open_->setEnabled(layout.has_value());
+        this->selectionStatus_->setText(layout ? QString{} : layout.error());
+        this->selectionStatus_->setVisible(!layout && this->tabs_->count() > 0);
+    }
+
+    void openSelectedTabs()
+    {
+        if (!this->window_ || this->layout_.isEmpty())
+        {
+            return;
+        }
+        auto &opened = getApp()->getWindows()->openWorkspaceScene(
+            decodeLayout(this->layout_), {});
+        opened.resize(this->window_->size());
+        this->accept();
+        activate(opened);
+    }
+
+    QPointer<Window> window_;
+    QLineEdit *path_{};
+    QListWidget *tabs_{};
+    QPlainTextEdit *preview_{};
+    QLabel *sourceStatus_{};
+    QLabel *selectionStatus_{};
+    QPushButton *selection_{};
+    QPushButton *open_{};
+    QJsonObject layout_;
+};
+
+}  // namespace
+
+void showForkChatImport(Window *window, QDialog *parent)
+{
+    auto *dialog = new ForkChatImportDialog(window, parent);
+    QObject::connect(dialog, &QDialog::accepted, parent, &QDialog::accept);
+    dialog->show();
 }
 
 namespace {

@@ -58,12 +58,14 @@
 #include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
@@ -71,6 +73,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QString>
+#include <QTemporaryDir>
 #include <QToolButton>
 #include <QTimer>
 #include <QWidgetAction>
@@ -805,6 +808,126 @@ TEST(MuggyRinoJourney, GettingStartedReopensAndRoutesForkUsers)
     sample->click();
     EXPECT_NE(findDialog(u"MuggyRinoTestDrive"_s), nullptr);
     EXPECT_EQ(window.getNotebook().getPageCount(), originalTabs);
+}
+
+TEST(MuggyRinoJourney, GettingStartedSelectsTabsAfterCancelingThePicker)
+{
+    struct VisibleImportApplication : ReopenChatApplication {
+        YouTubeChatServer *getYouTubeChatServer() override
+        {
+            return &this->youtube;
+        }
+        YouTubeChatServer youtube;
+    } app;
+    app.args.dontLoadMainWindow = true;
+    app.args.dontSaveSettings = true;
+    app.windowManager.initialize();
+    auto &window = app.windowManager.getMainWindow();
+    const auto closeWindows = qScopeGuard([&] {
+        while (app.windowManager.windows().size() > 1)
+        {
+            delete app.windowManager.windows().back();
+        }
+        delete &window;
+    });
+    auto *existing = window.getNotebook().getSelectedPage();
+    ASSERT_NE(existing, nullptr);
+    QTemporaryDir folder;
+    ASSERT_TRUE(folder.isValid());
+    QFile file(folder.filePath(u"window-layout.json"_s));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_GT(file.write(R"({"windows":[
+        {"type":"main","tabs":[{"title":"Main chat","splits2":{"type":"split",
+            "data":{"type":"twitch","name":"fixture_main","anonymous":true}}}]},
+        {"type":"popup","tabs":[{"title":"Pop-out chat","splits2":{"type":"split",
+            "data":{"type":"twitch","name":"fixture_popup","anonymous":true}}}]}
+    ]})"), 0);
+    file.close();
+
+    const auto press = [](QDialog *dialog, const QString &text) {
+        const auto buttons = dialog->findChildren<QPushButton *>();
+        const auto found = std::ranges::find_if(buttons, [&text](auto *button) {
+            return button->text() == text;
+        });
+        if (found != buttons.end())
+        {
+            (*found)->click();
+            return true;
+        }
+        return false;
+    };
+    showMuggyRinoWelcome(&window);
+    auto *welcome = window.findChild<QDialog *>(u"MuggyRinoWelcome"_s);
+    ASSERT_NE(welcome, nullptr);
+    ASSERT_TRUE(press(welcome, u"Switch from another fork…"_s));
+    auto *move = window.findChild<QDialog *>(u"MuggyRinoSwitchFromFork"_s);
+    ASSERT_NE(move, nullptr);
+    ASSERT_TRUE(press(move, u"Preview chat tabs…"_s));
+    auto *preview = move->findChild<QDialog *>(u"MuggyRinoReviewImportedTabs"_s);
+    ASSERT_NE(preview, nullptr);
+
+    const bool originalPickerMode =
+        QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const auto restorePickerMode = qScopeGuard([originalPickerMode] {
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, originalPickerMode);
+    });
+    ASSERT_TRUE(press(preview, u"Choose folder…"_s));
+    auto *picker = preview->findChild<QFileDialog *>(u"forkChatSourcePicker"_s);
+    ASSERT_NE(picker, nullptr);
+    picker->reject();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    EXPECT_TRUE(preview->isVisible());
+
+    auto *path = preview->findChild<QLineEdit *>(u"forkChatLayoutPath"_s);
+    auto *tabs = preview->findChild<QListWidget *>(u"forkChatTabs"_s);
+    auto *open = preview->findChild<QPushButton *>(u"forkChatOpenSelected"_s);
+    ASSERT_NE(path, nullptr);
+    ASSERT_NE(tabs, nullptr);
+    ASSERT_NE(open, nullptr);
+    path->setText(folder.filePath(u"missing.json"_s));
+    ASSERT_TRUE(press(preview, u"Preview"_s));
+    EXPECT_FALSE(open->isEnabled());
+    ASSERT_TRUE(press(preview, u"Choose file…"_s));
+    picker = preview->findChild<QFileDialog *>(u"forkChatSourcePicker"_s);
+    ASSERT_NE(picker, nullptr);
+    picker->setDirectory(folder.path());
+    auto *fileName = picker->findChild<QLineEdit *>(u"fileNameEdit"_s);
+    ASSERT_NE(fileName, nullptr);
+    fileName->setText(u"window-layout.json"_s);
+    QCoreApplication::processEvents();
+    ASSERT_EQ(picker->selectedFiles(), QStringList{file.fileName()});
+    static_cast<QDialog *>(picker)->accept();
+    QCoreApplication::processEvents();
+    ASSERT_EQ(tabs->count(), 2);
+    EXPECT_TRUE(tabs->item(0)->text().contains(u"Main chat"));
+    EXPECT_TRUE(tabs->item(1)->text().contains(u"Pop-out chat"));
+
+    auto font = preview->font();
+    font.setPointSize(16);
+    preview->setFont(font);
+    preview->resize(385, 455);
+    QCoreApplication::processEvents();
+    EXPECT_LE(preview->width(), 405);
+    EXPECT_TRUE(preview->rect().contains(
+        QRect(open->mapTo(preview, QPoint{}), open->size())));
+    tabs->item(0)->setCheckState(Qt::Unchecked);
+    ASSERT_TRUE(open->isEnabled());
+    open->click();
+    ASSERT_EQ(app.windowManager.windows().size(), 2);
+    EXPECT_EQ(window.getNotebook().getPageCount(), 1);
+    EXPECT_EQ(window.getNotebook().getSelectedPage(), existing);
+    auto &opened = *app.windowManager.windows().back();
+    EXPECT_EQ(opened.getNotebook().getPageCount(), 1);
+    auto *page = opened.getNotebook().getSelectedPage();
+    ASSERT_NE(page, nullptr);
+    const auto splits = page->getSplits();
+    ASSERT_EQ(splits.size(), 1);
+    auto *split = splits.front();
+    const auto channel = std::dynamic_pointer_cast<TwitchChannel>(split->getChannel());
+    ASSERT_NE(channel, nullptr);
+    EXPECT_EQ(channel->getName(), u"fixture_popup"_s);
+    EXPECT_TRUE(channel->isAnonymous());
 }
 
 TEST(MuggyRinoJourney, OpenReadOnlyChatAndJumpToLive)

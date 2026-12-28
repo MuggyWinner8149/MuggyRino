@@ -32,6 +32,7 @@ constexpr int MAX_PACK_ITEMS = 100;
 constexpr int MAX_THEME_BYTES = 256 * 1024;
 constexpr int MAX_DEPTH = 24;
 constexpr int MAX_SCENE_NODES = 256;
+constexpr qsizetype MAX_IMPORT_TABS = 512;
 constexpr int OMIT_WALLPAPER = 1;
 constexpr int OMIT_FILTERS = 2;
 constexpr int OMIT_ICONS = 4;
@@ -727,107 +728,149 @@ ExpectedStr<SetupPackContents> readSetupPack(const QString &path)
     return result;
 }
 
-ExpectedStr<ImportedChatTabs> readForkChatTabs(const QString &profileFolder)
+ExpectedStr<ImportedChatTabs> readForkChatTabs(const QString &sourcePath)
 {
-    const QFileInfo folder(profileFolder);
-    const auto canonical = folder.canonicalFilePath();
-    if (!folder.isDir() || folder.isSymLink() || canonical.isEmpty())
+    auto input = sourcePath.trimmed();
+    if (input.size() >= 2 && input.startsWith(u'"') && input.endsWith(u'"'))
     {
-        return makeUnexpected(u"Choose the client’s profile or Settings folder."_s);
+        input = input.sliced(1, input.size() - 2);
     }
-    const QDir root(canonical);
-    const QFileInfo settingsFolder(root.filePath(u"Settings"_s));
-    auto path = root.filePath(u"window-layout.json"_s);
-    if (settingsFolder.isDir() && !settingsFolder.isSymLink())
+    if (input.startsWith(u"~/"))
     {
-        const auto nested =
-            QDir(settingsFolder.absoluteFilePath()).filePath(u"window-layout.json"_s);
-        if (QFileInfo::exists(nested))
+        input.replace(0, 1, QDir::homePath());
+    }
+    const QFileInfo source(input);
+    if (input.isEmpty() || source.isSymLink() || !source.exists())
+    {
+        return makeUnexpected(u"Choose a profile folder or a saved chat layout file."_s);
+    }
+    auto path = source.absoluteFilePath();
+    if (source.isDir())
+    {
+        const QDir root(source.canonicalFilePath());
+        const QFileInfo settingsFolder(root.filePath(u"Settings"_s));
+        path = root.filePath(u"window-layout.json"_s);
+        if (settingsFolder.isDir() && !settingsFolder.isSymLink())
         {
-            path = nested;
+            const auto nested = QDir(settingsFolder.absoluteFilePath())
+                                    .filePath(u"window-layout.json"_s);
+            if (QFileInfo::exists(nested))
+            {
+                path = nested;
+            }
         }
-    }
-    if (!QFileInfo::exists(path))
-    {
-        return makeUnexpected(
-            u"Choose the profile or Settings folder containing window-layout.json."_s);
+        if (!QFileInfo::exists(path))
+        {
+            return makeUnexpected(
+                u"Choose the profile or Settings folder containing window-layout.json."_s);
+        }
     }
     const auto layout = readObject(path, MAX_PACK_BYTES);
     if (!layout)
     {
         return makeUnexpected(layout.error());
     }
-    const auto windows = layout->value("windows"_L1).toArray();
+    auto windows = layout->value("windows"_L1).toArray();
+    if (windows.isEmpty() && layout->value("tabs"_L1).isArray())
+    {
+        windows.append(*layout);
+    }
     if (windows.isEmpty())
     {
         return makeUnexpected(u"No saved chat windows were found in this layout."_s);
     }
-    auto main = windows.first().toObject();
-    for (const auto &value : windows)
+    ImportedChatTabs imported;
+    qsizetype tabCount = 0;
+    qsizetype windowNumber = 0;
+    for (const auto &windowValue : windows)
     {
-        const auto window = value.toObject();
-        if (window.value("type"_L1).toString() == u"main")
+        ++windowNumber;
+        const auto window = windowValue.toObject();
+        const auto tabs = window.value("tabs"_L1).toArray();
+        tabCount += tabs.size();
+        if (tabCount > MAX_IMPORT_TABS)
         {
-            main = window;
+            return makeUnexpected(u"Choose a layout with up to 512 saved tabs."_s);
+        }
+        const bool main = window.value("type"_L1).toString() == u"main";
+        ImportedChatWindow group{
+            main ? u"Main window"_s : u"Saved window %1"_s.arg(windowNumber),
+            {}};
+        for (const auto &tabValue : tabs)
+        {
+            const auto tab = tabValue.toObject();
+            bool skippedInTab = false;
+            int nodes = 0;
+            const auto splits = importedChatNode(
+                tab.value("splits2"_L1).toObject(), 0, nodes, skippedInTab);
+            if (!splits || nodes > MAX_SCENE_NODES)
+            {
+                ++imported.skippedTabs;
+                continue;
+            }
+            QJsonObject safeTab{{"splits2"_L1, *splits}};
+            if (const auto title =
+                    safeDisplayText(tab.value("title"_L1).toString(), 200);
+                !title.isEmpty())
+            {
+                safeTab.insert("title"_L1, title);
+            }
+            copyColor(safeTab, tab, "tabColor"_L1);
+            copyBooleans(safeTab, tab, {"selected"_L1});
+            if (!validateWorkspaceSceneLayout({{"tabs"_L1, QJsonArray{safeTab}}}))
+            {
+                ++imported.skippedTabs;
+                continue;
+            }
+            imported.skippedPanes |= skippedInTab;
+            group.tabs.append(safeTab);
+        }
+        if (!group.tabs.isEmpty())
+        {
+            if (main)
+            {
+                imported.windows.insert(imported.windows.begin(), std::move(group));
+            }
+            else
+            {
+                imported.windows.push_back(std::move(group));
+            }
+        }
+    }
+    if (imported.windows.empty())
+    {
+        return makeUnexpected(u"No compatible public chat tabs were found."_s);
+    }
+    return imported;
+}
+
+ExpectedStr<QJsonObject> forkChatSelection(QJsonArray tabs)
+{
+    if (tabs.isEmpty())
+    {
+        return makeUnexpected(u"Select the chat tabs you want to open."_s);
+    }
+    qsizetype active = 0;
+    for (qsizetype i = 0; i < tabs.size(); ++i)
+    {
+        if (tabs[i].toObject().value("selected"_L1).toBool())
+        {
+            active = i;
             break;
         }
     }
-    const auto tabs = main.value("tabs"_L1).toArray();
-    if (tabs.size() > 64)
+    for (qsizetype i = 0; i < tabs.size(); ++i)
     {
-        return makeUnexpected(u"Choose a layout with up to 64 tabs in its main window."_s);
+        auto tab = tabs[i].toObject();
+        tab.insert("selected"_L1, i == active);
+        tabs.replace(i, tab);
     }
-
-    ImportedChatTabs imported;
-    QJsonArray safeTabs;
-    bool selected = false;
-    int nodes = 0;
-    for (const auto &value : tabs)
+    QJsonObject layout{{"tabs"_L1, std::move(tabs)}};
+    if (!validateWorkspaceSceneLayout(layout))
     {
-        const auto tab = value.toObject();
-        bool skippedInTab = false;
-        const auto splits = importedChatNode(tab.value("splits2"_L1).toObject(),
-                                             0, nodes, skippedInTab);
-        if (nodes > MAX_SCENE_NODES)
-        {
-            return makeUnexpected(u"This workspace has too many splits to preview."_s);
-        }
-        if (!splits)
-        {
-            ++imported.skippedTabs;
-            continue;
-        }
-        imported.skippedPanes |= skippedInTab;
-        QJsonObject safeTab{{"splits2"_L1, *splits}};
-        if (const auto title = safeDisplayText(tab.value("title"_L1).toString(), 200);
-            !title.isEmpty())
-        {
-            safeTab.insert("title"_L1, title);
-        }
-        copyColor(safeTab, tab, "tabColor"_L1);
-        if (!selected && tab.value("selected"_L1).toBool())
-        {
-            safeTab.insert("selected"_L1, true);
-            selected = true;
-        }
-        safeTabs.append(safeTab);
+        return makeUnexpected(u"Select fewer tabs to fit in one MuggyRino window."_s);
     }
-    if (safeTabs.isEmpty())
-    {
-        return makeUnexpected(u"No compatible public chat tabs were found in the main window."_s);
-    }
-    if (!selected)
-    {
-        auto first = safeTabs.first().toObject();
-        first.insert("selected"_L1, true);
-        safeTabs.replace(0, first);
-    }
-    imported.layout.insert("tabs"_L1, safeTabs);
-    if (!validateWorkspaceSceneLayout(imported.layout))
-    {
-        return makeUnexpected(u"This workspace is too large to preview safely."_s);
-    }
-    return imported;
+    return layout;
 }
 
 ExpectedStr<void> writeSetupPack(const QString &path,

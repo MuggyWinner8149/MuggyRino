@@ -44,7 +44,7 @@ QJsonObject setupScene()
 
 }  // namespace
 
-TEST(SetupPack, ForkChatPreviewKeepsPublicSplitsInTheSavedMainWindow)
+TEST(SetupPack, ForkChatPreviewKeepsPublicSplitsAcrossSavedWindows)
 {
     QTemporaryDir folder;
     ASSERT_TRUE(folder.isValid());
@@ -84,7 +84,10 @@ TEST(SetupPack, ForkChatPreviewKeepsPublicSplitsInTheSavedMainWindow)
     ASSERT_TRUE(preview) << preview.error().toStdString();
     EXPECT_EQ(preview->skippedTabs, 1);
     EXPECT_TRUE(preview->skippedPanes);
-    const auto tabs = preview->layout.value("tabs"_L1).toArray();
+    ASSERT_EQ(preview->windows.size(), 2);
+    EXPECT_EQ(preview->windows.front().label, u"Main window"_s);
+    EXPECT_EQ(preview->windows.back().label, u"Saved window 1"_s);
+    const auto &tabs = preview->windows.front().tabs;
     ASSERT_EQ(tabs.size(), 2);
     EXPECT_EQ(tabs.first().toObject().value("title"_L1).toString(), u"Old channels"_s);
     EXPECT_TRUE(tabs.last().toObject().value("selected"_L1).toBool());
@@ -96,7 +99,13 @@ TEST(SetupPack, ForkChatPreviewKeepsPublicSplitsInTheSavedMainWindow)
     const auto source = rooms.first().toObject().value("data"_L1).toObject();
     EXPECT_EQ(source.value("name"_L1).toString(), u"fixture_room"_s);
     EXPECT_TRUE(source.value("anonymous"_L1).toBool());
-    const auto sanitized = QJsonDocument(preview->layout).toJson();
+    const auto selected = forkChatSelection(
+        QJsonArray{tabs.first(), tabs.last(), preview->windows.back().tabs.first()});
+    ASSERT_TRUE(selected);
+    const auto openedTabs = selected->value("tabs"_L1).toArray();
+    EXPECT_TRUE(openedTabs[1].toObject().value("selected"_L1).toBool());
+    EXPECT_FALSE(openedTabs[2].toObject().value("selected"_L1).toBool());
+    const auto sanitized = QJsonDocument(*selected).toJson();
     EXPECT_FALSE(sanitized.contains("FAKE_PRIVATE_ACCOUNT"));
     EXPECT_FALSE(sanitized.contains("foreign-filter"));
     EXPECT_FALSE(sanitized.contains("moderationMode"));
@@ -104,7 +113,10 @@ TEST(SetupPack, ForkChatPreviewKeepsPublicSplitsInTheSavedMainWindow)
 
     const auto direct = readForkChatTabs(folder.filePath(u"Settings"_s));
     ASSERT_TRUE(direct);
-    EXPECT_EQ(direct->layout, preview->layout);
+    EXPECT_EQ(direct->windows.front().tabs, tabs);
+    const auto filePreview = readForkChatTabs(u"\"%1\""_s.arg(file.fileName()));
+    ASSERT_TRUE(filePreview);
+    EXPECT_EQ(filePreview->windows.back().tabs, preview->windows.back().tabs);
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
     EXPECT_EQ(file.readAll(), bytes);
 }
@@ -114,6 +126,7 @@ TEST(SetupPack, ForkChatPreviewReportsMissingOrUnsupportedLayouts)
     QTemporaryDir folder;
     ASSERT_TRUE(folder.isValid());
     EXPECT_FALSE(readForkChatTabs(folder.path()));
+    EXPECT_FALSE(readForkChatTabs(u"\""_s));
 
     QFile layout(folder.filePath(u"window-layout.json"_s));
     ASSERT_TRUE(layout.open(QIODevice::WriteOnly));
@@ -127,6 +140,35 @@ TEST(SetupPack, ForkChatPreviewReportsMissingOrUnsupportedLayouts)
     }]}]})"), 0);
     layout.close();
     EXPECT_FALSE(readForkChatTabs(folder.path()));
+}
+
+TEST(SetupPack, ForkChatPreviewLetsLargeLayoutsOpenInBatches)
+{
+    QTemporaryDir folder;
+    ASSERT_TRUE(folder.isValid());
+    const auto tab =
+        setupScene().value("tabs"_L1).toArray().first().toObject();
+    QJsonArray tabs;
+    for (int i = 0; i < 65; ++i)
+    {
+        tabs.append(tab);
+    }
+    const auto bytes = QJsonDocument(QJsonObject{{"tabs"_L1, tabs}}).toJson();
+    QFile file(folder.filePath(u"saved-window.json"_s));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(file.write(bytes), bytes.size());
+    file.close();
+
+    const auto preview = readForkChatTabs(file.fileName());
+    ASSERT_TRUE(preview);
+    ASSERT_EQ(preview->windows.size(), 1);
+    EXPECT_EQ(preview->windows.front().tabs.size(), 65);
+    EXPECT_FALSE(forkChatSelection(preview->windows.front().tabs));
+    const auto selection =
+        forkChatSelection(QJsonArray{preview->windows.front().tabs.last()});
+    ASSERT_TRUE(selection);
+    EXPECT_TRUE(selection->value("tabs"_L1).toArray().first().toObject()
+                    .value("selected"_L1).toBool());
 }
 
 TEST(SetupPack, RoundtripKeepsPortableDataAndNeverOverwrites)

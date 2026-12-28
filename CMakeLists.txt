@@ -21,6 +21,7 @@ endif()
 option(BUILD_APP "Build Chatterino" ON)
 option(BUILD_TESTS "Build the tests for Chatterino" OFF)
 option(BUILD_LOG_RECOVERY_TESTS "Build the focused chat log recovery checks" OFF)
+option(BUILD_ONBOARDING_TESTS "Build the focused MuggyRino onboarding checks" OFF)
 option(BUILD_BENCHMARKS "Build the benchmarks for Chatterino" OFF)
 option(USE_SYSTEM_PAJLADA_SETTINGS "Use system pajlada settings library" OFF)
 option(USE_SYSTEM_LIBCOMMUNI "Use system communi library" OFF)
@@ -114,7 +115,7 @@ if(BUILD_BENCHMARKS)
 endif()
 
 project(chatterino
-    VERSION 1.0.37
+    VERSION 1.0.38
     DESCRIPTION "MuggyRino chat client"
     HOMEPAGE_URL "https://moltorino.com/"
 )
@@ -350,7 +351,7 @@ else()
     add_subdirectory("${LIBCOMMUNI_ROOT_LIB_FOLDER}" EXCLUDE_FROM_ALL)
 endif()
 
-if(BUILD_TESTS OR BUILD_LOG_RECOVERY_TESTS)
+if(BUILD_TESTS OR BUILD_LOG_RECOVERY_TESTS OR BUILD_ONBOARDING_TESTS)
     include(GoogleTest)
 
     # For MSVC: Prevent overriding the parent project's compiler/linker settings
@@ -451,11 +452,11 @@ include(cmake/resources/generate_resources.cmake)
 
 add_subdirectory(src)
 
-if(BUILD_TESTS OR BUILD_BENCHMARKS)
+if(BUILD_TESTS OR BUILD_BENCHMARKS OR BUILD_ONBOARDING_TESTS)
     add_subdirectory(mocks)
 endif()
 
-if(BUILD_TESTS OR BUILD_LOG_RECOVERY_TESTS)
+if(BUILD_TESTS OR BUILD_LOG_RECOVERY_TESTS OR BUILD_ONBOARDING_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()

@@ -5,6 +5,7 @@
 
 #include "util/Expected.hpp"
 
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QStringList>
 
@@ -41,13 +42,19 @@ struct SetupPackDestination {
     bool operator==(const SetupPackDestination &) const = default;
 };
 
+struct ImportedChatWindow {
+    QString label;
+    QJsonArray tabs;
+};
+
 struct ImportedChatTabs {
-    QJsonObject layout;
+    std::vector<ImportedChatWindow> windows;
     qsizetype skippedTabs = 0;
     bool skippedPanes = false;
 };
 
-ExpectedStr<ImportedChatTabs> readForkChatTabs(const QString &profileFolder);
+ExpectedStr<ImportedChatTabs> readForkChatTabs(const QString &sourcePath);
+ExpectedStr<QJsonObject> forkChatSelection(QJsonArray tabs);
 
 QString setupPackKindLabel(SetupPackKind kind);
 QString setupPackItemSummary(const SetupPackItem &item);

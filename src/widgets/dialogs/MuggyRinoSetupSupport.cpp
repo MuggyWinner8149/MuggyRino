@@ -20,6 +20,7 @@
 #include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileInfo>
 #include <QLabel>
 #include <QPushButton>
@@ -114,20 +115,39 @@ void showMuggyRinoInstallHelp(QWidget *parent)
     });
 
 #ifdef Q_OS_MACOS
-    const auto bundlePath = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
-    if (bundlePath.startsWith(u"/Volumes/") || bundlePath.contains(u"/AppTranslocation/"))
+    const auto executablePath =
+        QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+    const auto candidateBundle =
+        QDir(QCoreApplication::applicationDirPath() + u"/../.."_s).canonicalPath();
+    const auto bundlePath = candidateBundle.endsWith(u".app")
+                                ? candidateBundle
+                                : QCoreApplication::applicationDirPath();
+    const auto containingFolder = candidateBundle.endsWith(u".app")
+                                      ? QFileInfo(candidateBundle).absolutePath()
+                                      : QCoreApplication::applicationDirPath();
+    QObject::disconnect(location, nullptr, dialog, nullptr);
+    QObject::connect(location, &QPushButton::clicked, dialog,
+                     [openFolder, containingFolder] {
+        openFolder(containingFolder);
+    });
+    auto *applications = new QPushButton(u"Open Applications"_s, dialog);
+    actions->addWidget(applications);
+    QObject::connect(applications, &QPushButton::clicked, dialog, [openFolder] {
+        openFolder(u"/Applications"_s);
+    });
+    QString instructions;
+    if (executablePath.startsWith(u"/Volumes/") ||
+        executablePath.contains(u"/AppTranslocation/"))
     {
-        details->setText(u"This copy is running from a disk image or a temporary macOS location. Open Applications to find your installed copy, or drag MuggyRino there from the disk image."_s);
-        auto *applications = new QPushButton(u"Open Applications"_s, dialog);
-        actions->addWidget(applications);
-        QObject::connect(applications, &QPushButton::clicked, dialog, [openFolder] {
-            openFolder(u"/Applications"_s);
-        });
+        instructions =
+            u"This copy is running from a disk image or a temporary location. Install the app in Applications, then open it from there."_s;
     }
     else
     {
-        details->setText(u"This is a Mac app bundle. Open a new DMG to replace it when a verified download is available."_s);
+        instructions =
+            u"After replacing MuggyRino from a verified disk image, reopen the app from Applications and check its version in Settings → About."_s;
     }
+    details->setText(u"Running from %1\n\n%2"_s.arg(bundlePath, instructions));
 #elif defined(Q_OS_WIN)
     details->setText(Modes::instance().isPortable
                          ? u"This copy is portable. Use the Portable ZIP for this architecture when updating."_s
@@ -227,10 +247,13 @@ void showMuggyRinoWhatsNew(Window *window)
             u"Jump to Live clears as soon as you reach the latest message after restoring a chat window."_s,
             dialog));
     }
-    else if (Version::instance().version() == u"1.0.37"_s)
+    else if (Version::instance().version() == u"1.0.37"_s ||
+             Version::instance().version() == u"1.0.38"_s)
     {
         layout->addWidget(label(
-            u"Getting started helps you open your first chat and preview tabs from another fork. Imported tabs open in a separate window."_s,
+            Version::instance().version() == u"1.0.38"_s
+                ? u"Preview chat tabs from saved windows and choose which ones to open. On Mac, the update window shows how to replace the app and check the version."_s
+                : u"Getting started helps you open your first chat and preview tabs from another fork. Imported tabs open in a separate window."_s,
             dialog));
         auto *started = new QPushButton(u"Getting started…"_s, dialog);
         layout->addWidget(started, 0, Qt::AlignLeft);

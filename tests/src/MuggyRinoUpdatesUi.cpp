@@ -21,7 +21,8 @@
 namespace chatterino {
 
 struct MuggyRinoUpdatesUiFixture {
-    static void offer(MuggyRinoUpdater &updater, QUrl download)
+    static void offer(MuggyRinoUpdater &updater, QUrl download,
+                      bool macPreview = false)
     {
         updater.release_ = MuggyRinoRelease{
             .version = {1, 42, 3},
@@ -30,6 +31,7 @@ struct MuggyRinoUpdatesUiFixture {
             .notes = QStringLiteral("Release note line.\n").repeated(60),
             .downloadUrl = std::move(download),
             .downloadSha256 = {},
+            .isMacPreview = macPreview,
         };
         updater.setStatus(MuggyRinoUpdater::Status::Available,
                           QStringLiteral("MuggyRino 1.42.3 is available."));
@@ -49,6 +51,37 @@ struct MuggyRinoUpdatesUiFixture {
         setProgress(updater, MuggyRinoUpdater::PackageStatus::Ready, 100);
     }
 };
+
+TEST(MuggyRinoUpdatesUi, MacPreviewReadyExplainsReplacingAndReopening)
+{
+    MuggyRinoUpdater updater;
+    QWidget parent;
+    MuggyRinoUpdatesUiFixture::offer(
+        updater, QUrl(QStringLiteral(
+                     "https://github.com/example/MuggyRino/releases/download/"
+                     "v1.42.3/MuggyRino-macos-universal-preview.dmg")),
+        true);
+    MuggyRinoUpdatesUiFixture::showVerified(updater);
+    updater.showDialog(&parent, false);
+    auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    dialog->resize(350, dialog->height());
+    QApplication::processEvents();
+    const auto labels = dialog->findChildren<QLabel *>();
+    EXPECT_TRUE(std::ranges::any_of(labels, [](const QLabel *label) {
+        const auto text = label->text();
+        return text.contains(QStringLiteral("choose Replace")) &&
+               text.contains(QStringLiteral("Reopen MuggyRino from Applications")) &&
+               text.contains(QStringLiteral("Settings → About for version 1.42.3"));
+    }));
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    const auto open = std::ranges::find_if(buttons, [](auto *button) {
+        return button->text() == QStringLiteral("Open disk image");
+    });
+    ASSERT_NE(open, buttons.end());
+    EXPECT_TRUE((*open)->isVisible());
+    EXPECT_TRUE(dialog->rect().contains((*open)->geometry()));
+}
 
 TEST(MuggyRinoUpdatesUi, AvailableUpdateFitsNarrowDialog)
 {

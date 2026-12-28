@@ -166,7 +166,9 @@ jobs:
       - name: Install native dependencies
         run: |
           apt-get update
-          apt-get install -y nasm meson ninja-build pkg-config libwebp-dev libwebkit2gtk-4.1-dev libjson-glib-dev libsecret-1-dev
+          apt-get install -y nasm meson ninja-build pkg-config libwebp-dev libwebkit2gtk-4.1-dev libjson-glib-dev libsecret-1-dev \
+            libgl-dev libegl-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 xvfb xauth
           pkg-config --atleast-version=2.42 webkit2gtk-4.1
           bash .CI/build-video-dependencies.sh
 
@@ -178,6 +180,7 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=appdir/usr/ \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_LOG_RECOVERY_TESTS=On \
+            -DBUILD_ONBOARDING_TESTS=On \
             -DPAJLADA_SETTINGS_USE_BOOST_FILESYSTEM=On \
             -DUSE_PRECOMPILED_HEADERS=OFF \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
@@ -195,6 +198,11 @@ jobs:
 
       - name: Test chat log recovery (Linux x64)
         run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]ChatLogRecovery'
+
+      - name: Test Getting started and tab import (Linux x64)
+        run: >-
+          xvfb-run -a env QT_QPA_PLATFORM=xcb QT_ENABLE_REGEXP_JIT=0
+          ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]Onboarding'
 
       - name: Package - AppImage (Ubuntu)
         if: matrix.build-appimage
@@ -255,6 +263,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=g++-14 \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_LOG_RECOVERY_TESTS=On \
+            -DBUILD_ONBOARDING_TESTS=On \
             -DPAJLADA_SETTINGS_USE_BOOST_FILESYSTEM=On \
             -DUSE_PRECOMPILED_HEADERS=OFF -DCHATTERINO_LTO=Off \
             -DFORCE_JSON_GENERATION=Off -DCHATTERINO_NIGHTLY_BUILD=Off \
@@ -265,6 +274,10 @@ jobs:
           cmake --build build --parallel 4
       - name: Test chat log recovery (Linux Arm64)
         run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]ChatLogRecovery'
+      - name: Test Getting started and tab import (Linux Arm64)
+        run: >-
+          xvfb-run -a env QT_QPA_PLATFORM=xcb
+          ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]Onboarding'
       - name: Package and smoke-test AppImage
         working-directory: build
         run: |
@@ -548,6 +561,7 @@ jobs:
               -G Ninja `
               -DCMAKE_BUILD_TYPE=RelWithDebInfo `
               -DBUILD_LOG_RECOVERY_TESTS=On `
+              -DBUILD_ONBOARDING_TESTS=On `
               -DCMAKE_TOOLCHAIN_FILE="conan_toolchain.cmake" `
               -DUSE_PRECOMPILED_HEADERS=${{ matrix.arch == 'arm64' && 'OFF' || 'ON' }} `
               -DBUILD_WITH_CRASHPAD=Off `
@@ -565,6 +579,13 @@ jobs:
         if: startsWith(matrix.os, 'windows')
         shell: pwsh
         run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]ChatLogRecovery'
+
+      - name: Test Getting started and tab import (Windows)
+        if: startsWith(matrix.os, 'windows')
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: windows
+        run: ctest --test-dir build --no-tests=error --output-on-failure -R 'MuggyRino[.]Onboarding'
 
       - name: Package and smoke-test Windows installer
         if: startsWith(matrix.os, 'windows')

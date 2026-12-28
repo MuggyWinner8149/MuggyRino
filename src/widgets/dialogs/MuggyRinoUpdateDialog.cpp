@@ -34,9 +34,9 @@ QString downloadInstructions(const QUrl &url)
 {
     if (url.path().endsWith(QLatin1StringView(".dmg")))
     {
-        return QStringLiteral("Open the downloaded disk image, quit MuggyRino, "
-                              "and replace the app in Applications. Then open "
-                              "MuggyRino again.");
+        return QStringLiteral("Open the disk image, then quit MuggyRino. "
+                              "Drag the app into Applications and choose Replace. "
+                              "Reopen MuggyRino from Applications.");
     }
     if (url.path().endsWith(QLatin1StringView(".exe")))
     {
@@ -197,6 +197,11 @@ public:
 private:
     int preferredHeight() const
     {
+        if (!this->preview_ && this->updater_.isMacPreview() &&
+            this->updater_.packageStatus() == PackageStatus::Ready)
+        {
+            return 295;
+        }
         if (!this->preview_ && this->updater_.canRetrySignedCheck())
         {
             return 280;
@@ -218,6 +223,7 @@ private:
         const bool blocked = stage == PackageStatus::VerificationFailed;
         const auto compact = !this->preview_ && this->updater_.hasActivePackage();
         const bool ready = stage == PackageStatus::Ready;
+        const bool macPreviewReady = ready && this->updater_.isMacPreview();
         const bool downloading = stage == PackageStatus::Downloading;
         const bool verifying = stage == PackageStatus::Verifying;
         const bool restarting = stage == PackageStatus::Restarting;
@@ -244,7 +250,8 @@ private:
             if (this->updater_.isMacPreview())
             {
                 status += QStringLiteral(
-                    "\nThis preview has no Apple notarization.");
+                    "\n\nCheck Settings → About for version %1. "
+                    "This preview has no Apple notarization.").arg(version);
             }
             const auto signedCheck = this->updater_.signedCheckMessage();
             if (!signedCheck.isEmpty())
@@ -332,6 +339,7 @@ private:
                                                   : QStringLiteral("Later"));
         if (this->isVisible() &&
             (compact != this->compact_ || blocked != this->blocked_ ||
+             macPreviewReady != this->macPreviewReady_ ||
              retrySigned != this->showedRetrySigned_ ||
              (!blocked && !compact && notesChanged && this->height() < 330)))
         {
@@ -339,6 +347,7 @@ private:
         }
         this->compact_ = compact;
         this->blocked_ = blocked;
+        this->macPreviewReady_ = macPreviewReady;
         this->showedRetrySigned_ = retrySigned;
     }
 
@@ -470,6 +479,7 @@ private:
     QString actionError_;
     bool compact_ = false;
     bool blocked_ = false;
+    bool macPreviewReady_ = false;
     bool showedRetrySigned_ = false;
     pajlada::Signals::SignalHolder connections_;
 };
