@@ -6,6 +6,7 @@
 #include "singletons/Settings.hpp"
 #include "widgets/layout/FlowLayout.hpp"
 
+#include <QAbstractTextDocumentLayout>
 #include <QCoreApplication>
 #include <QKeyEvent>
 #include <QLabel>
@@ -17,6 +18,8 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QtConcurrentRun>
+
+#include <algorithm>
 
 namespace chatterino {
 
@@ -86,14 +89,23 @@ void RecordedChatView::showPage()
     this->loading_ = false;
     const bool initialPage = this->firstPage_;
     auto *scroll = this->messages_->verticalScrollBar();
-    const int anchor = scroll->value();
     auto *document = this->messages_->document();
-    const int previousBlocks = document->blockCount();
     if (!page.lines.empty())
     {
+        const bool sameDate = page.date == this->firstShownDate_;
+        auto anchorBlock = document->findBlockByLineNumber(scroll->value());
+        int lineInBlock = scroll->value() - anchorBlock.firstLineNumber();
+        if (sameDate && anchorBlock == document->firstBlock() &&
+            anchorBlock.next().isValid())
+        {
+            // Keep the first message in view when inserting into the same day.
+            anchorBlock = anchorBlock.next();
+            lineInBlock = 0;
+        }
+        const QTextCursor readingSpot(anchorBlock);
         QTextCursor cursor(document);
         auto text = page.lines.join(u'\n') + u'\n';
-        if (page.date == this->firstShownDate_)
+        if (sameDate)
         {
             cursor.movePosition(QTextCursor::NextBlock);
         }
@@ -121,9 +133,6 @@ void RecordedChatView::showPage()
             this->firstShownDate_ = page.date;
         }
         cursor.insertText(text);
-        // The scrollbar starts at a document block. Count the blocks we
-        // inserted even when the previous page fit without scrolling.
-        const int newAnchor = anchor + document->blockCount() - previousBlocks;
         constexpr int MAX_LOADED_BLOCKS = 2000;
         if (document->blockCount() > MAX_LOADED_BLOCKS)
         {
@@ -133,9 +142,19 @@ void RecordedChatView::showPage()
             tail.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
             tail.removeSelectedText();
         }
-        if (!initialPage)
+        if (!initialPage && !readingSpot.isNull())
         {
-            scroll->setValue(newAnchor);
+            const auto target = readingSpot.block();
+            // Qt scrolls in visual lines, so the preceding blocks must
+            // include their wrapped lines before we restore the cursor.
+            for (auto block = document->firstBlock();
+                 block.isValid() && block.position() <= target.position();
+                 block = block.next())
+            {
+                document->documentLayout()->blockBoundingRect(block);
+            }
+            scroll->setValue(target.firstLineNumber() +
+                             std::clamp(lineInBlock, 0, std::max(0, target.lineCount() - 1)));
         }
     }
 

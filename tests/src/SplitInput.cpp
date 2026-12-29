@@ -1170,6 +1170,7 @@ TEST(MuggyRinoJourney, RecordedChatKeepsTheReadingSpotAndReturnsToChat)
 
     auto *scroll = saved->verticalScrollBar();
     scroll->setValue(scroll->minimum());
+    EXPECT_GT(saved->document()->lineCount(), saved->document()->blockCount());
     const auto readLine = saved->cursorForPosition(QPoint(2, 2)).block().text();
     QEventLoop previousPage;
     QObject::connect(saved, &QPlainTextEdit::textChanged, &previousPage,
