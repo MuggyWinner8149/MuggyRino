@@ -18,6 +18,16 @@
 
 namespace chatterino {
 
+namespace {
+
+bool isButtonActivationKey(int key)
+{
+    return key == Qt::Key_Space || key == Qt::Key_Return ||
+           key == Qt::Key_Enter;
+}
+
+}  // namespace
+
 class AccessibleButton final : public QAccessibleWidget
 {
 public:
@@ -389,11 +399,26 @@ void Button::mouseReleaseEvent(QMouseEvent *event)
     }
 }
 
+bool Button::event(QEvent *event)
+{
+    if (event->type() == QEvent::ShortcutOverride && this->keyboardNavigation_ &&
+        this->hasFocus() && this->enabled_ && this->isEnabled())
+    {
+        const auto &key = *static_cast<QKeyEvent *>(event);
+        if (isButtonActivationKey(key.key()) &&
+            (key.modifiers() == Qt::NoModifier || key.modifiers() == Qt::KeypadModifier))
+        {
+            // A focused composer control gets Enter before Send can claim it.
+            event->accept();
+            return true;
+        }
+    }
+    return BaseWidget::event(event);
+}
+
 void Button::keyPressEvent(QKeyEvent *event)
 {
-    const auto key = event->key();
-    if (this->keyboardNavigation_ &&
-        (key == Qt::Key_Space || key == Qt::Key_Return || key == Qt::Key_Enter))
+    if (this->keyboardNavigation_ && isButtonActivationKey(event->key()))
     {
         event->accept();
         if (!event->isAutoRepeat())

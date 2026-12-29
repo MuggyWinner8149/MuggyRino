@@ -807,7 +807,7 @@ TEST(MuggyRinoJourney, SimplifiedComposerKeepsActivePollAvailable)
     QCoreApplication::processEvents();
 
     auto &input = split.getInput();
-    auto *more = input.findChild<DrawnButton *>();
+    auto *more = input.findChild<DrawnButton *>("composerMoreActionsButton");
     ASSERT_NE(more, nullptr);
     EXPECT_EQ(more->accessibleName(), u"More message actions"_s);
     EXPECT_FALSE(more->isVisible());
@@ -842,8 +842,14 @@ TEST(MuggyRinoJourney, SimplifiedComposerKeepsActivePollAvailable)
                    button->accessibleName() == u"Emote picker"_s;
         }));
     }
+    split.raise();
+    split.activateWindow();
+    more->setFocus(Qt::TabFocusReason);
+    QCoreApplication::processEvents();
+    ASSERT_TRUE((*poll)->isVisible());
     QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QCoreApplication::sendEvent(more, &activate);
+    QCoreApplication::processEvents();
     ASSERT_TRUE(more->menu()->isVisible());
     EXPECT_TRUE((*poll)->isVisible());
     EXPECT_EQ(std::ranges::count_if(actions, [](const auto *action) {

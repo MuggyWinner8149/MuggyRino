@@ -76,6 +76,7 @@ Q_SIGNALS:
     void leftMousePress();
 
 protected:
+    bool event(QEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
 
     void paintEvent(QPaintEvent * ) override;

@@ -2473,10 +2473,12 @@ void SplitInput::initLayout()
 
         this->ui_.moreActionsButton =
             new DrawnButton(DrawnButton::Symbol::Kebab, {}, this);
+        this->ui_.moreActionsButton->setObjectName("composerMoreActionsButton");
         this->ui_.moreActionsButton->setToolTip("More message actions");
+        this->ui_.moreActionsButton->setMenuPopupDelay(0);
         this->ui_.moreActionsButton->hide();
 
-        auto moreActions = std::make_unique<QMenu>();
+        auto moreActions = std::make_unique<QMenu>(this->ui_.moreActionsButton);
         this->ui_.pollAction = moreActions->addAction("Open poll", this, [this] {
             if (auto channel = std::dynamic_pointer_cast<TwitchChannel>(
                     this->split_->getSelectedChannel());
@@ -2985,6 +2987,10 @@ void SplitInput::updateActionRowCompactness()
     this->ui_.vanityAction->setVisible(showVanity);
     const bool showMore = showVanity || this->ui_.predictionAction->isVisible() ||
                           this->ui_.pollAction->isVisible();
+    if (!showMore && this->ui_.moreActionsButton->menu()->isVisible())
+    {
+        this->ui_.moreActionsButton->menu()->close();
+    }
     if (hasRealWidth && this->ui_.sendButton != nullptr &&
         this->ui_.sendButton->isVisible())
     {
