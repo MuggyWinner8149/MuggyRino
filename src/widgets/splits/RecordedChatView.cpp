@@ -4,8 +4,9 @@
 #include "widgets/splits/RecordedChatView.hpp"
 
 #include "singletons/Settings.hpp"
+#include "widgets/layout/FlowLayout.hpp"
 
-#include <QHBoxLayout>
+#include <QCoreApplication>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -33,14 +34,13 @@ RecordedChatView::RecordedChatView(localhistory::Query query,
     this->setObjectName(QStringLiteral("recordedChatView"));
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
-    auto *header = new QHBoxLayout;
-    header->addWidget(this->status_, 1);
-    this->status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     this->status_->setWordWrap(true);
-    header->addWidget(this->earlier_);
+    layout->addWidget(this->status_);
+    auto *actions = new FlowLayout(FlowLayout::Options{0, 6, 4});
+    actions->addWidget(this->earlier_);
     auto *live = new QPushButton(tr("Jump to Live"), this);
-    header->addWidget(live);
-    layout->addLayout(header);
+    actions->addWidget(live);
+    layout->addLayout(actions);
     layout->addWidget(this->messages_, 1);
 
     this->messages_->setReadOnly(true);
@@ -51,6 +51,8 @@ RecordedChatView::RecordedChatView(localhistory::Query query,
         QStringLiteral("QPlainTextEdit { background: %1; color: %2; }")
             .arg(background.name(), textColor.name()));
     this->messages_->setAccessibleName(tr("Recorded chat messages"));
+    this->messages_->setAccessibleDescription(
+        tr("Scroll up for earlier saved messages. Scroll past the newest saved message to return to chat."));
     this->setFocusProxy(this->messages_);
     this->messages_->installEventFilter(this);
     this->messages_->viewport()->installEventFilter(this);
@@ -65,10 +67,11 @@ RecordedChatView::RecordedChatView(localhistory::Query query,
 
 void RecordedChatView::loadEarlier()
 {
-    if (this->watcher_.isRunning() || (!this->firstPage_ && !this->cursor_))
+    if (this->loading_ || (!this->firstPage_ && !this->cursor_))
     {
         return;
     }
+    this->loading_ = true;
     this->earlier_->setEnabled(false);
     this->status_->setText(tr("Loading recorded chat…"));
     this->watcher_.setFuture(QtConcurrent::run(
@@ -80,13 +83,15 @@ void RecordedChatView::loadEarlier()
 void RecordedChatView::showPage()
 {
     const auto page = this->watcher_.result();
+    this->loading_ = false;
     const bool initialPage = this->firstPage_;
     auto *scroll = this->messages_->verticalScrollBar();
     const int anchor = scroll->value();
-    const int maximum = scroll->maximum();
+    auto *document = this->messages_->document();
+    const int previousBlocks = document->blockCount();
     if (!page.lines.empty())
     {
-        QTextCursor cursor(this->messages_->document());
+        QTextCursor cursor(document);
         auto text = page.lines.join(u'\n') + u'\n';
         if (page.date == this->firstShownDate_)
         {
@@ -95,16 +100,31 @@ void RecordedChatView::showPage()
         else
         {
             text.prepend(page.date.toString(Qt::ISODate) + u'\n');
-            if (!this->messages_->document()->isEmpty())
+            const auto nextDate = this->firstShownDate_.isValid()
+                                      ? this->firstShownDate_
+                                      : this->oldestLive_.date();
+            if (nextDate.isValid() && page.date.daysTo(nextDate) > 1)
+            {
+                const auto from = page.date.addDays(1);
+                const auto through = nextDate.addDays(-1);
+                const auto dates = from == through
+                                       ? from.toString(Qt::ISODate)
+                                       : tr("%1 through %2")
+                                             .arg(from.toString(Qt::ISODate),
+                                                  through.toString(Qt::ISODate));
+                text.append(u'\n' + tr("Gap in saved chat · %1").arg(dates) + u'\n');
+            }
+            else if (!document->isEmpty())
             {
                 text.append(u'\n');
             }
             this->firstShownDate_ = page.date;
         }
         cursor.insertText(text);
-        const int newAnchor = anchor + scroll->maximum() - maximum;
+        // The scrollbar starts at a document block. Count the blocks we
+        // inserted even when the previous page fit without scrolling.
+        const int newAnchor = anchor + document->blockCount() - previousBlocks;
         constexpr int MAX_LOADED_BLOCKS = 2000;
-        auto *document = this->messages_->document();
         if (document->blockCount() > MAX_LOADED_BLOCKS)
         {
             const auto end = document->findBlockByNumber(MAX_LOADED_BLOCKS);
@@ -155,41 +175,75 @@ void RecordedChatView::scrollToNewest()
 
 void RecordedChatView::scrollPage(bool earlier)
 {
-    auto *scroll = this->messages_->verticalScrollBar();
-    if (earlier && scroll->value() == scroll->minimum())
+    if (!this->scrollPastEdge(earlier))
+    {
+        this->messages_->verticalScrollBar()->triggerAction(
+            earlier ? QAbstractSlider::SliderPageStepSub
+                    : QAbstractSlider::SliderPageStepAdd);
+    }
+}
+
+bool RecordedChatView::scrollPastEdge(bool earlier)
+{
+    const auto *scroll = this->messages_->verticalScrollBar();
+    if (earlier && scroll->value() == scroll->minimum() && this->cursor_)
     {
         this->loadEarlier();
-        return;
+        return true;
     }
-    scroll->triggerAction(earlier ? QAbstractSlider::SliderPageStepSub
-                                 : QAbstractSlider::SliderPageStepAdd);
+    if (!earlier && scroll->value() == scroll->maximum())
+    {
+        Q_EMIT this->returnToChat();
+        return true;
+    }
+    return false;
 }
 
 bool RecordedChatView::eventFilter(QObject *watched, QEvent *event)
 {
-    if (this->earlier_->isEnabled() &&
-        this->messages_->verticalScrollBar()->value() ==
-            this->messages_->verticalScrollBar()->minimum())
+    if (event->type() == QEvent::Wheel)
     {
-        bool earlier = false;
-        if (event->type() == QEvent::Wheel)
+        const auto *wheel = static_cast<QWheelEvent *>(event);
+        const int delta = wheel->pixelDelta().y() == 0
+                              ? wheel->angleDelta().y()
+                              : wheel->pixelDelta().y();
+        const bool reverse = getSettings()->reverseChatScrolling.getValue();
+        if (delta != 0 && !wheel->modifiers().testFlag(Qt::ControlModifier))
         {
-            const auto *wheel = static_cast<QWheelEvent *>(event);
-            const int delta = wheel->pixelDelta().y() == 0
-                                  ? wheel->angleDelta().y()
-                                  : wheel->pixelDelta().y();
-            earlier = delta != 0 && wheel->phase() != Qt::ScrollMomentum &&
-                      ((delta > 0) != getSettings()->reverseChatScrolling.getValue());
+            if (wheel->phase() != Qt::ScrollMomentum &&
+                this->scrollPastEdge((delta > 0) != reverse))
+            {
+                return true;
+            }
+            if (reverse)
+            {
+                QWheelEvent reversed(wheel->position(), wheel->globalPosition(),
+                                     -wheel->pixelDelta(), -wheel->angleDelta(),
+                                     wheel->buttons(), wheel->modifiers(),
+                                     wheel->phase(), wheel->inverted(),
+                                     wheel->source(), wheel->pointingDevice());
+                QCoreApplication::sendEvent(this->messages_->verticalScrollBar(),
+                                            &reversed);
+                return true;
+            }
         }
-        if (event->type() == QEvent::KeyPress)
+    }
+    if (event->type() == QEvent::KeyPress)
+    {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (key->modifiers() == Qt::NoModifier)
         {
-            const auto key = static_cast<QKeyEvent *>(event)->key();
-            earlier = key == Qt::Key_PageUp || key == Qt::Key_Up;
-        }
-        if (earlier)
-        {
-            this->loadEarlier();
-            return true;
+            switch (key->key())
+            {
+                case Qt::Key_Up:
+                case Qt::Key_PageUp:
+                    return this->scrollPastEdge(true);
+                case Qt::Key_Down:
+                case Qt::Key_PageDown:
+                    return this->scrollPastEdge(false);
+                default:
+                    break;
+            }
         }
     }
     return QWidget::eventFilter(watched, event);

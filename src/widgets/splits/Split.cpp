@@ -2821,6 +2821,16 @@ bool Split::openRecordedChat()
                     this->closeRecordedChat();
                     return;
                 }
+                const auto anchor = this->view_->captureReadingAnchor();
+                connect(archive, &RecordedChatView::returnToChat, this,
+                        [this, anchor] {
+                            this->closeRecordedChat();
+                            if (!anchor || !this->view_->restoreReadingAnchor(*anchor))
+                            {
+                                this->view_->getScrollBar().scrollToTop(false);
+                            }
+                            this->view_->setFocus(Qt::OtherFocusReason);
+                        });
                 this->view_->hide();
                 archive->show();
                 archive->setFocus(Qt::OtherFocusReason);

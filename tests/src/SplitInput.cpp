@@ -11,6 +11,7 @@
 #include "controllers/commands/CommandController.hpp"
 #include "controllers/filters/FilterRecord.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
+#include "messages/layouts/MessageLayout.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/EmoteController.hpp"
@@ -40,6 +41,7 @@
 #include "widgets/settingspages/SettingsPage.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
 #include "widgets/Scrollbar.hpp"
+#include "widgets/splits/RecordedChatView.hpp"
 #include "widgets/splits/ClosedSplits.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
@@ -68,12 +70,14 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QString>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QToolButton>
 #include <QTimer>
 #include <QWidgetAction>
@@ -1054,6 +1058,143 @@ TEST(MuggyRinoJourney, OpenReadOnlyChatAndJumpToLive)
     waitForJump.exec();
     EXPECT_TRUE(scrollbar.isAtBottom());
     EXPECT_FALSE(jump->isVisible());
+}
+
+TEST(MuggyRinoJourney, RecordedChatKeepsTheReadingSpotAndReturnsToChat)
+{
+    struct ArchiveApplication : ReopenChatApplication {
+        YouTubeChatServer *getYouTubeChatServer() override
+        {
+            return &this->youtube;
+        }
+        YouTubeChatServer youtube;
+    } app;
+    const QTemporaryDir logs;
+    ASSERT_TRUE(logs.isValid());
+    const auto folder = logs.filePath(u"Twitch/Channels/fixture_chat"_s);
+    ASSERT_TRUE(QDir().mkpath(folder));
+    const auto writeLog = [&](const QString &date) {
+        QFile file(QDir(folder).filePath(u"fixture_chat-%1.log"_s.arg(date)));
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        for (int i = 0; i < 40; ++i)
+        {
+            const auto line = u"[10:00:00] viewer: Saved %1 line %2 with enough words to wrap at a narrow width.\n"_s
+                                  .arg(date).arg(i).toUtf8();
+            ASSERT_EQ(file.write(line), line.size());
+        }
+        if (date == u"2026-12-25")
+        {
+            const QByteArray boundary =
+                "[11:00:00.699] viewer: Earlier at millisecond precision\n"
+                "[11:00:00] viewer: Same second as live chat\n"
+                "[11:00] viewer: Same minute in an old log format\n"
+                "[11:00:00.701] viewer: After the oldest live message\n";
+            ASSERT_EQ(file.write(boundary), boundary.size());
+        }
+    };
+    writeLog(u"2026-12-23"_s);
+    writeLog(u"2026-12-25"_s);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    app.settings.logPath = logs.path();
+    app.settings.enableLogging = true;
+    app.settings.tryUseTwitchTimestamps = true;
+    app.settings.logTimestampFormat = u"hh:mm:ss"_s;
+    app.settings.enableSmoothScrolling = false;
+    app.settings.enableSmoothScrollingNewMessages = false;
+
+    auto channel = app.getTwitch()->getOrAddAnonymousChannel(u"fixture_chat"_s);
+    const auto liveTime = QDateTime::fromString(
+        u"2026-12-25T11:00:00.700Z"_s, Qt::ISODateWithMs);
+    ASSERT_TRUE(liveTime.isValid());
+    const auto addLiveMessage = [&](const QString &text) {
+        MessageBuilder builder;
+        builder->serverReceivedTime = liveTime;
+        builder->messageText = text;
+        builder.emplace<TextElement>(text, MessageElementFlag::Text);
+        channel->addMessage(builder.release(), MessageContext::Repost);
+    };
+    Split split(nullptr);
+    split.setChannel(IndirectChannel(channel));
+    split.resize(260, 340);
+    split.show();
+    for (int i = 0; i < 45; ++i)
+    {
+        addLiveMessage(u"Live chat %1"_s.arg(i));
+    }
+    QCoreApplication::processEvents();
+    auto &view = split.getChannelView();
+    view.performLayout(false, true);
+    view.getScrollBar().scrollToTop(false);
+    const auto liveAnchor = view.captureReadingAnchor();
+    ASSERT_TRUE(liveAnchor);
+    ASSERT_EQ(view.getScrollBar().getDesiredValue(), view.getScrollBar().getMinimum());
+
+    const auto wheel = [](QWidget &widget, int delta,
+                          Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+        const QPoint center = widget.rect().center();
+        QWheelEvent event(center, widget.mapToGlobal(center), {}, {0, delta},
+                          Qt::NoButton, Qt::NoModifier, phase, false);
+        QCoreApplication::sendEvent(&widget, &event);
+    };
+    wheel(view, 120);
+    auto *archive = split.findChild<RecordedChatView *>();
+    ASSERT_NE(archive, nullptr);
+    QEventLoop firstPage;
+    bool foundHistory = false;
+    QObject::connect(archive, &RecordedChatView::initialPageReady, &firstPage,
+                     [&](bool available) {
+        foundHistory = available;
+        firstPage.quit();
+    });
+    QTimer::singleShot(3000, &firstPage, &QEventLoop::quit);
+    firstPage.exec();
+    ASSERT_TRUE(foundHistory);
+    ASSERT_TRUE(archive->isVisible())
+        << "Split visible " << split.isVisible()
+        << ", live scroll " << view.getScrollBar().getDesiredValue()
+        << ", oldest row " << view.getScrollBar().getMinimum();
+    auto *saved = archive->findChild<QPlainTextEdit *>();
+    ASSERT_NE(saved, nullptr);
+    EXPECT_TRUE(saved->isReadOnly());
+    const auto newestSaved = saved->toPlainText();
+    EXPECT_TRUE(newestSaved.contains(u"Saved 2026-12-25 line 39"));
+    EXPECT_TRUE(newestSaved.contains(u"Earlier at millisecond precision"));
+    EXPECT_FALSE(newestSaved.contains(u"Same second as live chat"));
+    EXPECT_FALSE(newestSaved.contains(u"Same minute in an old log format"));
+    EXPECT_FALSE(newestSaved.contains(u"After the oldest live message"));
+    EXPECT_TRUE(std::ranges::all_of(archive->findChildren<QPushButton *>(),
+                                   [archive](const auto *button) {
+        return archive->rect().contains(
+            QRect(button->mapTo(archive, QPoint{}), button->size()));
+    }));
+
+    auto *scroll = saved->verticalScrollBar();
+    scroll->setValue(scroll->minimum());
+    const auto readLine = saved->cursorForPosition(QPoint(2, 2)).block().text();
+    QEventLoop previousPage;
+    QObject::connect(saved, &QPlainTextEdit::textChanged, &previousPage,
+                     &QEventLoop::quit);
+    QTimer::singleShot(3000, &previousPage, &QEventLoop::quit);
+    wheel(*saved->viewport(), 120);
+    previousPage.exec();
+    EXPECT_TRUE(saved->toPlainText().contains(u"Saved 2026-12-23 line 39"));
+    EXPECT_TRUE(saved->toPlainText().contains(u"Gap in saved chat · 2026-12-24"));
+    EXPECT_EQ(saved->cursorForPosition(QPoint(2, 2)).block().text(), readLine);
+
+    addLiveMessage(u"While reading history"_s);
+    archive->scrollToNewest();
+    app.settings.reverseChatScrolling = true;
+    wheel(*saved->viewport(), 120, Qt::ScrollMomentum);
+    EXPECT_TRUE(archive->isVisible());
+    wheel(*saved->viewport(), 120);
+    ASSERT_TRUE(view.isVisible());
+    const auto returned = view.captureReadingAnchor();
+    ASSERT_TRUE(returned);
+    EXPECT_EQ(returned->message, liveAnchor->message);
+    EXPECT_DOUBLE_EQ(returned->fraction, liveAnchor->fraction);
+    ASSERT_FALSE(view.getMessagesSnapshot().empty());
+    EXPECT_EQ(view.getMessagesSnapshot().back()->getMessage()->messageText,
+              u"While reading history"_s);
 }
 
 TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)

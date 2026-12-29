@@ -193,7 +193,12 @@ bool printsHours(QStringView format)
     return false;
 }
 
-QTime parseClock(QStringView timestamp, const QString &format)
+struct ParsedClock {
+    QTime time;
+    QStringView format;
+};
+
+ParsedClock parseClock(QStringView timestamp, QStringView format)
 {
     if (timestamp.isEmpty() || timestamp.size() > 96)
     {
@@ -206,12 +211,12 @@ QTime parseClock(QStringView timestamp, const QString &format)
         if (const auto time = QTime::fromString(timestamp, format);
             time.isValid())
         {
-            return time;
+            return {time, format};
         }
         if (const auto dateTime = QDateTime::fromString(timestamp, format);
             dateTime.isValid())
         {
-            return dateTime.time();
+            return {dateTime.time(), format};
         }
     }
     // A profile can contain old logs written with different timestamp
@@ -225,7 +230,7 @@ QTime parseClock(QStringView timestamp, const QString &format)
         if (const auto time = QTime::fromString(timestamp, fallback);
             time.isValid())
         {
-            return time;
+            return {time, fallback};
         }
     }
     return {};
@@ -261,7 +266,7 @@ Line parseLine(const LogFile &file, QString raw)
             std::move(author), std::move(text), std::move(raw)};
 }
 
-void readClock(Line &line, const QString &format)
+QStringView readClock(Line &line, QStringView format)
 {
     const QStringView raw(line.raw);
     if (raw.startsWith(u'['))
@@ -269,9 +274,12 @@ void readClock(Line &line, const QString &format)
         const auto end = raw.indexOf(u"] ");
         if (end > 1)
         {
-            line.time = parseClock(raw.sliced(1, end - 1), format);
+            const auto parsed = parseClock(raw.sliced(1, end - 1), format);
+            line.time = parsed.time;
+            return parsed.format;
         }
     }
+    return {};
 }
 
 bool contentMatches(const Line &line, const Query &query)
@@ -562,6 +570,8 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
 
     constexpr int MAX_BLOCKS_PER_REQUEST = 8;
     int blocks = 0;
+    QStringView cutoffFormat;
+    QTime cutoff;
     for (auto it = logs.begin(); it != logs.end(); ++it)
     {
         const auto &entry = *it;
@@ -594,13 +604,21 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
                 if (oldestLive.isValid() && entry.date == oldestLive.date())
                 {
                     auto parsed = parseLine(entry, line);
-                    readClock(parsed, query.timestampFormat);
+                    const auto format = readClock(parsed, query.timestampFormat);
                     if (!parsed.time.isValid())
                     {
                         page.skippedUntimedLines = true;
                         continue;
                     }
-                    if (parsed.time >= oldestLive.time())
+                    // A whole-second or whole-minute log row can cover the
+                    // live message's finer timestamp. Compare in the clock
+                    // format that was actually written to this file.
+                    if (format != cutoffFormat)
+                    {
+                        cutoffFormat = format;
+                        cutoff = parseClock(oldestLive.toString(format), format).time;
+                    }
+                    if (!cutoff.isValid() || parsed.time >= cutoff)
                     {
                         continue;
                     }

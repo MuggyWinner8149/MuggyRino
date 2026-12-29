@@ -27,6 +27,7 @@ public:
 
 Q_SIGNALS:
     void jumpToLive();
+    void returnToChat();
     void initialPageReady(bool hasHistory);
 
 protected:
@@ -35,12 +36,14 @@ protected:
 private:
     void loadEarlier();
     void showPage();
+    bool scrollPastEdge(bool earlier);
 
     localhistory::Query query_;
     QDateTime oldestLive_;
     QDate firstShownDate_;
     std::optional<localhistory::ArchiveCursor> cursor_;
     bool firstPage_ = true;
+    bool loading_ = false;
     QLabel *status_;
     QPushButton *earlier_;
     QPlainTextEdit *messages_;

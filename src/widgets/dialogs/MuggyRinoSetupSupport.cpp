@@ -247,6 +247,12 @@ void showMuggyRinoWhatsNew(Window *window)
             u"Jump to Live clears as soon as you reach the latest message after restoring a chat window."_s,
             dialog));
     }
+    else if (Version::instance().version() == u"1.0.39"_s)
+    {
+        layout->addWidget(label(
+            u"Scroll up past the oldest chat message to read your saved logs. Older pages keep your place and mark gaps. Scroll down past the last saved message to return to chat."_s,
+            dialog));
+    }
     else if (Version::instance().version() == u"1.0.37"_s ||
              Version::instance().version() == u"1.0.38"_s)
     {
