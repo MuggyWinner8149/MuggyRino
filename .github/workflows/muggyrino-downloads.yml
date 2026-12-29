@@ -37,6 +37,7 @@ jobs:
       - name: Stage the complete public release listing
         env:
           MINIMUM_TAG: ${{ inputs.minimumTag }}
+          MUGGYRINO_DOWNLOADS_TOKEN: ${{ github.token }}
         run: python3 site/build.py "$RUNNER_TEMP/downloads" --minimum-tag "$MINIMUM_TAG"
       - uses: actions/upload-pages-artifact@v5
         id: upload

@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -38,6 +39,9 @@ def public_release(minimum_tag):
         API, headers={"Accept": "application/vnd.github+json",
                       "User-Agent": "MuggyRino-Downloads"},
     )
+    token = os.environ.get("MUGGYRINO_DOWNLOADS_TOKEN")
+    if token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     with urllib.request.urlopen(request, timeout=15) as response:
         data = json.loads(response.read(1024 * 1024))
     tag = data.get("tag_name")
