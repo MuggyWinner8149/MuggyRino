@@ -18,10 +18,12 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include <functional>
 #include <utility>
 
 class QAction;
 class QScrollArea;
+class QToolButton;
 
 namespace chatterino {
 
@@ -133,9 +135,12 @@ public:
     void addStretch();
     void scrollToTop();
     void scrollToWidget(QWidget *widget, bool alignTop = false);
+    void expandAdvancedGroupFor(QWidget *widget);
 
     TitleLabel *addTitle(const QString &text);
     SubtitleLabel *addSubtitle(const QString &text);
+    void addAdvancedGroup(const QString &accessibleName,
+                          const std::function<void()> &addSettings);
 
     ComboBox *addDropdown(const QString &text, const QStringList &items,
                           QString toolTipText = {}, QLabel **label = nullptr);
@@ -274,6 +279,12 @@ private:
         std::vector<Widget> widgets;
     };
 
+    struct AdvancedGroup {
+        QWidget *container;
+        QToolButton *toggle;
+        QWidget *body;
+    };
+
     QScrollArea *contentScrollArea_ = nullptr;
     QVBoxLayout *contentLayout_ = nullptr;
     QVBoxLayout *navigationLayout_ = nullptr;
@@ -281,6 +292,7 @@ private:
     QPushButton *compactNavigation_ = nullptr;
 
     std::vector<Group> groups_;
+    std::vector<AdvancedGroup> advancedGroups_;
     pajlada::Signals::SignalHolder managedConnections_;
 };
 

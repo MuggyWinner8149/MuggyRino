@@ -29,6 +29,7 @@
 #include <optional>
 #include <vector>
 
+class QAction;
 class QMenu;
 class QMimeData;
 
@@ -40,6 +41,7 @@ class InputCompletionPopup;
 class EmoteTabCompletionCarousel;
 class InputHighlighter;
 class MessageView;
+class DrawnButton;
 class LabelButton;
 class ResizingTextEdit;
 class ChannelView;
@@ -277,10 +279,11 @@ protected:
         QLabel *sendWaitStatus;
         QHBoxLayout *buttonsRow;
         QLabel *channelPointsLabel;
-        SvgButton *predictionButton;
-        SvgButton *pollButton;
+        DrawnButton *moreActionsButton;
+        QAction *predictionAction;
+        QAction *pollAction;
+        QAction *vanityAction;
         SvgButton *outgoingTranslateButton;
-        SvgButton *vanityButton;
         SvgButton *emoteButton;
         QWidget *historySearchWrap;
         QLineEdit *historySearchInput;
@@ -359,8 +362,6 @@ protected:
     bool channelPointsLabelWanted_ = false;
     bool channelPointsManualRefreshLoading_ = false;
     qint64 lastManualChannelPointsRefreshMs_ = 0;
-    bool predictionButtonWanted_ = false;
-    bool pollButtonWanted_ = false;
 #if MOLTORINO_ENABLE_CHANNEL_POINT_REWARDS
     bool channelPointRewardPromptRequiresText_ = false;
     std::function<void(const QString &)> channelPointRewardPromptSubmit_;

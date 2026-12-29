@@ -247,6 +247,12 @@ void showMuggyRinoWhatsNew(Window *window)
             u"Jump to Live clears as soon as you reach the latest message after restoring a chat window."_s,
             dialog));
     }
+    else if (Version::instance().version() == u"1.0.41"_s)
+    {
+        layout->addWidget(label(
+            u"Common actions are at the top of the split menu. Find polls, predictions, and Vanity in More beside the message box. Search in Settings opens matching advanced options."_s,
+            dialog));
+    }
     else if (Version::instance().version() == u"1.0.40"_s)
     {
         layout->addWidget(label(

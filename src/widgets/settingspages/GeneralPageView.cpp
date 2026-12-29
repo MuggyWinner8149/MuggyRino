@@ -15,8 +15,12 @@
 #include <QEvent>
 #include <QMenu>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QScrollBar>
+#include <QToolButton>
+
+#include <algorithm>
 
 namespace {
 
@@ -112,6 +116,7 @@ void GeneralPageView::scrollToWidget(QWidget *widget, bool alignTop)
     {
         return;
     }
+    this->expandAdvancedGroupFor(widget);
     if (alignTop)
     {
         const auto top = widget->mapTo(this->contentScrollArea_->widget(), QPoint{}).y();
@@ -119,6 +124,20 @@ void GeneralPageView::scrollToWidget(QWidget *widget, bool alignTop)
         return;
     }
     this->contentScrollArea_->ensureWidgetVisible(widget, 12, 12);
+}
+
+void GeneralPageView::expandAdvancedGroupFor(QWidget *widget)
+{
+    for (const auto &[container, toggle, body] : this->advancedGroups_)
+    {
+        if (body->isAncestorOf(widget) && !toggle->isChecked())
+        {
+            toggle->setChecked(true);
+            container->layout()->activate();
+            this->contentLayout_->activate();
+            return;
+        }
+    }
 }
 
 void GeneralPageView::registerWidget(QWidget *widget,
@@ -196,6 +215,45 @@ SubtitleLabel *GeneralPageView::addSubtitle(const QString &title)
     this->groups_.back().widgets.push_back({label, {title}});
 
     return label;
+}
+
+void GeneralPageView::addAdvancedGroup(
+    const QString &accessibleName, const std::function<void()> &addSettings)
+{
+    auto *container = new QWidget;
+    auto *layout = new QVBoxLayout(container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto *toggle = new QToolButton(container);
+    toggle->setObjectName("advancedSettingsToggle");
+    toggle->setAccessibleName(accessibleName);
+    toggle->setText(tr("Advanced"));
+    toggle->setCheckable(true);
+    toggle->setFocusPolicy(Qt::StrongFocus);
+    toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    toggle->setArrowType(Qt::RightArrow);
+    layout->addWidget(toggle, 0, Qt::AlignLeft);
+
+    auto *body = new QWidget(container);
+    auto *bodyLayout = new QVBoxLayout(body);
+    bodyLayout->setContentsMargins(0, 0, 0, 0);
+    bodyLayout->setSpacing(this->contentLayout_->spacing());
+    layout->addWidget(body);
+    body->hide();
+    QObject::connect(toggle, &QToolButton::toggled, body,
+                     [toggle, body](bool expanded) {
+        toggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+        body->setVisible(expanded);
+    });
+    this->advancedGroups_.push_back({container, toggle, body});
+    this->pushWidget(container);
+
+    // Use the regular setting builders so search and favorites still know
+    // about every control in the collapsed group.
+    auto *outerLayout = std::exchange(this->contentLayout_, bodyLayout);
+    const auto restoreLayout = qScopeGuard([this, outerLayout] {
+        this->contentLayout_ = outerLayout;
+    });
+    addSettings();
 }
 
 ComboBox *GeneralPageView::addDropdown(const QString &text,
@@ -370,6 +428,27 @@ bool GeneralPageView::filterElements(const QString &query)
                 group.navigationAction->setVisible(groupAny);
             }
             any |= groupAny;
+        }
+    }
+
+    for (const auto &[container, toggle, body] : this->advancedGroups_)
+    {
+        if (query.isEmpty())
+        {
+            container->show();
+            toggle->show();
+            body->setVisible(toggle->isChecked());
+        }
+        else
+        {
+            const auto rows = body->findChildren<QWidget *>(
+                QString{}, Qt::FindDirectChildrenOnly);
+            const bool matches = std::ranges::any_of(rows, [](auto *row) {
+                return !row->isHidden();
+            });
+            toggle->hide();
+            body->setVisible(matches);
+            container->setVisible(matches);
         }
     }
 

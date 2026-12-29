@@ -83,7 +83,7 @@ private:
     std::unique_ptr<QMenu> createSharedChatMenu();
     void initializeLayout();
     std::unique_ptr<QMenu> createMainMenu();
-    void addChatAppearanceMenu(QMenu &menu);
+    void addChatAppearanceMenu(QMenu &menu, QMenu &more);
     std::unique_ptr<QMenu> createChatModeMenu();
 
     void resetThumbnail();

@@ -1383,67 +1383,69 @@ MoltorinoPage::MoltorinoPage()
         ->setToolTip(
             "What the close button does on a pinned message banner.");
 
-    view->addDropdown<int>(
-            "Pin timer display",
-            {"Time and countdown", "Time only", "Countdown only", "On hover",
-             "Hidden"},
-            s.pinTimerDisplay,
-            [](auto val) {
-                switch (val)
-                {
-                    case 1:
-                        return QString("Time only");
-                    case 2:
-                        return QString("Countdown only");
-                    case 3:
-                        return QString("On hover");
-                    case 4:
-                        return QString("Hidden");
-                    default:
-                        return QString("Time and countdown");
-                }
-            },
-            [](auto args) {
-                if (args.value == "Time only")
-                {
-                    return 1;
-                }
-                if (args.value == "Countdown only")
-                {
-                    return 2;
-                }
-                if (args.value == "On hover")
-                {
-                    return 3;
-                }
-                if (args.value == "Hidden")
-                {
-                    return 4;
-                }
-                return 0;
-            },
-            false)
-        ->setToolTip(
-            "Choose how pin time is shown on the banner.");
-
-    view->addDropdown<QString>(
-            "Pin timestamp format",
-            {"Relative", "h:mm", "hh:mm", "h:mm a", "hh:mm a", "h:mm:ss",
-             "hh:mm:ss", "h:mm:ss a", "hh:mm:ss a"},
-            s.pinTimestampFormat,
-            [](auto val) {
-                return val;
-            },
-            [](auto args) {
-                return args.value;
-            },
-            false)
-        ->setToolTip("How pin times are formatted.");
-
     SettingWidget::checkbox("Show unpin notifications in chat",
                             s.showUnpinNotifications)
         ->setTooltip("Show a chat message when a moderator unpins something.")
         ->addTo(*view);
+
+    view->addAdvancedGroup("Advanced pinned message settings", [&] {
+        view->addDropdown<int>(
+                "Pin timer display",
+                {"Time and countdown", "Time only", "Countdown only", "On hover",
+                 "Hidden"},
+                s.pinTimerDisplay,
+                [](auto val) {
+                    switch (val)
+                    {
+                        case 1:
+                            return QString("Time only");
+                        case 2:
+                            return QString("Countdown only");
+                        case 3:
+                            return QString("On hover");
+                        case 4:
+                            return QString("Hidden");
+                        default:
+                            return QString("Time and countdown");
+                    }
+                },
+                [](auto args) {
+                    if (args.value == "Time only")
+                    {
+                        return 1;
+                    }
+                    if (args.value == "Countdown only")
+                    {
+                        return 2;
+                    }
+                    if (args.value == "On hover")
+                    {
+                        return 3;
+                    }
+                    if (args.value == "Hidden")
+                    {
+                        return 4;
+                    }
+                    return 0;
+                },
+                false)
+            ->setToolTip(
+                "Choose how pin time is shown on the banner.");
+
+        view->addDropdown<QString>(
+                "Pin timestamp format",
+                {"Relative", "h:mm", "hh:mm", "h:mm a", "hh:mm a", "h:mm:ss",
+                 "hh:mm:ss", "h:mm:ss a", "hh:mm:ss a"},
+                s.pinTimestampFormat,
+                [](auto val) {
+                    return val;
+                },
+                [](auto args) {
+                    return args.value;
+                },
+                false)
+            ->setToolTip("How pin times are formatted.");
+    });
 
     view->addTitle("Polls and predictions");
     view->addDescription(
@@ -1459,14 +1461,6 @@ MoltorinoPage::MoltorinoPage()
         ->setTooltip(
             "Show poll banners and open poll menus from Moltorino.")
         ->addTo(*view);
-
-    addBannerScaleDropdown(
-        "Prediction banner content scale", s.predictionBannerContentScale,
-        "Make prediction banner text larger or smaller.");
-
-    addBannerScaleDropdown(
-        "Poll banner content scale", s.pollBannerContentScale,
-        "Make poll banner text larger or smaller.");
 
     this->moderationView_->addTitle("Channel controls");
     this->moderationView_->addDescription(
@@ -1488,8 +1482,9 @@ MoltorinoPage::MoltorinoPage()
         ->setToolTip(
             "Choose what opens when a moderator clicks a prediction banner.");
 
-    SettingWidget::checkbox("Show prediction button", s.showPredictionButton)
-        ->setTooltip("Show the prediction button next to the message input.")
+    SettingWidget::checkbox("Show predictions in More", s.showPredictionButton)
+        ->addKeywords({"Show prediction button"})
+        ->setTooltip("Show prediction controls in More beside the message input.")
         ->addTo(*this->moderationView_);
 
     SettingWidget::checkbox("Show the raid countdown above the input",
@@ -1511,102 +1506,112 @@ MoltorinoPage::MoltorinoPage()
                      "locked, paid out, or refunded.")
         ->addTo(*view);
 
-    SettingWidget::checkbox("Close prediction menu after an action",
-                            s.predictionAutoCloseDialog)
-        ->setTooltip("Close after creating, resolving, deleting or betting on "
-                     "a prediction.")
-        ->addTo(*view);
+    view->addAdvancedGroup("Advanced poll and prediction settings", [&] {
+        addBannerScaleDropdown(
+            "Prediction banner content scale", s.predictionBannerContentScale,
+            "Make prediction banner text larger or smaller.");
 
-    SettingWidget::checkbox("Close poll menu after an action",
-                            s.pollAutoCloseDialog)
-        ->setTooltip("Close after creating a poll or casting a vote.")
-        ->addTo(*view);
+        addBannerScaleDropdown(
+            "Poll banner content scale", s.pollBannerContentScale,
+            "Make poll banner text larger or smaller.");
 
-    view->addDropdown<int>(
-            "Auto dismiss resolved banners",
-            {"Never", "After 10 seconds", "After 30 seconds",
-             "After 60 seconds", "After 2 minutes", "After 5 minutes",
-             "After 10 minutes"},
-            s.predictionAutoDismissSeconds,
-            [](auto val) {
-                if (val <= 0)
-                {
-                    return QString("Never");
-                }
-                if (val >= 60 && val % 60 == 0)
-                {
-                    return QString("After %1 minutes").arg(val / 60);
-                }
-                return QString("After %1 seconds").arg(val);
-            },
-            [](auto args) {
-                if (args.value == "Never")
-                {
+        SettingWidget::checkbox("Close prediction menu after an action",
+                                s.predictionAutoCloseDialog)
+            ->setTooltip("Close after creating, resolving, deleting or betting on "
+                         "a prediction.")
+            ->addTo(*view);
+
+        SettingWidget::checkbox("Close poll menu after an action",
+                                s.pollAutoCloseDialog)
+            ->setTooltip("Close after creating a poll or casting a vote.")
+            ->addTo(*view);
+
+        view->addDropdown<int>(
+                "Auto dismiss resolved banners",
+                {"Never", "After 10 seconds", "After 30 seconds",
+                 "After 60 seconds", "After 2 minutes", "After 5 minutes",
+                 "After 10 minutes"},
+                s.predictionAutoDismissSeconds,
+                [](auto val) {
+                    if (val <= 0)
+                    {
+                        return QString("Never");
+                    }
+                    if (val >= 60 && val % 60 == 0)
+                    {
+                        return QString("After %1 minutes").arg(val / 60);
+                    }
+                    return QString("After %1 seconds").arg(val);
+                },
+                [](auto args) {
+                    if (args.value == "Never")
+                    {
+                        return 0;
+                    }
+                    auto parts = args.value.split(' ');
+                    if (parts.size() >= 2)
+                    {
+                        int val = parts[1].toInt();
+                        return parts.size() >= 3 &&
+                                       parts[2].startsWith("min")
+                                   ? val * 60
+                                   : val;
+                    }
                     return 0;
-                }
-                auto parts = args.value.split(' ');
-                if (parts.size() >= 2)
-                {
-                    int val = parts[1].toInt();
-                    return parts.size() >= 3 &&
-                                   parts[2].startsWith("min")
-                               ? val * 60
-                               : val;
-                }
-                return 0;
-            },
-            false)
-        ->setToolTip(
-            "Hide completed poll and prediction banners after a delay.");
+                },
+                false)
+            ->setToolTip(
+                "Hide completed poll and prediction banners after a delay.");
 
-    SettingWidget::checkbox("Close poll and prediction menus on focus loss",
-                            s.predictionCloseOnFocusLoss)
-        ->setTooltip("Close poll and prediction dialogs when you click "
-                     "away from them.")
-        ->addTo(*view);
+        SettingWidget::checkbox("Close poll and prediction menus on focus loss",
+                                s.predictionCloseOnFocusLoss)
+            ->setTooltip("Close poll and prediction dialogs when you click "
+                         "away from them.")
+            ->addTo(*view);
 
-    view->addDropdown<int>(
-            "Banner stacking behavior",
-            {"Show all", "Prefer pinned", "Prefer prediction", "Prefer poll",
-             "Intelligent"},
-            s.bannerStackMode,
-            [](auto val) {
-                switch (val)
-                {
-                    case 1:
-                        return QString("Prefer pinned");
-                    case 2:
-                        return QString("Prefer prediction");
-                    case 3:
-                        return QString("Intelligent");
-                    case 4:
-                        return QString("Prefer poll");
-                    default:
-                        return QString("Show all");
-                }
-            },
-            [](auto args) {
-                if (args.value == "Prefer pinned")
-                {
-                    return 1;
-                }
-                if (args.value == "Prefer prediction")
-                {
-                    return 2;
-                }
-                if (args.value == "Prefer poll")
-                {
-                    return 4;
-                }
-                if (args.value == "Intelligent")
-                {
-                    return 3;
-                }
-                return 0;
-            },
-            false)
-        ->setToolTip("Choose how pinned, poll, and prediction banners share "
-                     "the space above chat.");
+        view->addDropdown<int>(
+                "Banner stacking behavior",
+                {"Show all", "Prefer pinned", "Prefer prediction", "Prefer poll",
+                 "Intelligent"},
+                s.bannerStackMode,
+                [](auto val) {
+                    switch (val)
+                    {
+                        case 1:
+                            return QString("Prefer pinned");
+                        case 2:
+                            return QString("Prefer prediction");
+                        case 3:
+                            return QString("Intelligent");
+                        case 4:
+                            return QString("Prefer poll");
+                        default:
+                            return QString("Show all");
+                    }
+                },
+                [](auto args) {
+                    if (args.value == "Prefer pinned")
+                    {
+                        return 1;
+                    }
+                    if (args.value == "Prefer prediction")
+                    {
+                        return 2;
+                    }
+                    if (args.value == "Prefer poll")
+                    {
+                        return 4;
+                    }
+                    if (args.value == "Intelligent")
+                    {
+                        return 3;
+                    }
+                    return 0;
+                },
+                false)
+            ->setToolTip("Choose how pinned, poll, and prediction banners share "
+                         "the space above chat.");
+    });
 
     view->addTitle("Channel points and rewards");
     view->addDescription(
@@ -1624,22 +1629,6 @@ MoltorinoPage::MoltorinoPage()
             "Use /redeem to open the rewards menu.")
         ->addTo(*view);
 
-    SettingWidget::checkbox("Close rewards when you click away",
-                            s.rewardsCloseOnFocusLoss)
-        ->setTooltip("Close the rewards popup when you click away from it.")
-        ->addTo(*view);
-
-    SettingWidget::checkbox("Close rewards menu after redeeming",
-                            s.rewardsCloseAfterRedeem)
-        ->setTooltip("Close the popup after a reward is redeemed.")
-        ->addTo(*view);
-
-    SettingWidget::checkbox("Return to rewards list after redeeming",
-                            s.rewardsReturnToListAfterRedeem)
-        ->setTooltip("After a reward is redeemed, return to the rewards list "
-                     "instead of staying on the current picker.")
-        ->addTo(*view);
-
     SettingWidget::checkbox("Show Gigantify emotes in chat",
                             s.enableGigantifyEmotes)
         ->setTooltip(
@@ -1652,39 +1641,57 @@ MoltorinoPage::MoltorinoPage()
                      "When disabled, they appear as their text description.")
         ->addTo(*view);
 
-    SettingWidget::checkbox("Show Twitch GIFs as emotes", s.twitchGifsAsEmotes)
-        ->setTooltip("Use the normal emote size and keep GIF details on hover.")
-        ->addTo(*view);
+    view->addAdvancedGroup("Advanced channel points and rewards settings", [&] {
+        SettingWidget::checkbox("Close rewards when you click away",
+                                s.rewardsCloseOnFocusLoss)
+            ->setTooltip("Close the rewards popup when you click away from it.")
+            ->addTo(*view);
 
-    SettingWidget::checkbox("Use high quality Twitch GIFs",
-                            s.highQualityTwitchGifs)
-        ->setTooltip("Load sharper GIFs at the same display size. Uses more "
-                     "memory and bandwidth.")
-        ->addTo(*view);
+        SettingWidget::checkbox("Close rewards menu after redeeming",
+                                s.rewardsCloseAfterRedeem)
+            ->setTooltip("Close the popup after a reward is redeemed.")
+            ->addTo(*view);
 
-    auto *gifSize = view->addDropdown<float>(
-        "Twitch GIF size", {"0.5x", "Default", "1x", "1.25x", "1.5x", "2x"},
-        s.twitchGifScale,
-        [](auto val) {
-            if (val == 0.75f)
-            {
-                return QString("Default");
-            }
-            return QString::number(val) + "x";
-        },
-        [](auto args) {
-            return std::clamp(fuzzyToFloat(args.value, 0.75f), 0.5f, 2.0f);
-        },
-        true,
-        "Scale Twitch GIFs from 0.5x to 2x when they are not shown as emotes.");
-    gifSize->setToolTip(
-        "Scale Twitch GIFs from 0.5x to 2x when they are not shown as emotes.");
-    gifSize->setEnabled(!s.twitchGifsAsEmotes);
-    s.twitchGifsAsEmotes.connect(
-        [gifSize](bool value, auto) {
-            gifSize->setEnabled(!value);
-        },
-        this->managedConnections_);
+        SettingWidget::checkbox("Return to rewards list after redeeming",
+                                s.rewardsReturnToListAfterRedeem)
+            ->setTooltip("After a reward is redeemed, return to the rewards list "
+                         "instead of staying on the current picker.")
+            ->addTo(*view);
+
+        SettingWidget::checkbox("Show Twitch GIFs as emotes", s.twitchGifsAsEmotes)
+            ->setTooltip("Use the normal emote size and keep GIF details on hover.")
+            ->addTo(*view);
+
+        SettingWidget::checkbox("Use high quality Twitch GIFs",
+                                s.highQualityTwitchGifs)
+            ->setTooltip("Load sharper GIFs at the same display size. Uses more "
+                         "memory and bandwidth.")
+            ->addTo(*view);
+
+        auto *gifSize = view->addDropdown<float>(
+            "Twitch GIF size", {"0.5x", "Default", "1x", "1.25x", "1.5x", "2x"},
+            s.twitchGifScale,
+            [](auto val) {
+                if (val == 0.75f)
+                {
+                    return QString("Default");
+                }
+                return QString::number(val) + "x";
+            },
+            [](auto args) {
+                return std::clamp(fuzzyToFloat(args.value, 0.75f), 0.5f, 2.0f);
+            },
+            true,
+            "Scale Twitch GIFs from 0.5x to 2x when they are not shown as emotes.");
+        gifSize->setToolTip(
+            "Scale Twitch GIFs from 0.5x to 2x when they are not shown as emotes.");
+        gifSize->setEnabled(!s.twitchGifsAsEmotes);
+        s.twitchGifsAsEmotes.connect(
+            [gifSize](bool value, auto) {
+                gifSize->setEnabled(!value);
+            },
+            this->managedConnections_);
+    });
 
     view->addTitle("Message input");
     view->addDescription(
@@ -1719,40 +1726,9 @@ MoltorinoPage::MoltorinoPage()
         ->setTooltip("See the emotes you'll cycle through when you press Tab.")
         ->addTo(*view);
 
-    SettingWidget::dropdown("Emote preview size", s.emoteTabCarouselSize,
-                            {{"Compact", "compact"},
-                             {"Standard", "standard"},
-                             {"Large", "large"},
-                             {"Extra large", "extra-large"}})
-        ->setTooltip("Choose how much room the preview takes above the input.")
-        ->conditionallyEnabledBy(s.showEmoteTabCarousel)
-        ->addTo(*view);
-
-    SettingWidget::checkbox("Show emote names", s.showEmoteTabCarouselNames)
-        ->setTooltip("Show each emote's name beneath it.")
-        ->conditionallyEnabledBy(s.showEmoteTabCarousel)
-        ->addTo(*view);
-
-    SettingWidget::checkbox("Include Potat commands in suggestions",
-                            s.includePotatCommands)
-        ->setTooltip("Suggest Potat # commands after you type #.")
-        ->addTo(*view);
-
-    SettingWidget::checkbox("Show Potat command aliases",
-                            s.showPotatCommandAliases)
-        ->setTooltip("Include shortcuts such as #ga in Potat suggestions.")
-        ->conditionallyEnabledBy(s.includePotatCommands)
-        ->addTo(*view);
-
-    SettingWidget::checkbox("Hide unavailable moderator commands",
-                            s.hideUnavailableModCommands)
-        ->setTooltip(
-            "Hide moderator commands from completion when they are not "
-            "available in the current channel.")
-        ->addTo(*view);
-
-    SettingWidget::checkbox("Show poll button", s.showPollButton)
-        ->setTooltip("Show the poll button next to the message input.")
+    SettingWidget::checkbox("Show polls in More", s.showPollButton)
+        ->addKeywords({"Show poll button"})
+        ->setTooltip("Show poll controls in More beside the message input.")
         ->addTo(*view);
 
     SettingWidget::checkbox("Hide the emoji button", s.hideEmojiButton)
@@ -1760,11 +1736,46 @@ MoltorinoPage::MoltorinoPage()
             "Hide the emoji and emote picker beside the message input.")
         ->addTo(*view);
 
-    SettingWidget::checkbox("Show Vanity button", s.showVanityButton)
+    SettingWidget::checkbox("Show Vanity in More", s.showVanityButton)
+        ->addKeywords({"Show Vanity button"})
         ->setTooltip(
-            "Show a shortcut beside the message input for changing your "
+            "Show a shortcut in More beside the message input for changing your "
             "badges, chat color, and 7TV cosmetics.")
         ->addTo(*view);
+
+    view->addAdvancedGroup("Advanced message input settings", [&] {
+        SettingWidget::dropdown("Emote preview size", s.emoteTabCarouselSize,
+                                {{"Compact", "compact"},
+                                 {"Standard", "standard"},
+                                 {"Large", "large"},
+                                 {"Extra large", "extra-large"}})
+            ->setTooltip("Choose how much room the preview takes above the input.")
+            ->conditionallyEnabledBy(s.showEmoteTabCarousel)
+            ->addTo(*view);
+
+        SettingWidget::checkbox("Show emote names", s.showEmoteTabCarouselNames)
+            ->setTooltip("Show each emote's name beneath it.")
+            ->conditionallyEnabledBy(s.showEmoteTabCarousel)
+            ->addTo(*view);
+
+        SettingWidget::checkbox("Include Potat commands in suggestions",
+                                s.includePotatCommands)
+            ->setTooltip("Suggest Potat # commands after you type #.")
+            ->addTo(*view);
+
+        SettingWidget::checkbox("Show Potat command aliases",
+                                s.showPotatCommandAliases)
+            ->setTooltip("Include shortcuts such as #ga in Potat suggestions.")
+            ->conditionallyEnabledBy(s.includePotatCommands)
+            ->addTo(*view);
+
+        SettingWidget::checkbox("Hide unavailable moderator commands",
+                                s.hideUnavailableModCommands)
+            ->setTooltip(
+                "Hide moderator commands from completion when they are not "
+                "available in the current channel.")
+            ->addTo(*view);
+    });
 
     view->addTitle("Translation");
     view->addDescription("Choose how Moltorino translates messages.");

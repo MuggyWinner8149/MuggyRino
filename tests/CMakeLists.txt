@@ -27,7 +27,7 @@ if(BUILD_ONBOARDING_TESTS)
             platforms Qt::QXcbIntegrationPlugin Qt::QMinimalIntegrationPlugin)
     endif()
     add_test(NAME MuggyRino.Onboarding COMMAND muggyrino-onboarding-test
-        --gtest_filter=MuggyRinoJourney.GettingStarted*:MuggyRinoJourney.RecordedChat*:SetupPack.ForkChatPreview*:MuggyRinoUpdatesUi.MacPreviewReady*)
+        --gtest_filter=MuggyRinoJourney.GettingStarted*:MuggyRinoJourney.RecordedChat*:MuggyRinoJourney.Simplified*:SettingsLayout.AdvancedDetails*:SplitReadingSpotTest.ReturnAction*:SetupPack.ForkChatPreview*:MuggyRinoUpdatesUi.MacPreviewReady*)
     set_tests_properties(MuggyRino.Onboarding PROPERTIES TIMEOUT 40)
 endif()
 

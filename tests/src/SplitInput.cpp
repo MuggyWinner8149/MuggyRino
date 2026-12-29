@@ -29,6 +29,7 @@
 #include "widgets/buttons/DrawnButton.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
+#include "widgets/dialogs/PollDialog.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
 #include "widgets/dialogs/TestDriveDialog.hpp"
 #include "widgets/dialogs/PowerCommandPalette.hpp"
@@ -749,6 +750,23 @@ TEST(SplitReadingSpotTest, ReturnActionWorksInNormalAndNarrowSplits)
         ASSERT_NE(menu, nullptr);
         ASSERT_TRUE(menu->isVisible());
         const auto actions = menu->actions();
+        ASSERT_GE(actions.size(), 3);
+        EXPECT_EQ(actions.at(0)->text(), u"Change channel"_s);
+        EXPECT_EQ(actions.at(1)->text(), u"Search"_s);
+        EXPECT_EQ(actions.at(2)->text(), u"Customize this chat"_s);
+        const auto hasSubmenuAction = [&](QString group, QString label) {
+            const auto found = std::ranges::find_if(actions, [&](auto *action) {
+                return action->text() == group;
+            });
+            return found != actions.end() && (*found)->menu() &&
+                   std::ranges::any_of((*found)->menu()->actions(),
+                                       [&](auto *action) {
+                       return action->text() == label;
+                   });
+        };
+        EXPECT_TRUE(hasSubmenuAction(u"History"_s, u"Saved messages…"_s));
+        EXPECT_TRUE(hasSubmenuAction(u"Window"_s, u"Pop out chat"_s));
+        EXPECT_TRUE(hasSubmenuAction(u"Window"_s, u"Popup overlay"_s));
         const auto item = std::ranges::find_if(actions, [](const auto *action) {
             return action->text() == u"Back to reading spot"_s;
         });
@@ -765,6 +783,90 @@ TEST(SplitReadingSpotTest, ReturnActionWorksInNormalAndNarrowSplits)
         EXPECT_DOUBLE_EQ(restored->fraction, saved->fraction);
         EXPECT_FALSE(view.hasReadingReturnPoint());
     }
+}
+
+TEST(MuggyRinoJourney, SimplifiedComposerKeepsActivePollAvailable)
+{
+    struct PollApplication : ReopenChatApplication {
+        YouTubeChatServer *getYouTubeChatServer() override
+        {
+            return &this->youtube;
+        }
+        YouTubeChatServer youtube;
+    } app;
+    app.settings.enablePolls = true;
+    app.settings.showPollButton = true;
+    app.settings.hideEmojiButton = false;
+    Split split(nullptr);
+    auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+        app.getTwitch()->getOrAddAnonymousChannel(u"fixture_poll"_s));
+    ASSERT_NE(channel, nullptr);
+    split.setChannel(IndirectChannel(channel));
+    split.resize(640, 330);
+    split.show();
+    QCoreApplication::processEvents();
+
+    auto &input = split.getInput();
+    auto *more = input.findChild<DrawnButton *>();
+    ASSERT_NE(more, nullptr);
+    EXPECT_EQ(more->accessibleName(), u"More message actions"_s);
+    EXPECT_FALSE(more->isVisible());
+
+    channel->setActivePoll(TwitchChannel::PollEvent{
+        .id = u"fixture"_s,
+        .title = u"Sample poll"_s,
+        .status = u"ACTIVE"_s,
+        .choices = {{.id = u"one"_s, .title = u"One"_s},
+                    {.id = u"two"_s, .title = u"Two"_s}},
+        .durationSeconds = 60,
+        .remainingDurationMilliseconds = 60000,
+        .createdAt = QDateTime::currentDateTimeUtc(),
+    });
+    const auto actions = more->menu()->actions();
+    const auto poll = std::ranges::find_if(actions, [](const auto *action) {
+        return action->text() == u"Open poll"_s;
+    });
+    ASSERT_NE(poll, actions.end());
+
+    for (const int width : {640, 240})
+    {
+        SCOPED_TRACE(width);
+        split.resize(width, 330);
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(more->isVisible());
+        EXPECT_TRUE(input.rect().contains(
+            QRect(more->mapTo(&input, QPoint{}), more->size())));
+        const auto buttons = input.findChildren<SvgButton *>();
+        EXPECT_TRUE(std::ranges::any_of(buttons, [](const auto *button) {
+            return button->isVisible() &&
+                   button->accessibleName() == u"Emote picker"_s;
+        }));
+    }
+    QKeyEvent activate(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QCoreApplication::sendEvent(more, &activate);
+    ASSERT_TRUE(more->menu()->isVisible());
+    EXPECT_TRUE((*poll)->isVisible());
+    EXPECT_EQ(std::ranges::count_if(actions, [](const auto *action) {
+                  return action->isVisible();
+              }),
+              1);
+    more->menu()->close();
+    (*poll)->trigger();
+    const auto widgets = split.findChildren<QWidget *>();
+    const auto dialog = std::ranges::find_if(widgets, [](auto *widget) {
+        return dynamic_cast<PollDialog *>(widget) != nullptr;
+    });
+    ASSERT_NE(dialog, widgets.end());
+    EXPECT_TRUE((*dialog)->isVisible());
+    (*dialog)->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+    app.settings.showPollButton = false;
+    EXPECT_TRUE(more->isHidden());
+    app.settings.showPollButton = true;
+    EXPECT_TRUE(more->isVisible());
+    channel->setActivePoll(std::nullopt);
+    EXPECT_TRUE(more->isHidden());
 }
 
 TEST(MuggyRinoJourney, GettingStartedReopensAndRoutesForkUsers)
@@ -1484,6 +1586,53 @@ TEST(SettingsLayout, ReflowsTheSectionListWhenTheFormNeedsRoom)
     view->resize(760, 300);
     QCoreApplication::processEvents();
     EXPECT_FALSE(jump->isVisible());
+}
+
+TEST(SettingsLayout, AdvancedDetailsFollowSearchAndFavorites)
+{
+    MockApplication app;
+    auto view = std::unique_ptr<GeneralPageView>(
+        GeneralPageView::withoutNavigation(nullptr));
+    view->addTitle("Pinned Messages");
+    auto *common = new QCheckBox("Show pinned messages");
+    view->addWidget(common, {common->text()});
+    QComboBox *timer = nullptr;
+    view->addAdvancedGroup("Advanced pinned message settings", [&] {
+        timer = view->addDropdown("Pin timer display", {"Time only", "Hidden"});
+    });
+    view->addTitle("Message input");
+    view->addAdvancedGroup("Advanced message input settings", [&] {
+        view->addDropdown("Preview size", {"Compact", "Large"});
+    });
+    auto *toggle = view->findChild<QToolButton *>("advancedSettingsToggle");
+    ASSERT_NE(toggle, nullptr);
+    ASSERT_NE(timer, nullptr);
+
+    for (const int width : {640, 320})
+    {
+        SCOPED_TRACE(width);
+        view->resize(width, 340);
+        view->show();
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(common->isVisible());
+        EXPECT_TRUE(toggle->isVisible());
+        EXPECT_FALSE(timer->isVisible());
+        EXPECT_TRUE(view->filterElements("Pin timer display"));
+        EXPECT_TRUE(timer->isVisible());
+        EXPECT_FALSE(common->isVisible());
+        view->filterElements({});
+        EXPECT_FALSE(timer->isVisible());
+
+        view->expandAdvancedGroupFor(timer);
+        EXPECT_TRUE(toggle->isChecked());
+        EXPECT_TRUE(timer->isVisible());
+        EXPECT_TRUE(view->filterElements("Preview size"));
+        EXPECT_FALSE(timer->isVisible());
+        view->filterElements({});
+        EXPECT_TRUE(timer->isVisible());
+        toggle->click();
+        EXPECT_FALSE(timer->isVisible());
+    }
 }
 
 TEST(FavoriteSettings, ContextActionPinsAndUnpinsWithoutChangingTheSetting)

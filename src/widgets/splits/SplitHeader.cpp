@@ -1334,82 +1334,20 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     const auto &h = getApp()->getHotkeys();
     auto menu = std::make_unique<QMenu>();
     menu->setToolTipsVisible(true);
-    addFeaturedToolsMenu(*menu, this->split_);
-    this->chatStatus_->addToMenu(*menu);
-    if (auto *recordings = getApp()->getChatRecordings())
-    {
-        auto *tab = recordingTabFor(this->split_);
-        const auto active = recordings->isActive(tab);
-        auto *action = menu->addAction(
-            active ? "Stop tab recording" : "Record tab", this,
-            [this, recordings] {
-                recordings->toggle(recordingTabFor(this->split_));
-            });
-        action->setEnabled(active ? recordings->status(tab) != "Saving"
-                                  : recordings->canStart(tab));
-        menu->addSeparator();
-    }
+    auto *moreMenu = new QMenu("More", menu.get());
+    moreMenu->setToolTipsVisible(true);
     menu->addAction(
         this->split_->getChannel()->getType() == Channel::Type::TwitchActivity
             ? "Edit activity feed"
             : "Change channel",
         h->getDisplaySequence(HotkeyCategory::Split, "changeChannel"),
         this->split_, &Split::changeChannel);
-    menu->addAction("Close",
-                    h->getDisplaySequence(HotkeyCategory::Split, "delete"),
-                    this->split_, &Split::deleteFromContainer);
-    if (auto *window = qobject_cast<Window *>(this->window()))
-    {
-        window->addReopenClosedChatAction(*menu);
-    }
-    menu->addSeparator();
-    menu->addAction(
-        "Pop out chat",
-        h->getDisplaySequence(HotkeyCategory::Window, "popup", {{"split"}}),
-        this->split_, [split = this->split_] {
-            split->popup();
-        });
-    if (auto *window = qobject_cast<Window *>(this->window());
-        window && window->getType() == WindowType::Popup)
-    {
-        auto *keepOnTop = menu->addAction("Keep on top", window,
-                                         &BaseWindow::setTopMost);
-        keepOnTop->setCheckable(true);
-        keepOnTop->setChecked(window->isTopMost());
-    }
-    else
-    {
-        menu->addAction("Pop out and keep on top", this->split_,
-                        [split = this->split_] {
-                            split->popup(true);
-                        });
-    }
-    menu->addAction(
-        "Popup overlay",
-        h->getDisplaySequence(HotkeyCategory::Split, "popupOverlay"),
-        this->split_, &Split::showOverlayWindow);
     menu->addAction("Search",
                     h->getDisplaySequence(HotkeyCategory::Split, "showSearch"),
-                    this->split_, [this] {
-                        this->split_->showSearch(true);
-                    });
-    menu->addAction("Search all open tabs",
-                    h->getDisplaySequence(HotkeyCategory::Split,
-                                          "showGlobalSearch"),
-                    this->split_, [this] {
-                        this->split_->showSearch(false);
-                    });
-    menu->addAction("Saved messages…", this->split_, [split = this->split_] {
-        SavedMessagesDialog::showFor(split->window());
-    });
-    menu->addAction("Command Palette…",
-                    h->getDisplaySequence(HotkeyCategory::Window, "openPowerCommandPalette"),
-                    this->split_, [split = this->split_] {
-        if (auto *window = qobject_cast<Window *>(split->window()))
-        {
-            showPowerCommandPalette(window, {}, split);
-        }
-    });
+                    this->split_, [this] { this->split_->showSearch(true); });
+    this->addChatAppearanceMenu(*menu, *moreMenu);
+    addFeaturedToolsMenu(*menu, this->split_);
+
     if (this->split_->getChannelView().hasReadingReturnPoint())
     {
         menu->addAction("Back to reading spot", this->split_,
@@ -1423,8 +1361,62 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
             }
         });
     }
-    menu->addAction("Catch up in this split…", this->split_,
-                    [split = this->split_] { showChatCatchUp(split); });
+    menu->addSeparator();
+    auto *history = menu->addMenu("History");
+    history->addAction("Search all open tabs",
+                       h->getDisplaySequence(HotkeyCategory::Split,
+                                             "showGlobalSearch"),
+                       this->split_, [this] { this->split_->showSearch(false); });
+    history->addAction("Saved messages…", this->split_, [split = this->split_] {
+        SavedMessagesDialog::showFor(split->window());
+    });
+    history->addAction("Catch up in this split…", this->split_,
+                       [split = this->split_] { showChatCatchUp(split); });
+    auto *windowMenu = menu->addMenu("Window");
+    this->chatStatus_->addToMenu(*menu);
+    if (auto *recordings = getApp()->getChatRecordings())
+    {
+        auto *tab = recordingTabFor(this->split_);
+        const auto active = recordings->isActive(tab);
+        auto *action = menu->addAction(
+            active ? "Stop tab recording" : "Record tab", this,
+            [this, recordings] {
+                recordings->toggle(recordingTabFor(this->split_));
+            });
+        action->setEnabled(active ? recordings->status(tab) != "Saving"
+                                  : recordings->canStart(tab));
+    }
+    windowMenu->addAction(
+        "Pop out chat",
+        h->getDisplaySequence(HotkeyCategory::Window, "popup", {{"split"}}),
+        this->split_, [split = this->split_] {
+            split->popup();
+        });
+    if (auto *window = qobject_cast<Window *>(this->window());
+        window && window->getType() == WindowType::Popup)
+    {
+        auto *keepOnTop = windowMenu->addAction("Keep on top", window,
+                                               &BaseWindow::setTopMost);
+        keepOnTop->setCheckable(true);
+        keepOnTop->setChecked(window->isTopMost());
+    }
+    else
+    {
+        windowMenu->addAction("Pop out and keep on top", this->split_,
+                              [split = this->split_] { split->popup(true); });
+    }
+    windowMenu->addAction(
+        "Popup overlay",
+        h->getDisplaySequence(HotkeyCategory::Split, "popupOverlay"),
+        this->split_, &Split::showOverlayWindow);
+    moreMenu->addAction("Command Palette…",
+                    h->getDisplaySequence(HotkeyCategory::Window, "openPowerCommandPalette"),
+                    this->split_, [split = this->split_] {
+        if (auto *window = qobject_cast<Window *>(split->window()))
+        {
+            showPowerCommandPalette(window, {}, split);
+        }
+    });
     menu->addAction("Personal inbox…", this->split_,
                     [split = this->split_] { showPersonalInbox(split->window()); });
     menu->addAction("Action availability…", this->split_,
@@ -1447,7 +1439,7 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     auto selected = this->split_->getSelectedChannel();
     if (selected->getType() == Channel::Type::Twitch && !selected->isEmpty())
     {
-        menu->addAction("Local chat history…", this->split_,
+        history->addAction("Local chat history…", this->split_,
                         [split = this->split_, name = selected->getName()] {
                             auto *dialog = new LocalChatHistoryDialog(
                                 name, getApp()->getPaths().messageLogDirectory,
@@ -1486,7 +1478,6 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     menu->addAction("Set filters",
                     h->getDisplaySequence(HotkeyCategory::Split, "pickFilters"),
                     this->split_, &Split::setFiltersDialog);
-    this->addChatAppearanceMenu(*menu);
     menu->addSeparator();
 
     auto *twitchChannel = dynamic_cast<TwitchChannel *>(selected.get());
@@ -1688,20 +1679,14 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
         }
     }
 
-    menu->addSeparator();
-
     {
         // "How to..." sub menu
-        auto *subMenu = new QMenu("How to...", menu.get());
+        auto *subMenu = moreMenu->addMenu("How to...");
         subMenu->addAction("move split", this->split_, &Split::explainMoving);
         subMenu->addAction("add/split", this->split_, &Split::explainSplitting);
-        menu->addMenu(subMenu);
     }
 
     menu->addSeparator();
-
-    // sub menu
-    auto *moreMenu = new QMenu("More", menu.get());
 
     auto modModeSeq = h->getDisplaySequence(HotkeyCategory::Split,
                                             "setModerationMode", {{"toggle"}});
@@ -1832,6 +1817,15 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     //    moreMenu->addAction("Show changelog", this,
     //    SLOT(moreMenuShowChangelog()));
     menu->addMenu(moreMenu);
+
+    menu->addSeparator();
+    if (auto *window = qobject_cast<Window *>(this->window()))
+    {
+        window->addReopenClosedChatAction(*menu);
+    }
+    menu->addAction("Close",
+                    h->getDisplaySequence(HotkeyCategory::Split, "delete"),
+                    this->split_, &Split::deleteFromContainer);
 
     return menu;
 }
@@ -1968,7 +1962,7 @@ void showPasteChatLookDialog(Split &split, const QString &encoded)
     dialog->open();
 }
 
-void SplitHeader::addChatAppearanceMenu(QMenu &menu)
+void SplitHeader::addChatAppearanceMenu(QMenu &menu, QMenu &more)
 {
     const auto addForm = [&](const QString &title, bool pinnedOnly) {
         auto *submenu = menu.addMenu(title);
@@ -1997,15 +1991,15 @@ void SplitHeader::addChatAppearanceMenu(QMenu &menu)
     addForm("Customize this chat", false);
     if (this->split_->getChannel()->isTwitchChannel())
     {
-        menu.addAction(QStringLiteral("Message styles…"), this->split_,
+        more.addAction(QStringLiteral("Message styles…"), this->split_,
                        [split = this->split_] { showChatMessageStyleEditor(*split); });
         if (this->split_->getChannel()->getType() == Channel::Type::Twitch)
         {
-            menu.addAction(QStringLiteral("Custom Power-up cards…"), this->split_,
+            more.addAction(QStringLiteral("Custom Power-up cards…"), this->split_,
                            [split = this->split_] { showTwitchPowerUpCards(*split); });
         }
     }
-    auto *transfer = menu.addMenu(QStringLiteral("Copy or paste chat look"));
+    auto *transfer = more.addMenu(QStringLiteral("Copy or paste chat look"));
     transfer->addAction(QStringLiteral("Copy appearance choices"), this->split_,
                         [split = this->split_] { copyChatLook(*split); });
     transfer->addAction(
@@ -2016,7 +2010,7 @@ void SplitHeader::addChatAppearanceMenu(QMenu &menu)
         addForm("Pinned appearance controls", true);
     }
     auto *readingView =
-        menu.addAction("Temporary reading view",
+        more.addAction("Temporary reading view",
                        getApp()->getHotkeys()->getDisplaySequence(
                            HotkeyCategory::Split, "toggleReadingView"),
                        this->split_, &Split::toggleReadingView);
@@ -2025,6 +2019,7 @@ void SplitHeader::addChatAppearanceMenu(QMenu &menu)
     readingView->setToolTip(
         "Larger text, extra spacing, still emotes and a "
         "dimmer background in this split until you switch it off or close it.");
+    more.addSeparator();
 }
 
 std::unique_ptr<QMenu> SplitHeader::createChatModeMenu()

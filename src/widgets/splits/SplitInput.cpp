@@ -47,6 +47,7 @@
 #include "util/LayoutCreator.hpp"
 #include "util/MultiChannel.hpp"
 #include "util/SavedChatDrafts.hpp"
+#include "widgets/buttons/DrawnButton.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/EmotePopup.hpp"
@@ -1307,10 +1308,9 @@ void SplitInput::focusEditor(Qt::FocusReason reason)
 
 bool SplitInput::focusNextAction()
 {
-    const std::array<Button *, 6> controls{
-        this->ui_.multiChannelDestinationButton, this->ui_.predictionButton,
-        this->ui_.pollButton, this->ui_.outgoingTranslateButton,
-        this->ui_.vanityButton, this->ui_.emoteButton,
+    const std::array<Button *, 4> controls{
+        this->ui_.multiChannelDestinationButton, this->ui_.moreActionsButton,
+        this->ui_.outgoingTranslateButton, this->ui_.emoteButton,
     };
     const auto current = std::ranges::find(controls, QApplication::focusWidget());
     for (auto next = current == controls.end() ? controls.begin()
@@ -2471,23 +2471,43 @@ void SplitInput::initLayout()
         this->ui_.channelPointsLabel->installEventFilter(this);
         this->ui_.channelPointsLabel->hide();
 
-        this->ui_.predictionButton = new SvgButton(
-            {
-                .dark = ":/buttons/prediction-darkMode.svg",
-                .light = ":/buttons/prediction-lightMode.svg",
-            },
-            nullptr, QSize{3, 3});
-        this->ui_.predictionButton->setToolTip("Create prediction");
-        this->ui_.predictionButton->hide();
+        this->ui_.moreActionsButton =
+            new DrawnButton(DrawnButton::Symbol::Kebab, {}, this);
+        this->ui_.moreActionsButton->setToolTip("More message actions");
+        this->ui_.moreActionsButton->hide();
 
-        this->ui_.pollButton = new SvgButton(
+        auto moreActions = std::make_unique<QMenu>();
+        this->ui_.pollAction = moreActions->addAction("Open poll", this, [this] {
+            if (auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+                    this->split_->getSelectedChannel());
+                channel && this->ui_.pollAction->isVisible())
             {
-                .dark = ":/buttons/poll-darkMode.svg",
-                .light = ":/buttons/poll-lightMode.svg",
-            },
-            nullptr, QSize{3, 3});
-        this->ui_.pollButton->setToolTip("Open poll");
-        this->ui_.pollButton->hide();
+                PollDialog::showDialog(channel.get(), this->split_);
+            }
+        });
+        this->ui_.predictionAction =
+            moreActions->addAction("Create prediction", this, [this] {
+                if (auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+                        this->split_->getSelectedChannel());
+                    channel && this->ui_.predictionAction->isVisible())
+                {
+                    PredictionDialog::showDialog(channel.get(), this->split_);
+                }
+            });
+        this->ui_.vanityAction =
+            moreActions->addAction("Open Vanity", this, [this] {
+                if (auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+                        this->split_->getSelectedChannel());
+                    channel && this->ui_.vanityAction->isVisible() &&
+                    !getApp()->getAccounts()->twitch.getCurrent()->isAnon())
+                {
+                    VanityDialog::showDialog(channel, this->split_);
+                }
+            });
+        this->ui_.pollAction->setVisible(false);
+        this->ui_.predictionAction->setVisible(false);
+        this->ui_.vanityAction->setVisible(false);
+        this->ui_.moreActionsButton->setMenu(std::move(moreActions));
 
         this->ui_.outgoingTranslateButton = new SvgButton(
             {
@@ -2499,15 +2519,6 @@ void SplitInput::initLayout()
             "Outgoing translation");
         this->ui_.outgoingTranslateButton->hide();
 
-        this->ui_.vanityButton = new SvgButton(
-            {
-                .dark = ":/buttons/vanity-darkMode.svg",
-                .light = ":/buttons/vanity-lightMode.svg",
-            },
-            nullptr, QSize{2, 2});
-        this->ui_.vanityButton->setToolTip("Open Vanity");
-        this->ui_.vanityButton->hide();
-
         this->ui_.emoteButton = new SvgButton(
             {
                 .dark = ":/buttons/emote.svg",
@@ -2518,14 +2529,10 @@ void SplitInput::initLayout()
         auto *composer = this->ui_.textEdit;
         this->ui_.multiChannelDestinationButton->enableKeyboardNavigation(
             "Send destination options", true, composer);
-        this->ui_.predictionButton->enableKeyboardNavigation(
-            "Create prediction", false, composer);
-        this->ui_.pollButton->enableKeyboardNavigation("Open poll", false,
-                                                       composer);
+        this->ui_.moreActionsButton->enableKeyboardNavigation(
+            "More message actions", true, composer);
         this->ui_.outgoingTranslateButton->enableKeyboardNavigation(
             "Outgoing translation", true, composer);
-        this->ui_.vanityButton->enableKeyboardNavigation("Open Vanity", true,
-                                                         composer);
         this->ui_.emoteButton->enableKeyboardNavigation("Emote picker", true,
                                                         composer);
 
@@ -2547,12 +2554,9 @@ void SplitInput::initLayout()
         buttonsRow->addWidget(this->ui_.sendWaitStatus, 0, Qt::AlignBottom);
         buttonsRow->addWidget(this->ui_.channelPointsLabel, 0,
                               Qt::AlignBottom);
-        buttonsRow->addWidget(this->ui_.predictionButton, 0,
-                              Qt::AlignBottom);
-        buttonsRow->addWidget(this->ui_.pollButton, 0, Qt::AlignBottom);
+        buttonsRow->addWidget(this->ui_.moreActionsButton, 0, Qt::AlignBottom);
         buttonsRow->addWidget(this->ui_.outgoingTranslateButton, 0,
                               Qt::AlignBottom);
-        buttonsRow->addWidget(this->ui_.vanityButton, 0, Qt::AlignBottom);
         buttonsRow->addWidget(this->ui_.emoteButton, 0, Qt::AlignBottom);
         box->addLayout(buttonsRow);
     }
@@ -2580,45 +2584,15 @@ void SplitInput::initLayout()
                      [this] {
                          this->openOutgoingTranslationMenu();
                      });
-    QObject::connect(this->ui_.vanityButton, &Button::leftClicked, [this] {
-        const auto channel = std::dynamic_pointer_cast<TwitchChannel>(
-            this->split_->getSelectedChannel());
-        if (channel == nullptr ||
-            getApp()->getAccounts()->twitch.getCurrent()->isAnon())
-        {
-            return;
-        }
-        VanityDialog::showDialog(channel, this->split_);
-    });
-
-    // open prediction dialog (mod/broadcaster only)
-    QObject::connect(this->ui_.predictionButton, &Button::leftClicked, [this] {
-        auto *channel = dynamic_cast<TwitchChannel *>(
-            this->split_->getSelectedChannel().get());
-        if (!channel)
-        {
-            return;
-        }
-        PredictionDialog::showDialog(channel, this->split_);
-    });
-    QObject::connect(this->ui_.pollButton, &Button::leftClicked, [this] {
-        auto *channel = dynamic_cast<TwitchChannel *>(
-            this->split_->getSelectedChannel().get());
-        if (!channel)
-        {
-            return;
-        }
-        PollDialog::showDialog(channel, this->split_);
-    });
 
     // clear input and remove reply thread
     QObject::connect(this->ui_.cancelReplyButton, &Button::leftClicked, [this] {
         this->setReply(nullptr, {});
     });
 
-    for (auto *button : {this->ui_.emoteButton, this->ui_.outgoingTranslateButton,
-                         this->ui_.predictionButton, this->ui_.pollButton,
-                         this->ui_.vanityButton, this->ui_.cancelReplyButton})
+    for (auto *button : std::array<Button *, 4>{
+             this->ui_.emoteButton, this->ui_.outgoingTranslateButton,
+             this->ui_.moreActionsButton, this->ui_.cancelReplyButton})
     {
         button->setContextMenuPolicy(Qt::CustomContextMenu);
         QObject::connect(button, &QWidget::customContextMenuRequested, this,
@@ -2700,7 +2674,12 @@ QSize SplitInput::minimumSizeHint() const
                                   this->ui_.sendButton->isVisible()
                               ? compactWidgetWidth(this->ui_.sendButton)
                               : 0;
+    const int moreWidth = this->ui_.moreActionsButton != nullptr &&
+                                  !this->ui_.moreActionsButton->isHidden()
+                              ? compactWidgetWidth(this->ui_.moreActionsButton)
+                              : 0;
     const int compactWidth = textWidth + emoteWidth + translateWidth + sendWidth +
+                             moreWidth +
                              wrapperMargins.left() + wrapperMargins.right() +
                              outerMargins.left() + outerMargins.right() + 2;
 
@@ -2767,6 +2746,9 @@ void SplitInput::themeChangedEvent()
     pointsPalette.setColor(QPalette::WindowText, channelPointsColor);
     this->ui_.channelPointsLabel->setPalette(pointsPalette);
     this->ui_.sendWaitStatus->setPalette(pointsPalette);
+    this->ui_.moreActionsButton->setOptions({
+        .foreground = this->theme->splits.input.text,
+    });
 
     QPalette searchPalette = this->ui_.historySearchWrap->palette();
     searchPalette.setColor(QPalette::Window,
@@ -2917,22 +2899,14 @@ void SplitInput::updateEmoteButton()
             0, 0, int(std::round(2 * scale)), labelBottomInset);
     }
 
-    if (this->ui_.predictionButton)
+    if (this->ui_.moreActionsButton)
     {
-        this->ui_.predictionButton->setFixedSize(buttonSize, buttonSize);
-    }
-    if (this->ui_.pollButton)
-    {
-        this->ui_.pollButton->setFixedSize(buttonSize, buttonSize);
+        this->ui_.moreActionsButton->setFixedSize(buttonSize, buttonSize);
     }
     if (this->ui_.outgoingTranslateButton)
     {
         this->ui_.outgoingTranslateButton->setFixedSize(buttonSize,
                                                         buttonSize);
-    }
-    if (this->ui_.vanityButton)
-    {
-        this->ui_.vanityButton->setFixedSize(buttonSize, buttonSize);
     }
 
     this->updateActionRowCompactness();
@@ -2948,9 +2922,9 @@ void SplitInput::updateCancelReplyButton()
 
 void SplitInput::setControlIconScale(qreal scale)
 {
-    for (auto *button : {this->ui_.emoteButton, this->ui_.outgoingTranslateButton,
-                         this->ui_.predictionButton, this->ui_.pollButton,
-                         this->ui_.vanityButton, this->ui_.cancelReplyButton})
+    for (auto *button : std::array<Button *, 4>{
+             this->ui_.emoteButton, this->ui_.outgoingTranslateButton,
+             this->ui_.moreActionsButton, this->ui_.cancelReplyButton})
     {
         if (button != nullptr)
         {
@@ -2992,25 +2966,6 @@ void SplitInput::updateActionRowCompactness()
                            std::max(56, int(std::round(92 * this->scale())))
                      : std::numeric_limits<int>::max();
 
-    auto tryFit = [&](QWidget *widget, bool wanted) {
-        if (!wanted || widget == nullptr)
-        {
-            return false;
-        }
-        if (!hasRealWidth)
-        {
-            return true;
-        }
-
-        const auto width = compactWidgetWidth(widget);
-        if (width > budget)
-        {
-            return false;
-        }
-        budget -= width;
-        return true;
-    };
-
     auto setExplicitVisible = [](QWidget *widget, bool visible) {
         if (widget == nullptr || widget->isHidden() == !visible)
         {
@@ -3023,10 +2978,13 @@ void SplitInput::updateActionRowCompactness()
     const bool showEmoteButton = !getSettings()->hideEmojiButton;
     const bool showTranslateButton = getSettings()->showOutgoingTranslationButton;
     const auto selectedChannel = this->split_->getSelectedChannel();
-    const bool showVanityButton =
+    const bool showVanity =
         getSettings()->showVanityButton && selectedChannel != nullptr &&
         std::dynamic_pointer_cast<TwitchChannel>(selectedChannel) != nullptr &&
         !getApp()->getAccounts()->twitch.getCurrent()->isAnon();
+    this->ui_.vanityAction->setVisible(showVanity);
+    const bool showMore = showVanity || this->ui_.predictionAction->isVisible() ||
+                          this->ui_.pollAction->isVisible();
     if (hasRealWidth && this->ui_.sendButton != nullptr &&
         this->ui_.sendButton->isVisible())
     {
@@ -3040,40 +2998,24 @@ void SplitInput::updateActionRowCompactness()
     {
         budget -= compactWidgetWidth(this->ui_.outgoingTranslateButton);
     }
-    if (hasRealWidth && showVanityButton)
+    if (hasRealWidth && showMore)
     {
-        budget -= compactWidgetWidth(this->ui_.vanityButton);
+        budget -= compactWidgetWidth(this->ui_.moreActionsButton);
     }
 
-    auto reserveEvenIfTight = [&](QWidget *widget, bool wanted) {
-        if (!wanted || widget == nullptr)
-        {
-            return false;
-        }
-        if (hasRealWidth)
-        {
-            budget -= compactWidgetWidth(widget);
-        }
-        return true;
-    };
-
-    const bool showChannelPoints = reserveEvenIfTight(
-        this->ui_.channelPointsLabel, this->channelPointsLabelWanted_);
-    const bool showPredictionButton =
-        tryFit(this->ui_.predictionButton, this->predictionButtonWanted_);
-    const bool showPollButton =
-        tryFit(this->ui_.pollButton, this->pollButtonWanted_);
-    const bool showSendWaitStatus =
-        tryFit(this->ui_.sendWaitStatus, this->sendWaitStatusWanted_);
+    const bool showChannelPoints = this->channelPointsLabelWanted_;
+    if (hasRealWidth && showChannelPoints)
+    {
+        budget -= compactWidgetWidth(this->ui_.channelPointsLabel);
+    }
+    const bool showSendWaitStatus = this->sendWaitStatusWanted_ &&
+        (!hasRealWidth || compactWidgetWidth(this->ui_.sendWaitStatus) <= budget);
 
     bool changed = false;
     changed |= setExplicitVisible(this->ui_.emoteButton, showEmoteButton);
     changed |= setExplicitVisible(this->ui_.outgoingTranslateButton,
                                   showTranslateButton);
-    changed |= setExplicitVisible(this->ui_.vanityButton, showVanityButton);
-    changed |=
-        setExplicitVisible(this->ui_.predictionButton, showPredictionButton);
-    changed |= setExplicitVisible(this->ui_.pollButton, showPollButton);
+    changed |= setExplicitVisible(this->ui_.moreActionsButton, showMore);
     changed |= setExplicitVisible(lengthLabel, showTextLength);
     changed |= setExplicitVisible(this->ui_.sendWaitStatus, showSendWaitStatus);
     changed |=
@@ -5922,22 +5864,21 @@ void SplitInput::bindChannelPoints(TwitchChannel *channel)
             return poll->has_value() &&
                    (*poll)->status.compare("ACTIVE", Qt::CaseInsensitive) == 0;
         }();
-        this->predictionButtonWanted_ =
+        this->ui_.predictionAction->setVisible(
             getSettings()->enablePredictions &&
-            getSettings()->showPredictionButton && canModerate;
-        this->pollButtonWanted_ =
+            getSettings()->showPredictionButton && canModerate);
+        this->ui_.pollAction->setVisible(
             getSettings()->enablePolls && getSettings()->showPollButton &&
-            (canModerate || hasActivePoll);
-        this->ui_.pollButton->setToolTip(hasActivePoll ? "Open poll"
-                                                       : "Create poll");
+            (canModerate || hasActivePoll));
+        this->ui_.pollAction->setText(hasActivePoll ? "Open poll" : "Create poll");
         this->updateActionRowCompactness();
     };
 
     if (!channel)
     {
         this->clearChannelPointsDisplay();
-        this->predictionButtonWanted_ = false;
-        this->pollButtonWanted_ = false;
+        this->ui_.predictionAction->setVisible(false);
+        this->ui_.pollAction->setVisible(false);
         this->updateActionRowCompactness();
         return;
     }
@@ -5950,14 +5891,6 @@ void SplitInput::bindChannelPoints(TwitchChannel *channel)
     if (!getSettings()->enableChannelPointsDisplay)
     {
         this->clearChannelPointsDisplay();
-        return;
-    }
-
-    if (!(channel && getSettings()->enableChannelPointsDisplay))
-    {
-        this->clearChannelPointsDisplay();
-        this->predictionButtonWanted_ = false;
-        this->updateActionRowCompactness();
         return;
     }
 

@@ -23,6 +23,7 @@
 #include "widgets/settingspages/ExternalToolsPage.hpp"
 #include "widgets/settingspages/FiltersPage.hpp"
 #include "widgets/settingspages/GeneralPage.hpp"
+#include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/HighlightingPage.hpp"
 #include "widgets/settingspages/IgnoresPage.hpp"
 #include "widgets/settingspages/KeyboardSettingsPage.hpp"
@@ -651,6 +652,10 @@ bool SettingsDialog::openFavorite(const QString &key, const QString &section)
     for (auto *child = *found; child != this && child->parentWidget();
          child = child->parentWidget())
     {
+        if (auto *view = qobject_cast<GeneralPageView *>(child))
+        {
+            view->expandAdvancedGroupFor(*found);
+        }
         if (auto *stack = qobject_cast<QStackedWidget *>(child->parentWidget());
             stack && stack->indexOf(child) >= 0)
         {
