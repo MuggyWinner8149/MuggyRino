@@ -878,6 +878,16 @@ jobs:
           echo '::error::The public update feed did not return the expected stable release and packages.'
           exit 1
 
+  publish-download-page:
+    needs: verify-public-update
+    uses: ./.github/workflows/muggyrino-downloads.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      minimumTag: ${{ github.ref_name }}
+
   prepare-winget:
     name: Prepare Windows Package Manager metadata
     needs: verify-public-update

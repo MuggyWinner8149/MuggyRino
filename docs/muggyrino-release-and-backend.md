@@ -40,7 +40,7 @@ The Mac bundle requires native launches and the package verifier checks both CPU
 
 ### Download page and package managers
 
-The [download page](https://muggywinner8149.github.io/MuggyRino/) reads the latest public GitHub release. The static copy includes a cached listing for visitors whose network cannot reach the GitHub API. To update the page assets and cached listing, run `python3 site/build.py <empty-staging-folder>` and publish that output on the `gh-pages` branch.
+The [download page](https://muggywinner8149.github.io/MuggyRino/) reads the latest public GitHub release. Once the updater feed has passed its checks, the release workflow deploys the page with a fresh saved listing for visitors whose network cannot reach the GitHub API. Run **Publish MuggyRino download page** from `main` to refresh the page on its own. The `github-pages` environment allows `main` and stable release tags.
 
 The package workflow produces WinGet metadata for both current Windows Setup downloads after the public update feed passes its checks. Microsoft’s package repository handles WinGet validation and publication. The Mac DMG preview and Linux AppImages remain available from the download page.
 

@@ -1,0 +1,66 @@
+---
+name: Publish MuggyRino download page
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      minimumTag:
+        type: string
+        required: true
+
+concurrency:
+  group: muggy-download-page
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Update the saved download list
+    if: github.repository == 'MuggyWinner8149/MuggyRino'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Stage the complete public release listing
+        env:
+          MINIMUM_TAG: ${{ inputs.minimumTag }}
+        run: python3 site/build.py "$RUNNER_TEMP/downloads" --minimum-tag "$MINIMUM_TAG"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ runner.temp }}/downloads
+      - uses: actions/deploy-pages@v5
+        id: deploy
+      - name: Verify the live fallback matches the published listing
+        shell: bash
+        env:
+          PAGE_URL: ${{ steps.deploy.outputs.page_url }}
+        run: |
+          set -euo pipefail
+          [[ "$PAGE_URL" == 'https://muggywinner8149.github.io/MuggyRino/' ]]
+          for attempt in {1..15}; do
+            if curl --fail --silent --show-error --connect-timeout 5 --max-time 10 \
+              "${PAGE_URL}release.json?deployment=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+              -o "$RUNNER_TEMP/live-downloads.json" && \
+              cmp -s "$RUNNER_TEMP/downloads/release.json" "$RUNNER_TEMP/live-downloads.json"; then
+              jq -r '"The download page now lists \(.tag_name) with \(.assets | length) packages."' \
+                "$RUNNER_TEMP/live-downloads.json"
+              exit 0
+            fi
+            if [[ "$attempt" -lt 15 ]]; then
+              sleep 7
+            fi
+          done
+          echo '::error::The live download page did not return the new release listing.'
+          exit 1
