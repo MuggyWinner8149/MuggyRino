@@ -882,6 +882,7 @@ jobs:
     needs: verify-public-update
     uses: ./.github/workflows/muggyrino-downloads.yml
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write

@@ -20,6 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       pages: write
       id-token: write
@@ -38,10 +39,36 @@ jobs:
           MINIMUM_TAG: ${{ inputs.minimumTag }}
         run: python3 site/build.py "$RUNNER_TEMP/downloads" --minimum-tag "$MINIMUM_TAG"
       - uses: actions/upload-pages-artifact@v5
+        id: upload
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: ${{ runner.temp }}/downloads
+      - name: Wait for the uploaded artifact to be listed
+        timeout-minutes: 2
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          for attempt in {1..16}; do
+            if gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+              -f name="$ARTIFACT_NAME" | jq -e --argjson id "$ARTIFACT_ID" \
+              'any(.artifacts[]; .id == $id and .expired == false and .size_in_bytes > 0)' >/dev/null; then
+              exit 0
+            fi
+            if [[ "$attempt" -lt 16 ]]; then
+              sleep 4
+            fi
+          done
+          echo '::error::GitHub did not list the uploaded Pages artifact in time.'
+          exit 1
       - uses: actions/deploy-pages@v5
         id: deploy
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
       - name: Verify the live fallback matches the published listing
         shell: bash
         env:
