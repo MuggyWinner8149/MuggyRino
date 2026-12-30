@@ -512,6 +512,7 @@ def fixture_environment(port, proxy_port):
 def launch_copy(storage, port, proxy_port, output_stream, launcher=None, measure=False):
     environment = fixture_environment(port, proxy_port)
     environment["QT_FORCE_STDERR_LOGGING"] = "1"
+    environment["QT_MESSAGE_PATTERN"] = "[%{time process}] %{category}: %{message}"
     if measure:
         environment["MUGGYRINO_REPLAY_UI"] = "1"
     return subprocess.Popen(
@@ -674,10 +675,13 @@ def run(args, output):
                             "logging messages before the disconnect",
                         )
                         disconnected = time.monotonic()
+                        trace = {"start": app_log.stat().st_size}
                         irc.disconnect()
                         wait_for(irc.ready, process, 75,
                                  "rejoining all rooms during the replay")
                         elapsed = time.monotonic() - disconnected
+                        trace["end"] = app_log.stat().st_size
+                        result.setdefault("reconnect_log_ranges", []).append(trace)
                         reconnect_delay += max(0, time.monotonic() - deadline)
                         result["reconnects"].append(round(elapsed, 2))
                         save_result(output, result)

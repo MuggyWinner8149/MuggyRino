@@ -134,5 +134,6 @@ jobs:
             replay/report.json
             replay/samples.csv
             replay/app-tail.txt
+            replay/app.log
           if-no-files-found: ignore
           retention-days: 30
