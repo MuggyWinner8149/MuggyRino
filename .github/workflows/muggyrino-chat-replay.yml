@@ -65,7 +65,7 @@ jobs:
       - name: Read the packaged Linux candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 52781776685 --repo "$GITHUB_REPOSITORY" --name MuggyRino-linux-x86_64 --dir candidate
+        run: gh run download 52786656934 --repo "$GITHUB_REPOSITORY" --name MuggyRino-linux-x86_64 --dir candidate
       - name: Verify the package and replay chat
         shell: bash
         env:
