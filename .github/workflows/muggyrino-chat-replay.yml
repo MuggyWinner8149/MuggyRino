@@ -43,10 +43,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15-intel
-            platform: macos
-            artifact: MuggyRino-macos-universal
-            package: MuggyRino-macos-universal.dmg
+          - os: windows-2022
+            platform: windows-x64
+            artifact: MuggyRino-windows-x64
+            package: MuggyRino-windows-x64-portable.zip
     steps:
       - uses: actions/checkout@v6
         with:
@@ -62,10 +62,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
-      - name: Read the packaged Mac candidate
+      - name: Read the packaged Windows candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 52786745248 --repo "$GITHUB_REPOSITORY" --name MuggyRino-macos-universal --dir candidate
+        run: gh run download 52791493037 --repo "$GITHUB_REPOSITORY" --name MuggyRino-windows-x64 --dir candidate
       - name: Verify the package and replay chat
         shell: bash
         env:
