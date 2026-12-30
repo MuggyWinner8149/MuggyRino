@@ -67,6 +67,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
       - name: Read the verified release candidate
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_ARTIFACT: ${{ matrix.artifact }}
