@@ -26,6 +26,7 @@
 #include "widgets/splits/SplitHeader.hpp"
 #include "widgets/splits/SplitInput.hpp"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -43,10 +44,12 @@
 #include <QLayout>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -221,7 +224,7 @@ TEST(RoomToolsTest, PersonalInboxLoadsUnreadEntriesAndRemovesReadItemsOnSave)
         const QByteArray saved = R"([{"platform":"Twitch","channel":"fixture",
                                        "author":"viewer","text":"Unread sample",
                                        "id":"only-this-message","reason":"Replies",
-                                       "sentAt":"2026-12-30T19:05:00.000Z"}])";
+                                       "accent":"#2ea0bc","sentAt":"2026-12-30T19:05:00.000Z"}])";
         ASSERT_EQ(file.write(saved), saved.size());
     }
 
@@ -241,6 +244,11 @@ TEST(RoomToolsTest, PersonalInboxLoadsUnreadEntriesAndRemovesReadItemsOnSave)
     ASSERT_NE(inboxList, nullptr);
     ASSERT_EQ(inboxList->count(), 1);
     EXPECT_TRUE(inboxList->item(0)->text().contains(QStringLiteral("Unread sample")));
+    EXPECT_FALSE(inboxList->item(0)->icon().isNull());
+    auto *unreadOnly = dialog->findChild<QCheckBox *>();
+    ASSERT_NE(unreadOnly, nullptr);
+    EXPECT_EQ(unreadOnly->text(), QStringLiteral("Only unread"));
+    unreadOnly->setChecked(true);
     inboxList->setCurrentRow(0);
     auto *mark = namedButton(*dialog, QStringLiteral("Mark read"));
     ASSERT_NE(mark, nullptr);
@@ -266,7 +274,132 @@ TEST(RoomToolsTest, PersonalInboxLoadsUnreadEntriesAndRemovesReadItemsOnSave)
     }
     EXPECT_EQ(contents, QByteArray("[]"));
     EXPECT_EQ(inboxList->count(), 1);
+    EXPECT_TRUE(inboxList->item(0)->isHidden());
+    unreadOnly->setChecked(false);
+    EXPECT_FALSE(inboxList->item(0)->isHidden());
+    inboxList->setCurrentRow(0);
     EXPECT_EQ(mark->text(), QStringLiteral("Mark unread"));
+    dialog->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+TEST(RoomToolsTest, InboxRuleSnoozeAndColorSurviveReloadAndKeepExistingMatches)
+{
+    QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    const auto rulePath = profile.filePath(QStringLiteral("personal-inbox-rules.json"));
+    const auto color = QStringLiteral("#2ea0bc");
+    {
+        QFile file(rulePath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        const QByteArray bytes = QJsonDocument(QJsonArray{QJsonObject{
+            {QStringLiteral("name"), QStringLiteral("My room")},
+            {QStringLiteral("platform"), QStringLiteral("Twitch")},
+            {QStringLiteral("channel"), QStringLiteral("fixture")},
+            {QStringLiteral("event"), 0},
+            {QStringLiteral("enabled"), true},
+            {QStringLiteral("accent"), color},
+            {QStringLiteral("snoozedUntil"),
+             QDateTime::currentDateTimeUtc().addSecs(900).toString(Qt::ISODateWithMs)},
+        }}).toJson();
+        ASSERT_EQ(file.write(bytes), bytes.size());
+    }
+    RoomSplitApp app(profile.path());
+    QWidget parent;
+    showPersonalInbox(&parent);
+    auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    QListWidget *rules = nullptr;
+    QListWidget *entries = nullptr;
+    for (auto *list : dialog->findChildren<QListWidget *>())
+    {
+        if (list->accessibleName() == QStringLiteral("Inbox rules"))
+        {
+            rules = list;
+        }
+        if (list->accessibleName() == QStringLiteral("Inbox messages"))
+        {
+            entries = list;
+        }
+    }
+    ASSERT_NE(rules, nullptr);
+    ASSERT_NE(entries, nullptr);
+    ASSERT_EQ(rules->count(), 1);
+    EXPECT_TRUE(rules->item(0)->text().contains(QStringLiteral("snoozed until")));
+    EXPECT_FALSE(rules->item(0)->icon().isNull());
+
+    Split split(nullptr);
+    auto channel = std::make_shared<Channel>(QStringLiteral("fixture"), Channel::Type::Twitch);
+    split.setChannel(IndirectChannel(channel));
+    const auto observe = [&split](const QString &id) {
+        auto message = std::make_shared<Message>();
+        message->id = id;
+        message->channelName = QStringLiteral("fixture");
+        message->loginName = QStringLiteral("viewer");
+        message->messageText = QStringLiteral("Public replay sample");
+        message->serverReceivedTime = QDateTime::currentDateTimeUtc();
+        observePersonalInbox(&split, message, {});
+    };
+    observe(QStringLiteral("while-snoozed"));
+    EXPECT_EQ(entries->count(), 0);
+
+    auto *tabs = dialog->findChild<QTabWidget *>();
+    ASSERT_NE(tabs, nullptr);
+    tabs->setCurrentIndex(1);
+    auto *button = namedButton(*dialog, QStringLiteral("Snooze rule"));
+    ASSERT_NE(button, nullptr);
+    ASSERT_NE(button->menu(), nullptr);
+    const auto action = [button](const QString &label) -> QAction * {
+        for (auto *item : button->menu()->actions())
+        {
+            if (item->text() == label)
+            {
+                return item;
+            }
+        }
+        return nullptr;
+    };
+    const auto read = [&] {
+        QFile file(rulePath);
+        if (!file.open(QIODevice::ReadOnly))
+        {
+            return QJsonObject{};
+        }
+        const auto values = QJsonDocument::fromJson(file.readAll()).array();
+        return values.at(0).toObject();
+    };
+    auto *resume = action(QStringLiteral("Resume collecting"));
+    ASSERT_NE(resume, nullptr);
+    resume->trigger();
+    EXPECT_TRUE(read().value(QStringLiteral("snoozedUntil")).toString().isEmpty());
+    EXPECT_EQ(read().value(QStringLiteral("accent")).toString(), color);
+    observe(QStringLiteral("after-resume"));
+    ASSERT_EQ(entries->count(), 1);
+    EXPECT_FALSE(entries->item(0)->icon().isNull());
+
+    auto *hour = action(QStringLiteral("1 hour"));
+    ASSERT_NE(hour, nullptr);
+    hour->trigger();
+    const auto until = QDateTime::fromString(
+        read().value(QStringLiteral("snoozedUntil")).toString(), Qt::ISODateWithMs);
+    EXPECT_GT(QDateTime::currentDateTimeUtc().secsTo(until), 3500);
+    EXPECT_EQ(read().value(QStringLiteral("accent")).toString(), color);
+    observe(QStringLiteral("after-second-snooze"));
+    EXPECT_EQ(entries->count(), 1);
+
+    QElapsedTimer wait;
+    wait.start();
+    const auto unreadPath = profile.filePath(QStringLiteral("personal-inbox-unread.json"));
+    while (wait.elapsed() < 3500 && !QFileInfo::exists(unreadPath))
+    {
+        QCoreApplication::processEvents();
+        QThread::msleep(20);
+    }
+    QFile unread(unreadPath);
+    ASSERT_TRUE(unread.open(QIODevice::ReadOnly));
+    const auto records = QJsonDocument::fromJson(unread.readAll()).array();
+    ASSERT_EQ(records.size(), 1);
+    EXPECT_EQ(records.at(0).toObject().value(QStringLiteral("accent")).toString(), color);
     dialog->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }

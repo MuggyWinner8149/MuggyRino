@@ -150,22 +150,22 @@ void RecordedChatView::showPage()
         }
         const auto insertionPoint = cursor.position();
         cursor.insertText(text);
-        auto block = document->findBlock(insertionPoint);
+        auto timestampBlock = document->findBlock(insertionPoint);
         if (!sameDate)
         {
-            block = block.next();
+            timestampBlock = timestampBlock.next();
         }
         for (const auto &time : page.timestamps)
         {
-            if (!block.isValid())
+            if (!timestampBlock.isValid())
             {
                 break;
             }
             if (time.isValid())
             {
-                block.setUserData(new RecordedLineTime(time));
+                timestampBlock.setUserData(new RecordedLineTime(time));
             }
-            block = block.next();
+            timestampBlock = timestampBlock.next();
         }
         constexpr int MAX_LOADED_BLOCKS = 2000;
         if (document->blockCount() > MAX_LOADED_BLOCKS)

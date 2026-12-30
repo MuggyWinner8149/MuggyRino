@@ -797,10 +797,16 @@ jobs:
       candidate: true
       macAsset: ${{ github.event_name == 'push' && vars.MUGGYRINO_MAC_PREVIEW == 'true' && 'MuggyRino-macos-universal-preview.dmg' || 'MuggyRino-macos-universal.dmg' }}
 
+  release-ui:
+    name: Verify the chat and settings interface before release
+    needs: release-preflight
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/muggyrino-ui-checks.yml
+
   publish:
     name: Publish the complete MuggyRino release
     if: github.event_name == 'push'
-    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos, upgrade-profile, replay-candidate]
+    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos, upgrade-profile, replay-candidate, release-ui]
     runs-on: ubuntu-latest
     concurrency:
       group: muggyrino-stable-release

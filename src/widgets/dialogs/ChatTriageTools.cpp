@@ -23,10 +23,12 @@
 #include "widgets/Notebook.hpp"
 #include "widgets/Window.hpp"
 #include "widgets/helper/ChannelView.hpp"
+#include "widgets/layout/FlowLayout.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
@@ -43,6 +45,8 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
+#include <QMenu>
+#include <QPixmap>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -51,6 +55,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QTabWidget>
+#include <QTimeZone>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -202,6 +207,7 @@ struct Entry {
     std::weak_ptr<const Message> liveMessage;
     QPointer<Split> split;
     bool unread = true;
+    QColor accent;
 };
 
 bool sameMessage(const Entry &entry, const SavedMessage &message,
@@ -527,7 +533,30 @@ struct InboxRule {
     QString keyword;
     int event = All;
     bool enabled = true;
+    QColor accent;
+    QDateTime snoozedUntil;
+
+    bool isSnoozed(const QDateTime &now) const
+    {
+        return this->snoozedUntil.isValid() && this->snoozedUntil > now;
+    }
 };
+
+QString accentName(const QColor &color)
+{
+    return color.isValid() ? color.name() : QString{};
+}
+
+QIcon accentIcon(const QColor &color)
+{
+    if (!color.isValid())
+    {
+        return {};
+    }
+    QPixmap swatch(10, 10);
+    swatch.fill(color);
+    return QIcon(swatch);
+}
 
 bool isPlatform(const QString &platform)
 {
@@ -549,12 +578,14 @@ bool isRuleValid(const InboxRule &rule)
                      rule.keyword.size()}) <= MAX_FIELD_CHARS;
 }
 
-bool matches(const InboxRule &rule, const SavedMessage &message, int events)
+bool matches(const InboxRule &rule, const SavedMessage &message, int events,
+             const QDateTime &now)
 {
     const auto channelCase = message.platform == QStringLiteral("YouTube")
                                  ? Qt::CaseSensitive
                                  : Qt::CaseInsensitive;
-    return rule.enabled && (rule.event == All || (events & rule.event) != 0) &&
+    return rule.enabled && !rule.isSnoozed(now) &&
+           (rule.event == All || (events & rule.event) != 0) &&
            (rule.platform.isEmpty() || rule.platform == message.platform) &&
            (rule.channel.isEmpty() ||
             rule.channel.compare(message.channel, channelCase) == 0) &&
@@ -627,7 +658,8 @@ struct InboxState {
                               .author = std::move(author),
                               .text = std::move(text),
                               .sentAt = timestamp},
-                 std::move(reason), {}, {}});
+                 std::move(reason), {}, {}, true,
+                 QColor(row.value(QStringLiteral("accent")).toString())});
         }
     }
 
@@ -653,6 +685,7 @@ struct InboxState {
                 {QStringLiteral("text"), message.text.left(8192)},
                 {QStringLiteral("id"), message.messageId},
                 {QStringLiteral("reason"), entry.reason.left(2048)},
+                {QStringLiteral("accent"), accentName(entry.accent)},
                 {QStringLiteral("sentAt"), message.sentAt.toUTC().toString(Qt::ISODateWithMs)},
             });
         }
@@ -715,6 +748,7 @@ struct InboxState {
         this->entrySaveFailed = false;
         this->hasEnabledRule = false;
         this->wantsMentions = false;
+        this->hasSnoozedRule = false;
         if (directory.isEmpty())
         {
             return;
@@ -753,7 +787,12 @@ struct InboxState {
                 .keyword = object.value(QStringLiteral("keyword")).toString(),
                 .event = object.value(QStringLiteral("event")).toInt(-1),
                 .enabled =
-                    object.value(QStringLiteral("enabled")).toBool(false)};
+                    object.value(QStringLiteral("enabled")).toBool(false),
+                .accent = QColor(object.value(QStringLiteral("accent")).toString()),
+                .snoozedUntil = QDateTime::fromString(
+                    object.value(QStringLiteral("snoozedUntil")).toString(),
+                    Qt::ISODateWithMs),
+            };
             if (!isRuleValid(rule))
             {
                 this->rules.clear();
@@ -784,6 +823,9 @@ struct InboxState {
                 {QStringLiteral("keyword"), rule.keyword},
                 {QStringLiteral("event"), rule.event},
                 {QStringLiteral("enabled"), rule.enabled},
+                {QStringLiteral("accent"), accentName(rule.accent)},
+                {QStringLiteral("snoozedUntil"),
+                 rule.snoozedUntil.toUTC().toString(Qt::ISODateWithMs)},
             });
         }
         const auto path = inboxRulesPath(this->profile);
@@ -813,6 +855,10 @@ struct InboxState {
             std::ranges::any_of(this->rules, [](const InboxRule &rule) {
                 return rule.enabled && rule.event == Mention;
             });
+        this->hasSnoozedRule =
+            std::ranges::any_of(this->rules, [](const InboxRule &rule) {
+                return rule.enabled && rule.snoozedUntil.isValid();
+            });
     }
 
     QString profile;
@@ -826,6 +872,7 @@ struct InboxState {
     bool entrySaveFailed = false;
     bool hasEnabledRule = false;
     bool wantsMentions = false;
+    bool hasSnoozedRule = false;
 };
 
 InboxState &inbox()
@@ -1423,6 +1470,33 @@ std::optional<InboxRule> editRule(QWidget *parent, const InboxRule &initial)
         field(QStringLiteral("&Channel or source"), initial.channel);
     auto *sender = field(QStringLiteral("&Sender username"), initial.sender);
     auto *keyword = field(QStringLiteral("Text &contains"), initial.keyword);
+    auto accent = initial.accent;
+    auto *colorRow = new FlowLayout(FlowLayout::Options{0, 6, 4});
+    auto *choose = new QPushButton(QStringLiteral("Choose color…"), &dialog);
+    auto *reset = new QPushButton(QStringLiteral("Use default"), &dialog);
+    colorRow->addWidget(choose);
+    colorRow->addWidget(reset);
+    form->addRow(QStringLiteral("Rule color"), colorRow);
+    const auto showColor = [&] {
+        choose->setIcon(accentIcon(accent));
+        choose->setToolTip(accent.isValid() ? accentName(accent)
+                                           : QStringLiteral("Default color"));
+        reset->setEnabled(accent.isValid());
+    };
+    showColor();
+    QObject::connect(choose, &QPushButton::clicked, &dialog, [&] {
+        const auto chosen = QColorDialog::getColor(
+            accent, &dialog, QStringLiteral("Choose an inbox rule color"));
+        if (chosen.isValid())
+        {
+            accent = chosen;
+            showColor();
+        }
+    });
+    QObject::connect(reset, &QPushButton::clicked, &dialog, [&] {
+        accent = QColor{};
+        showColor();
+    });
     auto *enabled =
         new QCheckBox(QStringLiteral("Route matches to my inbox"), &dialog);
     enabled->setChecked(initial.enabled);
@@ -1450,6 +1524,8 @@ std::optional<InboxRule> editRule(QWidget *parent, const InboxRule &initial)
             .keyword = keyword->text().trimmed(),
             .event = event->currentData().toInt(),
             .enabled = enabled->isChecked(),
+            .accent = accent,
+            .snoozedUntil = initial.snoozedUntil,
         };
     };
     auto *buttons = new QDialogButtonBox(
@@ -1496,6 +1572,8 @@ public:
         auto *labels = new QPushButton(QStringLiteral("Labels…"), mail);
         searchRow->addWidget(labels);
         mailLayout->addLayout(searchRow);
+        this->unreadOnly_ = new QCheckBox(QStringLiteral("Only unread"), mail);
+        mailLayout->addWidget(this->unreadOnly_);
         this->entries_ = entryList(QStringLiteral("Inbox messages"), mail);
         mailLayout->addWidget(this->entries_, 1);
         this->details_ = detailsBox(mail);
@@ -1518,13 +1596,34 @@ public:
             rules));
         this->rules_ = entryList(QStringLiteral("Inbox rules"), rules);
         rulesLayout->addWidget(this->rules_, 1);
-        auto *ruleButtons = new QHBoxLayout;
+        auto *ruleButtons = new FlowLayout(FlowLayout::Options{0, 6, 4});
         auto *add = new QPushButton(QStringLiteral("Add rule…"), rules);
         auto *edit = new QPushButton(QStringLiteral("Edit rule…"), rules);
         auto *remove = new QPushButton(QStringLiteral("Remove rule"), rules);
+        auto *snooze = new QPushButton(QStringLiteral("Snooze rule"), rules);
+        auto *snoozeMenu = new QMenu(snooze);
+        snoozeMenu->addAction(QStringLiteral("15 minutes"), this, [this] {
+            this->snoozeSelectedRule(QDateTime::currentDateTimeUtc().addSecs(15 * 60));
+        });
+        snoozeMenu->addAction(QStringLiteral("1 hour"), this, [this] {
+            this->snoozeSelectedRule(QDateTime::currentDateTimeUtc().addSecs(60 * 60));
+        });
+        snoozeMenu->addAction(QStringLiteral("Until tomorrow"), this, [this] {
+            this->snoozeSelectedRule(QDate::currentDate().addDays(1).startOfDay(
+                QTimeZone::systemTimeZone()));
+        });
+        snoozeMenu->addSeparator();
+        auto *resume = snoozeMenu->addAction(QStringLiteral("Resume collecting"), this,
+                                             [this] { this->snoozeSelectedRule({}); });
+        snooze->setMenu(snoozeMenu);
         ruleButtons->addWidget(add);
         ruleButtons->addWidget(edit);
+        ruleButtons->addWidget(snooze);
         ruleButtons->addWidget(remove);
+        this->ruleWakeup_ = new QTimer(this);
+        this->ruleWakeup_->setSingleShot(true);
+        connect(this->ruleWakeup_, &QTimer::timeout, this,
+                [this] { this->reloadRules(); });
         rulesLayout->addLayout(ruleButtons);
         tabs->addTab(rules, QStringLiteral("Rules"));
         this->status_ = label({}, this);
@@ -1556,14 +1655,24 @@ public:
             this->applyMessageSearch();
             updateEntry();
         });
-        const auto updateRule = [this, add, edit, remove] {
+        const auto updateRule = [this, add, edit, remove, snooze] {
             const bool ready = this->state_.error.isEmpty();
             const bool selected = this->rules_->currentRow() >= 0;
             add->setEnabled(ready &&
                             this->state_.rules.size() < MAX_INBOX_RULES);
             edit->setEnabled(ready && selected);
             remove->setEnabled(ready && selected);
+            const auto *rule = this->selectedRule();
+            snooze->setEnabled(ready && rule && rule->enabled);
         };
+        connect(snoozeMenu, &QMenu::aboutToShow, this, [this, resume] {
+            const auto *rule = this->selectedRule();
+            resume->setEnabled(rule && rule->isSnoozed(QDateTime::currentDateTimeUtc()));
+        });
+        connect(this->unreadOnly_, &QCheckBox::toggled, this, [this, updateEntry] {
+            this->applyMessageSearch();
+            updateEntry();
+        });
         connect(this->entries_, &QListWidget::currentRowChanged, this,
                 updateEntry);
         connect(this->rules_, &QListWidget::currentRowChanged, this,
@@ -1644,7 +1753,8 @@ public:
         this->labels_ = loadChatterLabels(getApp()->getPaths().miscDirectory).value_or(ChatterLabels{});
         for (const auto &entry : this->state_.entries)
         {
-            auto *row = new QListWidgetItem(this->labeledRow(entry), this->entries_);
+            auto *row = new QListWidgetItem(accentIcon(entry.accent), this->labeledRow(entry),
+                                            this->entries_);
             setUnreadFont(*row, entry.unread);
         }
         this->reloadRules();
@@ -1671,11 +1781,10 @@ public:
                 appendEntry(*this->entries_, this->state_.entries.front(),
                             MAX_INBOX_ENTRIES);
                 this->entries_->item(0)->setText(this->labeledRow(this->state_.entries.front()));
+                const auto &entry = this->state_.entries.front();
+                this->entries_->item(0)->setIcon(accentIcon(entry.accent));
                 setUnreadFont(*this->entries_->item(0), true);
-                if (!this->search_->text().trimmed().isEmpty())
-                {
-                    this->entries_->item(0)->setHidden(!this->messageMatches(this->state_.entries.front()));
-                }
+                this->entries_->item(0)->setHidden(!this->messageMatches(entry));
                 updateEntry();
                 this->updateStatus();
             });
@@ -1698,6 +1807,7 @@ private:
         const auto row = this->entries_->currentRow();
         this->state_.entries[static_cast<size_t>(row)].unread = unread;
         setUnreadFont(*this->entries_->item(row), unread);
+        this->applyMessageSearch();
         this->state_.scheduleEntrySave();
         this->updateStatus();
     }
@@ -1745,6 +1855,10 @@ private:
 
     bool messageMatches(const Entry &entry) const
     {
+        if (this->unreadOnly_->isChecked() && !entry.unread)
+        {
+            return false;
+        }
         const auto query = this->search_->text().trimmed();
         return query.isEmpty() || entry.message.text.contains(query, Qt::CaseInsensitive) ||
                entry.message.author.contains(query, Qt::CaseInsensitive) ||
@@ -1774,9 +1888,32 @@ private:
                    : nullptr;
     }
 
+    const InboxRule *selectedRule() const
+    {
+        const auto index = this->rules_->currentRow();
+        return index >= 0 && static_cast<size_t>(index) < this->state_.rules.size()
+                   ? &this->state_.rules[static_cast<size_t>(index)]
+                   : nullptr;
+    }
+
+    void snoozeSelectedRule(const QDateTime &until)
+    {
+        if (!this->selectedRule())
+        {
+            return;
+        }
+        auto next = this->state_.rules;
+        next[static_cast<size_t>(this->rules_->currentRow())].snoozedUntil =
+            until.toUTC();
+        this->saveRules(std::move(next));
+    }
+
     void reloadRules()
     {
         const int selected = this->rules_->currentRow();
+        const auto now = QDateTime::currentDateTimeUtc();
+        qint64 nextWake = 0;
+        this->ruleWakeup_->stop();
         this->rules_->clear();
         for (const auto &rule : this->state_.rules)
         {
@@ -1786,7 +1923,20 @@ private:
             {
                 text += QStringLiteral(" (paused)");
             }
-            this->rules_->addItem(text);
+            else if (rule.isSnoozed(now))
+            {
+                text += QStringLiteral(" (snoozed until %1)")
+                            .arg(QLocale().toString(rule.snoozedUntil.toLocalTime(),
+                                                     QLocale::ShortFormat));
+                const auto remaining = now.msecsTo(rule.snoozedUntil);
+                nextWake = nextWake == 0 ? remaining : std::min(nextWake, remaining);
+            }
+            new QListWidgetItem(accentIcon(rule.accent), text, this->rules_);
+        }
+        if (nextWake > 0)
+        {
+            // Limit the timer even if a rule file contains a far-future date.
+            this->ruleWakeup_->start(static_cast<int>(std::min<qint64>(nextWake, 86'399'900) + 100));
         }
         if (this->rules_->count() > 0)
         {
@@ -1837,6 +1987,8 @@ private:
     InboxState &state_;
     ChatterLabels labels_;
     QLineEdit *search_{};
+    QCheckBox *unreadOnly_{};
+    QTimer *ruleWakeup_{};
     QListWidget *entries_{};
     QListWidget *rules_{};
     QPlainTextEdit *details_{};
@@ -1903,6 +2055,15 @@ void observePersonalInbox(Split *split, const MessagePtr &message,
     {
         return;
     }
+    const auto now = state.hasSnoozedRule ? QDateTime::currentDateTimeUtc()
+                                          : QDateTime{};
+    if (state.hasSnoozedRule &&
+        std::ranges::none_of(state.rules, [&now](const InboxRule &rule) {
+            return rule.enabled && !rule.isSnoozed(now);
+        }))
+    {
+        return;
+    }
     auto candidate = split->getChannelView().publicMessageForTools(*message);
     if (!candidate)
     {
@@ -1912,11 +2073,16 @@ void observePersonalInbox(Split *split, const MessagePtr &message,
         classify(*message, overridingFlags.value_or(message->flags),
                  state.wantsMentions);
     QStringList reasons;
+    QColor accent;
     for (const auto &rule : state.rules)
     {
-        if (matches(rule, *candidate, events))
+        if (matches(rule, *candidate, events, now))
         {
             reasons.append(rule.name);
+            if (!accent.isValid() && rule.accent.isValid())
+            {
+                accent = rule.accent;
+            }
         }
     }
     if (reasons.isEmpty() ||
@@ -1928,7 +2094,7 @@ void observePersonalInbox(Split *split, const MessagePtr &message,
     }
     state.entries.push_front({std::move(*candidate),
                               reasons.join(QStringLiteral(", ")), message,
-                              split});
+                              split, true, accent});
     if (state.entries.size() > MAX_INBOX_ENTRIES)
     {
         state.entries.pop_back();
