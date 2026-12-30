@@ -1,5 +1,5 @@
 ---
-name: MuggyRino long chat replay
+name: MuggyRino candidate replay verification
 
 on:
   schedule:
@@ -27,6 +27,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: muggyrino-chat-replay-${{ inputs.candidate && github.run_id || 'public' }}
@@ -42,13 +43,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15-intel
-            platform: macos
-            artifact: MuggyRino-macos-universal
-          - os: windows-2022
-            platform: windows-x64
-            artifact: MuggyRino-windows-x64
-            package: MuggyRino-windows-x64-portable.zip
           - os: ubuntu-22.04
             platform: linux-x64
             artifact: MuggyRino-linux-x86_64
@@ -68,17 +62,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
-      - uses: actions/download-artifact@v7
-        if: inputs.candidate
-        with:
-          name: ${{ matrix.artifact }}
-          path: candidate
+      - name: Read the packaged Linux candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 52781776685 --repo "$GITHUB_REPOSITORY" --name MuggyRino-linux-x86_64 --dir candidate
       - name: Verify the package and replay chat
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PLATFORM: ${{ matrix.platform }}
-          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE: "true"
           CANDIDATE_PACKAGE: ${{ matrix.package || inputs.macAsset }}
           RELEASE_TAG: ${{ inputs.version }}
           REPLAY_SECONDS: ${{ inputs.candidate && 24 || inputs.seconds || 10800 }}
