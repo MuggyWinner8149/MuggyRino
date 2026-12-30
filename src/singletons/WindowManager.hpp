@@ -71,7 +71,7 @@ public:
     WindowManager &operator=(WindowManager &&) = delete;
 
     static void encodeTab(SplitContainer *tab, bool isSelected,
-                          QJsonObject &obj);
+                          QJsonObject &obj, bool includeReadingPosition = false);
     static void encodeChannel(IndirectChannel channel, QJsonObject &obj);
     static void encodeFilters(Split *split, QJsonArray &arr);
     static IndirectChannel decodeChannel(const SplitDescriptor &descriptor);
@@ -159,7 +159,7 @@ public:
 
 private:
     static void encodeNodeRecursively(SplitContainer::Node *node,
-                                      QJsonObject &obj);
+                                      QJsonObject &obj, bool includeReadingPosition);
 
     WindowLayout loadWindowLayoutFromFile() const;
 

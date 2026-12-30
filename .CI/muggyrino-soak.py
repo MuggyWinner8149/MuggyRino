@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,6 +33,8 @@ EMOTE_NAME = "SoakEmote"
 EMOTE_URL = "https://static-cdn.jtvnw.net/emoticons/v2/{}/default/dark/{}.0"
 MARKER = re.compile(rb"\bsoak-(\d+)-(\d+)\b")
 MIB = 1024 * 1024
+UI_TIMING = re.compile(rb"\bMUGGY_REPLAY_UI (typing|scrolling) ([0-9]+\.[0-9]+)\b")
+UI_TIMEOUT = re.compile(rb"\bMUGGY_REPLAY_UI_TIMEOUT (typing|scrolling)\b")
 
 
 def now_utc():
@@ -69,6 +72,12 @@ class ProcessUsage:
         ]
 
     def __init__(self):
+        self.process_type = None
+        if sys.platform != "darwin":
+            import psutil
+
+            self.process_type = psutil.Process
+            return
         scale = self.Timebase()
         if ctypes.CDLL(None).mach_timebase_info(ctypes.byref(scale)) != 0:
             raise RuntimeError("Could not read the Mach CPU timebase")
@@ -80,6 +89,10 @@ class ProcessUsage:
         self.read.restype = ctypes.c_int
 
     def __call__(self, pid):
+        if self.process_type is not None:
+            process = self.process_type(pid)
+            times = process.cpu_times()
+            return process.memory_info().rss / MIB, times.user + times.system
         counters = self.Counters()
         if self.read(pid, 0, ctypes.byref(counters)) != 0:
             raise OSError(ctypes.get_errno(), "Could not read process counters")
@@ -316,6 +329,38 @@ def seed_bundle(source, output, rooms, scrollback, fixture_name="Soak"):
     return app, storage, metadata["CFBundleShortVersionString"]
 
 
+def seed_native_package(package, output, rooms, scrollback, release_tag):
+    if sys.platform == "win32":
+        destination = output / "program"
+        with zipfile.ZipFile(package) as archive:
+            archive.extractall(destination)
+        candidates = list(destination.rglob("MuggyRino.exe"))
+        if len(candidates) != 1:
+            raise RuntimeError("The portable ZIP must contain one MuggyRino.exe")
+        launcher = candidates[0]
+        storage = launcher.parent
+    else:
+        image = output / "MuggyRino.AppImage"
+        shutil.copyfile(package, image)
+        image.chmod(0o755)
+        subprocess.run(
+            [image, "--appimage-extract"], cwd=output, check=True,
+            stdout=subprocess.DEVNULL, timeout=90,
+        )
+        unpacked = output / "squashfs-root"
+        launcher = unpacked / "AppRun"
+        storage = unpacked / "usr" / "bin"
+        if not launcher.is_file() or not (storage / "MuggyRino").is_file():
+            raise RuntimeError("The AppImage did not contain the expected MuggyRino launcher")
+    modes = storage / "modes"
+    if (storage / "Settings").exists():
+        raise RuntimeError("Replays require an empty test profile")
+    original_modes = modes.read_text() if modes.exists() else ""
+    modes.write_text(original_modes.rstrip() + "\nportable\n")
+    seed_profile(storage, rooms, scrollback)
+    return launcher, storage, release_tag
+
+
 def seed_profile(storage, rooms, scrollback):
     """Use the same anonymous tabs and local emote for package tests."""
     settings = storage / "Settings"
@@ -463,10 +508,14 @@ def fixture_environment(port, proxy_port):
     }
 
 
-def launch_copy(storage, port, proxy_port, output_stream):
+def launch_copy(storage, port, proxy_port, output_stream, launcher=None, measure=False):
+    environment = fixture_environment(port, proxy_port)
+    environment["QT_FORCE_STDERR_LOGGING"] = "1"
+    if measure:
+        environment["MUGGYRINO_REPLAY_UI"] = "1"
     return subprocess.Popen(
-        [str(storage / "MuggyRino"), "--safe-mode", "--login", "soak_guest"],
-        env=fixture_environment(port, proxy_port),
+        [str(launcher or (storage / "MuggyRino")), "--safe-mode", "--login", "soak_guest"],
+        env=environment,
         stdout=output_stream,
         stderr=subprocess.STDOUT,
     )
@@ -482,6 +531,29 @@ def stop_copy(process):
             process.wait(timeout=5)
 
 
+def read_ui_timings(log, start):
+    samples = {"typing": [], "scrolling": []}
+    timeouts = {"typing": 0, "scrolling": 0}
+    with log.open("rb") as stream:
+        stream.seek(start)
+        for line in stream:
+            if match := UI_TIMING.search(line):
+                kind, milliseconds = match.groups()
+                samples[kind.decode()].append(float(milliseconds))
+            elif match := UI_TIMEOUT.search(line):
+                timeouts[match[1].decode()] += 1
+    report = {}
+    for kind, values in samples.items():
+        values.sort()
+        report[kind] = {
+            "samples": len(values),
+            "timeouts": timeouts[kind],
+            "p50_ms": statistics.median(values) if values else None,
+            "p95_ms": values[(95 * len(values) + 99) // 100 - 1] if values else None,
+        }
+    return report
+
+
 def run(args, output):
     rooms = [f"soak_{i:02d}" for i in range(args.rooms)]
     result = {
@@ -494,10 +566,17 @@ def run(args, output):
         "reconnects": [],
     }
     save_result(output, result)
-    application, storage, version = seed_bundle(
-        args.app, output, rooms, args.scrollback
-    )
+    if sys.platform == "darwin":
+        application, storage, version = seed_bundle(args.app, output, rooms, args.scrollback)
+        launcher = None
+    else:
+        application, storage, version = seed_native_package(
+            args.app, output, rooms, args.scrollback, args.release_tag
+        )
+        launcher = application
     result.update(app=str(application), version=version, status="connecting")
+    result["memory_measurement"] = "physical footprint" if sys.platform == "darwin" else "RSS"
+
     usage = ProcessUsage()
     checker = LogCheck(storage / "Logs/Twitch/Channels", args.rooms)
     started = None
@@ -511,7 +590,7 @@ def run(args, output):
         port = fixtures.enter_context(serving(irc))
         proxy_port = fixtures.enter_context(serving(LocalProxy(port)))
         output_stream = fixtures.enter_context(app_log.open("wb"))
-        process = launch_copy(storage, port, proxy_port, output_stream)
+        process = launch_copy(storage, port, proxy_port, output_stream, launcher, measure=True)
         fixtures.callback(stop_copy, process)
         result["pid"] = process.pid
         save_result(output, result)
@@ -529,6 +608,7 @@ def run(args, output):
                 sent += count
             wait_for(lambda: checker.caught_up(sent), process, 40, "filling scrollback")
 
+            ui_start = app_log.stat().st_size
             result["status"] = "running"
             result["started_utc"] = now_utc()
             started = time.monotonic()
@@ -559,7 +639,7 @@ def run(args, output):
                 print(json.dumps(record), flush=True)
                 return record
 
-            with (output / "samples.csv").open("w") as sample_file:
+            with (output / "samples.csv").open("w", newline="") as sample_file:
                 columns = (
                     "seconds",
                     "footprint_mib",
@@ -643,6 +723,18 @@ def run(args, output):
                     late_median_mib=late,
                     median_change_mib=round(late - early, 1),
                 )
+            result["ui_timings"] = read_ui_timings(app_log, ui_start)
+            if args.require_ui_timings and any(
+                measurement["samples"] < 2 or measurement["timeouts"]
+                for measurement in result["ui_timings"].values()
+            ):
+                raise RuntimeError("Typing or scrolling samples did not reach a paint in time")
+            if args.max_ui_p95_ms and any(
+                measurement["p95_ms"] is not None
+                and measurement["p95_ms"] > args.max_ui_p95_ms
+                for measurement in result["ui_timings"].values()
+            ):
+                raise RuntimeError("Typing or scrolling exceeded the replay latency budget")
             if checker.unexpected or checker.lines != result["sent"]:
                 raise RuntimeError(
                     "Logged messages differ from the sent room sequences"
@@ -867,10 +959,14 @@ def run_faults(args, output):
 
 
 def main():
-    if sys.platform != "darwin":
-        raise SystemExit("This runner uses macOS process counters and .app bundles.")
+    if not (sys.platform in {"darwin", "win32"} or sys.platform.startswith("linux")):
+        raise SystemExit("The replay runner supports macOS, Windows, and Linux.")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", type=Path, help="MuggyRino.app to copy")
+    parser.add_argument("app", type=Path, help="MuggyRino.app, portable ZIP, or AppImage")
+    parser.add_argument("--release-tag", help="Release identifier to include in the report")
+    parser.add_argument("--require-ui-timings", action="store_true")
+    parser.add_argument("--max-ui-p95-ms", type=positive,
+                        help="Optional maximum p95 for both measured widget actions")
     parser.add_argument(
         "--output", type=Path, help="New directory for the isolated app and report"
     )
@@ -901,14 +997,22 @@ def main():
     )
     args = parser.parse_args()
     args.app = args.app.resolve()
-    source_storage = args.app / "Contents/MacOS"
-    if not (source_storage / "MuggyRino").is_file():
-        parser.error("app must be a MuggyRino.app bundle")
-    modes = source_storage / "modes"
-    if (source_storage / "Settings").exists() or (
-        modes.is_file() and b"portable" in modes.read_bytes().split()
-    ):
-        parser.error("use an app bundle without an existing portable profile")
+    if sys.platform == "darwin":
+        source_storage = args.app / "Contents/MacOS"
+        if not (source_storage / "MuggyRino").is_file():
+            parser.error("app must be a MuggyRino.app bundle")
+        modes = source_storage / "modes"
+        if (source_storage / "Settings").exists() or (
+            modes.is_file() and b"portable" in modes.read_bytes().split()
+        ):
+            parser.error("use an app bundle without an existing portable profile")
+    else:
+        suffix = ".zip" if sys.platform == "win32" else ".appimage"
+        if not args.app.is_file() or args.app.suffix.lower() != suffix:
+            parser.error(f"use a released MuggyRino {suffix} package")
+        if args.faults:
+            parser.error("the standalone fault drill currently uses the Mac bundle")
+
     output = (
         args.output.resolve()
         if args.output

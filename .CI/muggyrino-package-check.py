@@ -58,7 +58,7 @@ def verify_package(path, digest, size):
         )
 
 
-def download_release(repo, tag, platform, output):
+def download_release(repo, tag, platform, output, portable=False):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/MuggyRino", repo, re.IGNORECASE):
         raise ValueError("The release repository must be owner/MuggyRino")
     endpoint = "latest"
@@ -82,7 +82,11 @@ def download_release(repo, tag, platform, output):
     if release["draft"] or release["prerelease"] or (tag and tag != release_tag):
         raise ValueError("Expected the published, stable MuggyRino release")
     assets = {entry["name"]: entry for entry in release["assets"]}
-    for name in ASSETS[platform]:
+    choices = ASSETS[platform]
+    if portable and platform.startswith("windows-"):
+        arch = platform.removeprefix("windows-")
+        choices = (f"MuggyRino-windows-{arch}-portable.zip",)
+    for name in choices:
         if name in assets:
             asset = assets[name]
             break
@@ -556,6 +560,7 @@ def main():
     fetch.add_argument("--tag")
     fetch.add_argument("--platform", choices=ASSETS, required=True)
     fetch.add_argument("--output", type=Path, required=True)
+    fetch.add_argument("--portable", action="store_true", help="Fetch the portable Windows ZIP")
     upgrade = commands.add_parser(
         "upgrade", help="Install, reopen, and compare an existing profile"
     )
@@ -571,7 +576,7 @@ def main():
     args = parser.parse_args()
     if args.command == "fetch":
         package, _ = download_release(
-            args.repo, args.tag, args.platform, args.output.resolve()
+            args.repo, args.tag, args.platform, args.output.resolve(), args.portable
         )
         print(package)
     else:

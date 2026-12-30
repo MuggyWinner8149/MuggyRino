@@ -101,6 +101,7 @@ struct ArchiveCursor {
 
 struct ArchivePage {
     QStringList lines;
+    QList<QDateTime> timestamps;
     QDate date;
     std::optional<ArchiveCursor> earlier;
     bool skippedUntimedLines = false;
@@ -109,7 +110,8 @@ struct ArchivePage {
 
 LogTailPage readLogTailPage(const QString &path, qint64 end);
 ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
-                                   std::optional<ArchiveCursor> cursor);
+                                   std::optional<ArchiveCursor> cursor,
+                                   bool includeBoundary = false);
 
 Result search(const Query &query, const std::atomic_bool &cancel,
               const Evaluator &evaluate = {});

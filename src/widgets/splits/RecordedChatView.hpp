@@ -21,9 +21,11 @@ class RecordedChatView final : public QWidget
 public:
     RecordedChatView(localhistory::Query query, QDateTime oldestLive,
                      const QFont &font, const QColor &background,
-                     const QColor &textColor, QWidget *parent);
+                     const QColor &textColor, QWidget *parent,
+                     bool includeBoundary = false);
     void scrollPage(bool earlier);
     void scrollToNewest();
+    QDateTime readingTime() const;
 
 Q_SIGNALS:
     void jumpToLive();
@@ -40,6 +42,7 @@ private:
 
     localhistory::Query query_;
     QDateTime oldestLive_;
+    bool includeBoundary_;
     QDate firstShownDate_;
     std::optional<localhistory::ArchiveCursor> cursor_;
     bool firstPage_ = true;

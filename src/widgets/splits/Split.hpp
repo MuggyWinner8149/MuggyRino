@@ -7,6 +7,7 @@
 #include "common/Aliases.hpp"
 #include "common/Channel.hpp"
 #include "common/ChatAppearance.hpp"
+#include "common/ChatReadingPosition.hpp"
 #include "util/SavedMessages.hpp"
 #include "widgets/BaseWidget.hpp"
 #include "widgets/splits/SplitCommon.hpp"
@@ -171,7 +172,10 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
-    bool openRecordedChat();
+    bool openRecordedChat(const QDateTime &resumeAt = {});
+    std::optional<ChatReadingPosition> readingPosition();
+    void setReadingPosition(std::optional<ChatReadingPosition> position);
+    bool resumeReading();
     void closeRecordedChat();
     SplitHeader *ensureHeader();
     AutoModReviewBar *ensureAutoModReviewBar();
@@ -272,6 +276,7 @@ private:
     PollBanner *pollBanner_{};
     ChannelView *const view_;
     RecordedChatView *recordedChat_ = nullptr;
+    std::optional<ChatReadingPosition> savedReadingPosition_;
     QDeadlineTimer recordedChatRetryAfter_;
     AutoModReviewBar *autoModReviewBar_{};
     QString autoModChannelFilter_;

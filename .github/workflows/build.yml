@@ -788,10 +788,19 @@ jobs:
       macAsset: ${{ github.event_name == 'push' && vars.MUGGYRINO_MAC_PREVIEW == 'true' && 'MuggyRino-macos-universal-preview.dmg' || 'MuggyRino-macos-universal.dmg' }}
       appleSiliconOnBuild: true
 
+  replay-candidate:
+    name: Verify chat responsiveness before release
+    needs: [build-ubuntu-docker, build]
+    if: github.event_name == 'push' || inputs.platform == 'all'
+    uses: ./.github/workflows/muggyrino-chat-replay.yml
+    with:
+      candidate: true
+      macAsset: ${{ github.event_name == 'push' && vars.MUGGYRINO_MAC_PREVIEW == 'true' && 'MuggyRino-macos-universal-preview.dmg' || 'MuggyRino-macos-universal.dmg' }}
+
   publish:
     name: Publish the complete MuggyRino release
     if: github.event_name == 'push'
-    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos, upgrade-profile]
+    needs: [release-preflight, build-ubuntu-docker, build-linux-arm64, build, smoke-macos, upgrade-profile, replay-candidate]
     runs-on: ubuntu-latest
     concurrency:
       group: muggyrino-stable-release

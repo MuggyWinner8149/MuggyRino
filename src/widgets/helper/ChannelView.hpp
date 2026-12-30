@@ -167,6 +167,7 @@ public:
     };
     MessagePtr lastReadMessageForTools() const;
     std::optional<ReadingAnchor> captureReadingAnchor();
+    std::optional<ReadingAnchor> readingAnchorForSession();
     bool restoreReadingAnchor(const ReadingAnchor &anchor);
     void jumpToLiveForCommand();
     bool hasReadingReturnPoint() const;

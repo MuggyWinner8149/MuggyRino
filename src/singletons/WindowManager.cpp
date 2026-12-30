@@ -1055,7 +1055,7 @@ void WindowManager::save()
             assert(tab != nullptr);
 
             bool isSelected = window->getNotebook().getSelectedPage() == tab;
-            WindowManager::encodeTab(tab, isSelected, tabObj);
+            WindowManager::encodeTab(tab, isSelected, tabObj, true);
             tabsArr.append(tabObj);
         }
 
@@ -1178,7 +1178,7 @@ std::set<QString> WindowManager::getVisibleChannelNames() const
 }
 
 void WindowManager::encodeTab(SplitContainer *tab, bool isSelected,
-                              QJsonObject &obj)
+                              QJsonObject &obj, bool includeReadingPosition)
 {
     // custom tab title
     if (tab->getTab()->hasCustomTitle())
@@ -1218,12 +1218,14 @@ void WindowManager::encodeTab(SplitContainer *tab, bool isSelected,
     // splits
     QJsonObject splits;
 
-    WindowManager::encodeNodeRecursively(tab->getBaseNode(), splits);
+    WindowManager::encodeNodeRecursively(tab->getBaseNode(), splits,
+                                         includeReadingPosition);
 
     obj.insert("splits2", splits);
 }
 
-void WindowManager::encodeNodeRecursively(SplitNode *node, QJsonObject &obj)
+void WindowManager::encodeNodeRecursively(SplitNode *node, QJsonObject &obj,
+                                         bool includeReadingPosition)
 {
     switch (node->getType())
     {
@@ -1246,6 +1248,15 @@ void WindowManager::encodeNodeRecursively(SplitNode *node, QJsonObject &obj)
             QJsonArray filters;
             WindowManager::encodeFilters(node->getSplit(), filters);
             obj.insert("filters", filters);
+
+            if (includeReadingPosition)
+            {
+                if (const auto position = node->getSplit()->readingPosition())
+                {
+                    obj.insert(QStringLiteral("readingPosition"),
+                               position->toJson());
+                }
+            }
 
             const auto &styles = node->getSplit()->getChannelView().messageStyles();
             if (!styles.empty())
@@ -1271,7 +1282,8 @@ void WindowManager::encodeNodeRecursively(SplitNode *node, QJsonObject &obj)
             for (const auto &n : node->getChildren())
             {
                 QJsonObject subObj;
-                WindowManager::encodeNodeRecursively(n.get(), subObj);
+                WindowManager::encodeNodeRecursively(n.get(), subObj,
+                                                     includeReadingPosition);
                 itemsArr.append(subObj);
             }
             obj.insert("items", itemsArr);

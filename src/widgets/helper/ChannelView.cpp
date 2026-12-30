@@ -6139,6 +6139,27 @@ std::optional<ChannelView::ReadingAnchor> ChannelView::captureReadingAnchor()
                          relative - static_cast<qreal>(index)};
 }
 
+std::optional<ChannelView::ReadingAnchor> ChannelView::readingAnchorForSession()
+{
+    if (this->context_ != Context::None)
+    {
+        return std::nullopt;
+    }
+    if (!this->isAtFollowedEdge())
+    {
+        if (this->messageLayoutsMaterialized_)
+        {
+            return this->captureReadingAnchor();
+        }
+        // Saving a layout should not materialize every hidden tab.
+        if (this->virtualizedScrollAnchor_)
+        {
+            return ReadingAnchor{this->virtualizedScrollAnchor_, 0};
+        }
+    }
+    return this->readingReturnPoint_;
+}
+
 bool ChannelView::restoreReadingAnchor(const ReadingAnchor &anchor)
 {
     if (!anchor.message || !this->channel_)

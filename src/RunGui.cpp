@@ -20,31 +20,43 @@
 #include "singletons/Settings.hpp"
 #include "singletons/Updates.hpp"
 #include "singletons/WindowManager.hpp"
+#include "util/StorageReview.hpp"
 #include "util/CombinePath.hpp"
 #include "util/SelfCheck.hpp"
 #include "util/UnixSignalHandler.hpp"
 #include "widgets/dialogs/LastRunCrashDialog.hpp"
+#include "widgets/Scrollbar.hpp"
+#include "widgets/helper/ChannelView.hpp"
+#include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitInput.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEvent>
 #include <QFile>
 #include <QGuiApplication>
+#include <QKeyEvent>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QPalette>
+#include <QPointer>
 #include <QSaveFile>
 #include <QSessionManager>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QTimer>
+#include <QTextEdit>
+#include <QWheelEvent>
 #include <Qt>
 #include <QtConcurrent>
 
 #include <csignal>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <tuple>
 
 #ifdef USEWINSDK
@@ -63,6 +75,141 @@ extern void qt_set_sequence_auto_mnemonic(bool b);
 
 namespace chatterino {
 namespace {
+
+// Drive the real widgets in an isolated replay profile. Report the time from
+// queuing the event to the first paint that sees its effect.
+class ReplayInputProbe final : public QObject
+{
+public:
+    explicit ReplayInputProbe(WindowManager &windows, QObject *parent)
+        : QObject(parent)
+        , windows_(windows)
+    {
+        auto *timer = new QTimer(this);
+        QObject::connect(timer, &QTimer::timeout, this, [this] { this->sample(); });
+        timer->start(1000);
+    }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == this->target_ && event->type() == QEvent::Paint &&
+            this->applied_ && this->applied_())
+        {
+            this->finish();
+        }
+        return false;
+    }
+
+private:
+    void finish()
+    {
+        const auto delay = this->elapsed_.nsecsElapsed() / 1e6;
+        this->target_->removeEventFilter(this);
+        this->target_.clear();
+        this->applied_ = {};
+        qInfo().noquote() << QStringLiteral("MUGGY_REPLAY_UI %1 %2")
+                                 .arg(this->action_)
+                                 .arg(delay, 0, 'f', 3);
+        // The upcoming paint must see the simulated edit or scroll.
+        QTimer::singleShot(0, this, std::move(this->restore_));
+    }
+
+    void sample()
+    {
+        if (this->applied_)
+        {
+            if (this->target_ && this->elapsed_.elapsed() < 3000)
+            {
+                return;
+            }
+            if (this->target_)
+            {
+                this->target_->removeEventFilter(this);
+                this->target_.clear();
+            }
+            this->applied_ = {};
+            this->restore_();
+            this->restore_ = {};
+            qInfo().noquote() << QStringLiteral("MUGGY_REPLAY_UI_TIMEOUT %1")
+                                     .arg(this->action_);
+        }
+
+        auto *page = this->windows_.getMainWindow().getNotebook().getSelectedPage();
+        auto *split = page ? page->getSelectedSplit() : nullptr;
+        if (!split || !split->isVisible())
+        {
+            return;
+        }
+        this->typing_ = !this->typing_;
+        if (this->typing_)
+        {
+            auto *editor = split->getInput().findChild<QTextEdit *>();
+            if (!editor || !editor->isVisible() || !editor->toPlainText().isEmpty())
+            {
+                return;
+            }
+            const bool readOnly = editor->isReadOnly();
+            const QPointer<QTextEdit> guarded(editor);
+            editor->setReadOnly(false);
+            this->start(editor->viewport(), QStringLiteral("typing"), [guarded] {
+                return guarded && guarded->toPlainText() == QStringLiteral("x");
+            }, [guarded, readOnly] {
+                if (guarded)
+                {
+                    guarded->clear();
+                    guarded->setReadOnly(readOnly);
+                }
+            });
+            QCoreApplication::postEvent(
+                editor, new QKeyEvent(QEvent::KeyPress, Qt::Key_X,
+                                      Qt::NoModifier, QStringLiteral("x")));
+            return;
+        }
+
+        auto &view = split->getChannelView();
+        auto &scroll = view.getScrollBar();
+        const auto before = scroll.getCurrentValue();
+        if (!view.isVisible() || before <= scroll.getMinimum())
+        {
+            return;
+        }
+        const QPointer<ChannelView> guarded(&view);
+        this->start(&view, QStringLiteral("scrolling"), [guarded, before] {
+            return guarded && guarded->getScrollBar().getCurrentValue() < before;
+        }, [guarded] {
+            if (guarded)
+            {
+                guarded->getScrollBar().scrollToBottom(false);
+            }
+        });
+        const QPoint point(16, 16);
+        QCoreApplication::postEvent(
+            &view, new QWheelEvent(point, view.mapToGlobal(point), {}, QPoint(0, 120),
+                                   Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                                   false));
+    }
+
+    void start(QWidget *target, QString action, std::function<bool()> applied,
+               std::function<void()> restore)
+    {
+        this->target_ = target;
+        this->action_ = std::move(action);
+        this->applied_ = std::move(applied);
+        this->restore_ = std::move(restore);
+        this->target_->installEventFilter(this);
+        this->elapsed_.start();
+    }
+
+    WindowManager &windows_;
+    QPointer<QWidget> target_;
+    QElapsedTimer elapsed_;
+    QString action_;
+    std::function<bool()> applied_;
+    std::function<void()> restore_;
+    bool typing_ = false;
+};
+
 QString guiActivationServerName(const Paths &paths)
 {
     auto identity = paths.rootAppDataDirectory.toUtf8();
@@ -327,11 +474,19 @@ void saveSessionState(Settings &settings)
 }
 #endif
 
-void clearCache(const QDir &dir)
+void clearCache(const QDir &dir, bool knownFilesOnly = false)
 {
     size_t deletedCount = 0;
-    for (const auto &info : dir.entryInfoList(QDir::Files))
+    if (QFileInfo(dir.absolutePath()).isSymLink())
     {
+        return;
+    }
+    for (const auto &info : dir.entryInfoList(QDir::Files | QDir::NoSymLinks))
+    {
+        if (knownFilesOnly && !storage::isManagedCacheFile(info.fileName()))
+        {
+            continue;
+        }
         if (info.lastModified().addDays(14) < QDateTime::currentDateTime())
         {
             bool res = QFile(info.absoluteFilePath()).remove();
@@ -421,7 +576,7 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
                                    crashDirectory = paths.crashdumpDirectory,
                                    avatarPath = paths.twitchProfileAvatars] {
         std::ignore = QtConcurrent::run([cachePath] {
-            clearCache(cachePath);
+            clearCache(cachePath, true);
         });
         std::ignore = QtConcurrent::run([avatarPath] {
             clearCache(avatarPath);
@@ -447,6 +602,13 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
 
     Application app(settings, paths, args, updates);
     app.initialize(settings, modes, paths);
+
+    if (args.safeMode && modes.isPortable && !args.dontLoadMainWindow &&
+        qEnvironmentVariableIntValue("MUGGYRINO_REPLAY_UI") == 1 &&
+        qgetenv("CHATTERINO2_TWITCH_SERVER_HOST") == "127.0.0.1")
+    {
+        new ReplayInputProbe(*app.getWindows(), &a);
+    }
 
     pajlada::Signals::SignalHolder updateConnections;
     if (!args.safeMode && !args.isFramelessEmbed && !args.dontLoadMainWindow &&

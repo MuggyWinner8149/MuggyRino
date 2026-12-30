@@ -31,6 +31,7 @@ set(SOURCE_FILES
         common/ChatMessageStyle.cpp
         common/ChatMessageStyle.hpp
         common/ChatAppearance.hpp
+        common/ChatReadingPosition.hpp
         common/SettingFavorite.hpp
         common/Channel.hpp
         common/ChatterinoSetting.cpp
@@ -1028,6 +1029,10 @@ set(SOURCE_FILES
         widgets/dialogs/LocalChatHistoryDialog.hpp
         widgets/dialogs/PowerCommandPalette.cpp
         widgets/dialogs/PowerCommandPalette.hpp
+        util/StorageReview.cpp
+        util/StorageReview.hpp
+        widgets/dialogs/StorageReviewDialog.cpp
+        widgets/dialogs/StorageReviewDialog.hpp
         widgets/dialogs/ChatTriageTools.cpp
         widgets/dialogs/ChatMessageStyleDialog.cpp
         widgets/dialogs/ChatMessageStyleDialog.hpp

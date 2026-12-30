@@ -2732,7 +2732,50 @@ ChannelPtr Split::getSelectedChannel() const
     return chan;
 }
 
-bool Split::openRecordedChat()
+std::optional<ChatReadingPosition> Split::readingPosition()
+{
+    if (this->recordedChat_)
+    {
+        const auto timestamp = this->recordedChat_->readingTime();
+        if (timestamp.isValid())
+        {
+            return ChatReadingPosition{{}, timestamp};
+        }
+    }
+    if (const auto anchor = this->view_->readingAnchorForSession();
+        anchor && anchor->message)
+    {
+        const auto message = this->view_->publicMessageForTools(*anchor->message);
+        if (message && message->channel == this->getChannel()->getName() &&
+            message->messageId.size() <= 256 && message->sentAt.isValid())
+        {
+            return ChatReadingPosition{message->messageId, message->sentAt};
+        }
+    }
+    return this->savedReadingPosition_;
+}
+
+void Split::setReadingPosition(std::optional<ChatReadingPosition> position)
+{
+    this->savedReadingPosition_ = std::move(position);
+}
+
+bool Split::resumeReading()
+{
+    const auto position = this->readingPosition();
+    if (!position)
+    {
+        return false;
+    }
+    if (!position->messageId.isEmpty() &&
+        this->view_->scrollToMessageId(position->messageId))
+    {
+        return true;
+    }
+    return this->openRecordedChat(position->timestamp);
+}
+
+bool Split::openRecordedChat(const QDateTime &resumeAt)
 {
     if (this->recordedChat_)
     {
@@ -2773,6 +2816,10 @@ bool Split::openRecordedChat()
             oldest = timestamp;
         }
     }
+    if (resumeAt.isValid())
+    {
+        oldest = resumeAt;
+    }
     if (auto *app = getApp(); !app->isTest())
     {
         app->getChatLogger()->sync();
@@ -2796,7 +2843,7 @@ bool Split::openRecordedChat()
         FontStyle::ChatMedium, this->scale() * textScale);
     this->recordedChat_ = new RecordedChatView(
         std::move(query), oldest, font, theme->messages.backgrounds.regular,
-        theme->messages.textColors.regular, this);
+        theme->messages.textColors.regular, this, resumeAt.isValid());
     this->recordedChat_->hide();
     connect(this->recordedChat_, &RecordedChatView::jumpToLive, this, [this] {
         this->closeRecordedChat();
@@ -2806,17 +2853,26 @@ bool Split::openRecordedChat()
     this->vbox_->insertWidget(this->vbox_->indexOf(this->view_),
                               this->recordedChat_, 1);
     connect(this->recordedChat_, &RecordedChatView::initialPageReady, this,
-            [this, archive = this->recordedChat_](bool hasHistory) {
+            [this, archive = this->recordedChat_,
+             resuming = resumeAt.isValid()](bool hasHistory) {
                 if (archive != this->recordedChat_)
                 {
                     return;
                 }
                 const auto &scroll = this->view_->getScrollBar();
-                if (!hasHistory || scroll.getDesiredValue() > scroll.getMinimum())
+                if (!hasHistory ||
+                    (!resuming && scroll.getDesiredValue() > scroll.getMinimum()))
                 {
                     if (!hasHistory)
                     {
                         this->recordedChatRetryAfter_.setRemainingTime(2000);
+                        if (resuming)
+                        {
+                            QToolTip::showText(
+                                QCursor::pos(),
+                                tr("There is no saved chat at that reading position."),
+                                this);
+                        }
                     }
                     this->closeRecordedChat();
                     return;
@@ -2843,6 +2899,14 @@ void Split::closeRecordedChat()
 {
     if (auto *archive = std::exchange(this->recordedChat_, nullptr))
     {
+        if (!archive->isHidden())
+        {
+            const auto timestamp = archive->readingTime();
+            if (timestamp.isValid())
+            {
+                this->savedReadingPosition_ = ChatReadingPosition{{}, timestamp};
+            }
+        }
         archive->hide();
         archive->deleteLater();
         this->view_->show();
@@ -2852,6 +2916,10 @@ void Split::closeRecordedChat()
 void Split::setChannel(IndirectChannel newChannel)
 {
     this->closeRecordedChat();
+    if (this->channel_.get() != newChannel.get())
+    {
+        this->savedReadingPosition_.reset();
+    }
     this->recordedChatRetryAfter_ = {};
     this->channel_ = newChannel;
     auto key = chatAppearanceKey(*newChannel.get()).toStdString();

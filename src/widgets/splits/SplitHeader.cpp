@@ -1363,6 +1363,18 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
     }
     menu->addSeparator();
     auto *history = menu->addMenu("History");
+    if (this->split_->readingPosition())
+    {
+        history->addAction("Resume reading", this->split_,
+                           [split = this->split_] {
+            if (!split->resumeReading())
+            {
+                QToolTip::showText(QCursor::pos(),
+                                   QStringLiteral("That reading position is unavailable."),
+                                   split);
+            }
+        });
+    }
     history->addAction("Search all open tabs",
                        h->getDisplaySequence(HotkeyCategory::Split,
                                              "showGlobalSearch"),

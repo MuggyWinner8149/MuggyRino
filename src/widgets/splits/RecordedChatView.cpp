@@ -22,14 +22,28 @@
 #include <algorithm>
 
 namespace chatterino {
+namespace {
+
+struct RecordedLineTime final : QTextBlockUserData {
+    explicit RecordedLineTime(QDateTime time)
+        : time(std::move(time))
+    {
+    }
+
+    QDateTime time;
+};
+
+}  // namespace
 
 RecordedChatView::RecordedChatView(localhistory::Query query,
                                    QDateTime oldestLive, const QFont &font,
                                    const QColor &background,
-                                   const QColor &textColor, QWidget *parent)
+                                   const QColor &textColor, QWidget *parent,
+                                   bool includeBoundary)
     : QWidget(parent)
     , query_(std::move(query))
     , oldestLive_(std::move(oldestLive))
+    , includeBoundary_(includeBoundary)
     , status_(new QLabel(this))
     , earlier_(new QPushButton(tr("Earlier"), this))
     , messages_(new QPlainTextEdit(this))
@@ -78,8 +92,10 @@ void RecordedChatView::loadEarlier()
     this->earlier_->setEnabled(false);
     this->status_->setText(tr("Loading recorded chat…"));
     this->watcher_.setFuture(QtConcurrent::run(
-        [query = this->query_, before = this->oldestLive_, cursor = this->cursor_] {
-            return localhistory::readEarlierArchivePage(query, before, cursor);
+        [query = this->query_, before = this->oldestLive_, cursor = this->cursor_,
+         includeBoundary = this->includeBoundary_] {
+            return localhistory::readEarlierArchivePage(query, before, cursor,
+                                                        includeBoundary);
         }));
 }
 
@@ -132,7 +148,25 @@ void RecordedChatView::showPage()
             }
             this->firstShownDate_ = page.date;
         }
+        const auto insertionPoint = cursor.position();
         cursor.insertText(text);
+        auto block = document->findBlock(insertionPoint);
+        if (!sameDate)
+        {
+            block = block.next();
+        }
+        for (const auto &time : page.timestamps)
+        {
+            if (!block.isValid())
+            {
+                break;
+            }
+            if (time.isValid())
+            {
+                block.setUserData(new RecordedLineTime(time));
+            }
+            block = block.next();
+        }
         constexpr int MAX_LOADED_BLOCKS = 2000;
         if (document->blockCount() > MAX_LOADED_BLOCKS)
         {
@@ -184,6 +218,20 @@ void RecordedChatView::showPage()
         Q_EMIT this->initialPageReady(!page.lines.empty() ||
                                       this->cursor_.has_value());
     }
+}
+
+QDateTime RecordedChatView::readingTime() const
+{
+    const auto position = this->messages_->verticalScrollBar()->value();
+    auto block = this->messages_->document()->findBlockByLineNumber(position);
+    for (; block.isValid(); block = block.next())
+    {
+        if (const auto *data = static_cast<RecordedLineTime *>(block.userData()))
+        {
+            return data->time;
+        }
+    }
+    return {};
 }
 
 void RecordedChatView::scrollToNewest()

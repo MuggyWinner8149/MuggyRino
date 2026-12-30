@@ -28,6 +28,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -50,6 +51,7 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QTabWidget>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -66,6 +68,7 @@ constexpr size_t MAX_INBOX_ENTRIES = 300;
 constexpr size_t MAX_CATCH_UP_ENTRIES = 200;
 constexpr size_t MAX_INBOX_RULES = 40;
 constexpr qint64 MAX_RULE_BYTES = 160 * 1024;
+constexpr qint64 MAX_INBOX_BYTES = 24 * 1024 * 1024;
 constexpr int MAX_FIELD_CHARS = 300;
 
 enum Event : int {
@@ -198,6 +201,7 @@ struct Entry {
     QString reason;
     std::weak_ptr<const Message> liveMessage;
     QPointer<Split> split;
+    bool unread = true;
 };
 
 bool sameMessage(const Entry &entry, const SavedMessage &message,
@@ -566,22 +570,156 @@ QString inboxRulesPath(const QString &profile)
 }
 
 struct InboxState {
+    QString entriesPath() const
+    {
+        return QDir(this->profile).filePath(
+            QStringLiteral("personal-inbox-unread.json"));
+    }
+
+    void loadEntries()
+    {
+        const auto path = this->entriesPath();
+        const QFileInfo info(path);
+        if (!info.exists() && !info.isSymLink())
+        {
+            return;
+        }
+        QFile file(path);
+        if (info.isSymLink() || !info.isFile() || info.size() > MAX_INBOX_BYTES ||
+            !file.open(QIODevice::ReadOnly))
+        {
+            this->entryError = QStringLiteral("Could not load your unread inbox.");
+            return;
+        }
+        const auto data = file.read(MAX_INBOX_BYTES + 1);
+        const auto document = QJsonDocument::fromJson(data);
+        const auto list = document.array();
+        if (file.error() != QFileDevice::NoError || data.size() > MAX_INBOX_BYTES ||
+            !document.isArray() || static_cast<size_t>(list.size()) > MAX_INBOX_ENTRIES)
+        {
+            this->entryError = QStringLiteral("The unread inbox file is invalid.");
+            return;
+        }
+        for (const auto &item : list)
+        {
+            const auto row = item.toObject();
+            auto platform = row.value(QStringLiteral("platform")).toString();
+            auto channel = row.value(QStringLiteral("channel")).toString();
+            auto author = row.value(QStringLiteral("author")).toString();
+            auto text = row.value(QStringLiteral("text")).toString();
+            auto id = row.value(QStringLiteral("id")).toString();
+            auto reason = row.value(QStringLiteral("reason")).toString();
+            const auto timestamp = QDateTime::fromString(
+                row.value(QStringLiteral("sentAt")).toString(), Qt::ISODateWithMs);
+            if (platform.isEmpty() || !isPlatform(platform) || channel.isEmpty() ||
+                channel.size() > 512 || author.isEmpty() || author.size() > 256 ||
+                text.isEmpty() || text.size() > 8192 || id.size() > 256 ||
+                reason.size() > 2048)
+            {
+                this->entries.clear();
+                this->entryError = QStringLiteral("The unread inbox file is invalid.");
+                return;
+            }
+            this->entries.push_back(
+                {SavedMessage{.messageId = std::move(id),
+                              .platform = std::move(platform),
+                              .channel = std::move(channel),
+                              .author = std::move(author),
+                              .text = std::move(text),
+                              .sentAt = timestamp},
+                 std::move(reason), {}, {}});
+        }
+    }
+
+    void saveEntries()
+    {
+        if (this->profile.isEmpty() || !this->entryError.isEmpty())
+        {
+            return;
+        }
+        QJsonArray list;
+        for (const auto &entry : this->entries)
+        {
+            const auto &message = entry.message;
+            if (!entry.unread || message.channel.size() > 512 ||
+                message.author.size() > 256 || message.messageId.size() > 256)
+            {
+                continue;
+            }
+            list.append(QJsonObject{
+                {QStringLiteral("platform"), message.platform},
+                {QStringLiteral("channel"), message.channel},
+                {QStringLiteral("author"), message.author},
+                {QStringLiteral("text"), message.text.left(8192)},
+                {QStringLiteral("id"), message.messageId},
+                {QStringLiteral("reason"), entry.reason.left(2048)},
+                {QStringLiteral("sentAt"), message.sentAt.toUTC().toString(Qt::ISODateWithMs)},
+            });
+        }
+
+        const auto path = this->entriesPath();
+        const auto data = QJsonDocument(list).toJson(QJsonDocument::Compact);
+        QSaveFile file(path);
+        this->entrySaveFailed =
+            data.size() > MAX_INBOX_BYTES || QFileInfo(path).isSymLink() ||
+            !file.open(QIODevice::WriteOnly) ||
+            !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
+            file.write(data) != data.size() || !file.commit();
+        this->saveFinished.invoke();
+    }
+
+    void scheduleEntrySave()
+    {
+        if (this->profile.isEmpty() || !this->entryError.isEmpty())
+        {
+            return;
+        }
+        if (!this->saveTimer)
+        {
+            this->saveTimer = new QTimer(QCoreApplication::instance());
+            this->saveTimer->setSingleShot(true);
+            QObject::connect(this->saveTimer, &QTimer::timeout, this->saveTimer,
+                             [this] { this->saveEntries(); });
+            QObject::connect(QCoreApplication::instance(),
+                             &QCoreApplication::aboutToQuit, this->saveTimer,
+                             [this] {
+                if (this->saveTimer->isActive() || this->entrySaveFailed)
+                {
+                    this->saveTimer->stop();
+                    this->saveEntries();
+                }
+            });
+        }
+        if (!this->saveTimer->isActive())
+        {
+            this->saveTimer->start(1000);
+        }
+    }
+
     void load(const QString &directory)
     {
         if (this->profile == directory)
         {
             return;
         }
+        if (this->saveTimer && this->saveTimer->isActive())
+        {
+            this->saveTimer->stop();
+            this->saveEntries();
+        }
         this->profile = directory;
         this->rules.clear();
         this->entries.clear();
         this->error.clear();
+        this->entryError.clear();
+        this->entrySaveFailed = false;
         this->hasEnabledRule = false;
         this->wantsMentions = false;
         if (directory.isEmpty())
         {
             return;
         }
+        this->loadEntries();
         const auto path = inboxRulesPath(directory);
         QFile file(path);
         if (!file.exists())
@@ -682,6 +820,10 @@ struct InboxState {
     std::vector<InboxRule> rules;
     std::deque<Entry> entries;
     pajlada::Signals::NoArgSignal entryAdded;
+    pajlada::Signals::NoArgSignal saveFinished;
+    QString entryError;
+    QPointer<QTimer> saveTimer;
+    bool entrySaveFailed = false;
     bool hasEnabledRule = false;
     bool wantsMentions = false;
 };
@@ -1342,8 +1484,8 @@ public:
         auto *mail = new QWidget(tabs);
         auto *mailLayout = new QVBoxLayout(mail);
         mailLayout->addWidget(
-            label(QStringLiteral("Matches from chats open in this app. This "
-                                 "list is kept for the current session."),
+            label(QStringLiteral("Matches from chats open in this app. "
+                                 "Unread matches stay in this profile after a restart."),
                   mail));
         auto *searchRow = new QHBoxLayout;
         this->search_ = new QLineEdit(mail);
@@ -1360,9 +1502,10 @@ public:
         mailLayout->addWidget(this->details_);
         auto *mailButtons = new QHBoxLayout;
         auto *jump = new QPushButton(QStringLiteral("Jump to message"), mail);
-        auto *clear =
-            new QPushButton(QStringLiteral("Clear session messages"), mail);
+        auto *mark = new QPushButton(QStringLiteral("Mark read"), mail);
+        auto *clear = new QPushButton(QStringLiteral("Clear inbox"), mail);
         mailButtons->addWidget(jump);
+        mailButtons->addWidget(mark);
         mailButtons->addWidget(clear);
         mailLayout->addLayout(mailButtons);
         tabs->addTab(mail, QStringLiteral("Inbox"));
@@ -1393,10 +1536,13 @@ public:
             this->updateStatus();
         });
 
-        const auto updateEntry = [this, jump, clear] {
-            auto *entry = this->selectedEntry();
+        const auto updateEntry = [this, jump, mark, clear] {
+            const auto *entry = this->selectedEntry();
             this->details_->setPlainText(entryDetails(entry));
             jump->setEnabled(entry != nullptr);
+            mark->setEnabled(entry != nullptr);
+            mark->setText(entry && !entry->unread ? QStringLiteral("Mark unread")
+                                                  : QStringLiteral("Mark read"));
             clear->setEnabled(!this->state_.entries.empty());
         };
         QObject::connect(labels, &QPushButton::clicked, this, [this] {
@@ -1422,23 +1568,37 @@ public:
                 updateEntry);
         connect(this->rules_, &QListWidget::currentRowChanged, this,
                 updateRule);
-        connect(jump, &QPushButton::clicked, this, [this] {
+        connect(mark, &QPushButton::clicked, this, [this, updateEntry] {
+            if (const auto *entry = this->selectedEntry())
+            {
+                this->setSelectedUnread(!entry->unread);
+                updateEntry();
+            }
+        });
+        connect(jump, &QPushButton::clicked, this, [this, updateEntry] {
             const auto *entry = this->selectedEntry();
-            this->status_->setText(
-                entry != nullptr && jumpToEntry(*entry)
-                    ? QStringLiteral("Jumped to the message.")
-                    : QStringLiteral("That message is no longer available in "
-                                     "its original split."));
+            if (entry && jumpToInboxEntry(*entry))
+            {
+                this->setSelectedUnread(false);
+                updateEntry();
+                this->status_->setText(QStringLiteral("Jumped to the message."));
+            }
+            else
+            {
+                this->status_->setText(QStringLiteral(
+                    "The message is outside the open chats’ scrollback. Its text is shown here."));
+            }
         });
         connect(clear, &QPushButton::clicked, this, [this, updateEntry] {
             if (QMessageBox::question(
                     this, QStringLiteral("Clear Personal Inbox"),
                     QStringLiteral(
-                        "Clear the messages collected in this session?")) ==
+                        "Clear the messages collected in your inbox?")) ==
                 QMessageBox::Yes)
             {
                 this->state_.entries.clear();
                 this->entries_->clear();
+                this->state_.scheduleEntrySave();
                 updateEntry();
                 this->updateStatus();
             }
@@ -1484,7 +1644,8 @@ public:
         this->labels_ = loadChatterLabels(getApp()->getPaths().miscDirectory).value_or(ChatterLabels{});
         for (const auto &entry : this->state_.entries)
         {
-            this->entries_->addItem(this->labeledRow(entry));
+            auto *row = new QListWidgetItem(this->labeledRow(entry), this->entries_);
+            setUnreadFont(*row, entry.unread);
         }
         this->reloadRules();
         updateEntry();
@@ -1503,11 +1664,14 @@ public:
             this->applyMessageSearch();
             updateEntry();
         });
+        this->connections_.managedConnect(this->state_.saveFinished,
+                                          [this] { this->updateStatus(); });
         this->connections_.managedConnect(
             this->state_.entryAdded, [this, updateEntry] {
                 appendEntry(*this->entries_, this->state_.entries.front(),
                             MAX_INBOX_ENTRIES);
                 this->entries_->item(0)->setText(this->labeledRow(this->state_.entries.front()));
+                setUnreadFont(*this->entries_->item(0), true);
                 if (!this->search_->text().trimmed().isEmpty())
                 {
                     this->entries_->item(0)->setHidden(!this->messageMatches(this->state_.entries.front()));
@@ -1518,6 +1682,59 @@ public:
     }
 
 private:
+    static void setUnreadFont(QListWidgetItem &row, bool unread)
+    {
+        auto font = row.font();
+        font.setBold(unread);
+        row.setFont(font);
+    }
+
+    void setSelectedUnread(bool unread)
+    {
+        if (this->selectedEntry() == nullptr)
+        {
+            return;
+        }
+        const auto row = this->entries_->currentRow();
+        this->state_.entries[static_cast<size_t>(row)].unread = unread;
+        setUnreadFont(*this->entries_->item(row), unread);
+        this->state_.scheduleEntrySave();
+        this->updateStatus();
+    }
+
+    static bool jumpToInboxEntry(const Entry &entry)
+    {
+        if (jumpToEntry(entry))
+        {
+            return true;
+        }
+        if (entry.message.messageId.isEmpty())
+        {
+            return false;
+        }
+        for (auto *window : getApp()->getWindows()->windows())
+        {
+            auto &notebook = window->getNotebook();
+            for (int i = 0; i < notebook.getPageCount(); ++i)
+            {
+                const auto *page = dynamic_cast<SplitContainer *>(notebook.getPageAt(i));
+                if (!page)
+                {
+                    continue;
+                }
+                for (auto *split : page->getSplits())
+                {
+                    if (split->getChannelView().scrollToMessageId(
+                            entry.message.messageId, &entry.message))
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     QString labeledRow(const Entry &entry) const
     {
         const auto label = chatterLabelFor(this->labels_, entry.message.platform,
@@ -1596,6 +1813,14 @@ private:
         {
             this->status_->setText(this->state_.error);
         }
+        else if (!this->state_.entryError.isEmpty())
+        {
+            this->status_->setText(this->state_.entryError);
+        }
+        else if (this->state_.entrySaveFailed)
+        {
+            this->status_->setText(QStringLiteral("Could not save your unread inbox."));
+        }
         else if (!this->state_.hasEnabledRule && this->state_.entries.empty())
         {
             this->status_->setText(QStringLiteral(
@@ -1603,8 +1828,9 @@ private:
         }
         else
         {
-            this->status_->setText(QStringLiteral("%1 messages in this session")
-                                       .arg(this->state_.entries.size()));
+            const auto unread = std::ranges::count_if(this->state_.entries, &Entry::unread);
+            this->status_->setText(QStringLiteral("%1 unread")
+                                       .arg(unread));
         }
     }
 
@@ -1707,6 +1933,7 @@ void observePersonalInbox(Split *split, const MessagePtr &message,
     {
         state.entries.pop_back();
     }
+    state.scheduleEntrySave();
     state.entryAdded.invoke();
 }
 

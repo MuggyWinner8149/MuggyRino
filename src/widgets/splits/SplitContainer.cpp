@@ -942,6 +942,7 @@ void SplitContainer::applyFromDescriptorRecursively(
 
         auto *split = new Split(this);
         split->setChannel(splitNode.decodeChannel());
+        split->setReadingPosition(splitNode.readingPosition);
         split->setAutoModChannelFilter(splitNode.autoModChannelFilter_);
         split->setModerationMode(splitNode.moderationMode_);
         split->setFilters(splitNode.filters_);
@@ -986,6 +987,7 @@ void SplitContainer::applyFromDescriptorRecursively(
                 auto *split = new Split(this);
                 split->setFilters(splitNode.filters_);
                 split->setChannel(splitNode.decodeChannel());
+                split->setReadingPosition(splitNode.readingPosition);
                 split->setAutoModChannelFilter(splitNode.autoModChannelFilter_);
                 split->setModerationMode(splitNode.moderationMode_);
                 split->setCheckSpellingOverride(splitNode.spellCheckOverride);

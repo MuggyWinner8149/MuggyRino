@@ -4,6 +4,13 @@ name: MuggyRino long chat replay
 on:
   schedule:
     - cron: '23 10 * * 1'
+  workflow_call:
+    inputs:
+      candidate:
+        type: boolean
+        default: false
+      macAsset:
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -22,14 +29,30 @@ permissions:
   contents: read
 
 concurrency:
-  group: muggyrino-chat-replay
+  group: muggyrino-chat-replay-${{ inputs.candidate && github.run_id || 'public' }}
   cancel-in-progress: false
 
 jobs:
   replay:
+    name: Replay 50 Twitch chats (${{ matrix.platform }})
     if: github.repository == 'MuggyWinner8149/MuggyRino'
-    runs-on: macos-15-intel
-    timeout-minutes: 215
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.candidate && 15 || 215 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            platform: macos
+            artifact: MuggyRino-macos-universal
+          - os: windows-2022
+            platform: windows-x64
+            artifact: MuggyRino-windows-x64
+            package: MuggyRino-windows-x64-portable.zip
+          - os: ubuntu-22.04
+            platform: linux-x64
+            artifact: MuggyRino-linux-x86_64
+            package: MuggyRino-linux-x86_64.AppImage
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,30 +60,86 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Replay 50 Twitch chats against the released app
+      - name: Install process metrics support
+        if: runner.os != 'macOS'
+        run: python -m pip install psutil==7.0.0
+      - name: Install the Linux graphics runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
+      - uses: actions/download-artifact@v7
+        if: inputs.candidate
+        with:
+          name: ${{ matrix.artifact }}
+          path: candidate
+      - name: Verify the package and replay chat
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ matrix.platform }}
+          CANDIDATE: ${{ inputs.candidate }}
+          CANDIDATE_PACKAGE: ${{ matrix.package || inputs.macAsset }}
           RELEASE_TAG: ${{ inputs.version }}
-          REPLAY_SECONDS: ${{ inputs.seconds || 10800 }}
-          RECONNECT_EVERY: ${{ inputs.reconnectEvery || 1800 }}
+          REPLAY_SECONDS: ${{ inputs.candidate && 24 || inputs.seconds || 10800 }}
+          RECONNECT_EVERY: ${{ inputs.candidate && 12 || inputs.reconnectEvery || 1800 }}
         run: |
           set -euo pipefail
-          package=$(python3 .CI/muggyrino-package-check.py fetch \
-            --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --platform macos --output "$RUNNER_TEMP/release")
-          mounted=$(mktemp -d "$RUNNER_TEMP/muggyrino-replay.XXXXXX")
-          hdiutil attach -readonly -nobrowse -mountpoint "$mounted" "$package"
-          trap 'hdiutil detach "$mounted"' EXIT
-          app="$mounted/MuggyRino.app"
-          codesign --verify --deep --strict "$app"
-          caffeinate -i python3 .CI/muggyrino-soak.py "$app" --rooms 50 \
-            --seconds "$REPLAY_SECONDS" --reconnect-every "$RECONNECT_EVERY" --output replay
+          args=(--rooms 50 --seconds "$REPLAY_SECONDS"
+            --reconnect-every "$RECONNECT_EVERY" --output replay)
+          if [[ "$CANDIDATE" == "true" ]]; then
+            package="$PWD/candidate/$CANDIDATE_PACKAGE"
+            RELEASE_TAG=$(sed -nE 's/^ +VERSION ([0-9]+\.[0-9]+\.[0-9]+)$/v\1/p' CMakeLists.txt)
+            python -c 'import hashlib, pathlib, sys
+          package = pathlib.Path(sys.argv[1])
+          with package.open("rb") as payload:
+              digest = hashlib.file_digest(payload, "sha256").hexdigest()
+          sums = package.with_name("SHA256SUMS").read_text(encoding="utf-8").splitlines()
+          if f"{digest}  {package.name}" not in sums:
+              sys.exit("Candidate package checksum did not match")' "$package"
+            args+=(--scrollback 120 --sample-seconds 4 --require-ui-timings --max-ui-p95-ms 1000)
+          else
+            if [[ -z "$RELEASE_TAG" ]]; then
+              RELEASE_TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')
+            fi
+            package=$(python .CI/muggyrino-package-check.py fetch \
+              --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --platform "$PLATFORM" \
+              --portable --output "$RUNNER_TEMP/release")
+            if python -c 'import sys; sys.exit(tuple(map(int, sys.argv[1].lstrip("v").split("."))) < (1, 0, 43))' "$RELEASE_TAG"; then
+              args+=(--require-ui-timings)
+            fi
+          fi
+          case "$PLATFORM" in
+            macos)
+              mounted=$(mktemp -d "$RUNNER_TEMP/muggyrino-replay.XXXXXX")
+              hdiutil attach -readonly -nobrowse -mountpoint "$mounted" "$package"
+              trap 'hdiutil detach "$mounted"' EXIT
+              app="$mounted/MuggyRino.app"
+              codesign --verify --deep --strict "$app"
+              caffeinate -i python .CI/muggyrino-soak.py "$app" --release-tag "$RELEASE_TAG" "${args[@]}"
+              ;;
+            windows-x64)
+              python .CI/muggyrino-soak.py "$package" --release-tag "$RELEASE_TAG" "${args[@]}"
+              ;;
+            linux-x64)
+              export QT_QPA_PLATFORM=xcb
+              xvfb-run -a python .CI/muggyrino-soak.py "$package" --release-tag "$RELEASE_TAG" "${args[@]}"
+              ;;
+          esac
+      - name: Save the end of the fixture log on failure
+        if: failure()
+        shell: bash
+        run: |
+          if [[ -f replay/app.log ]]; then
+            tail -n 150 replay/app.log > replay/app-tail.txt
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: muggy-chat-replay
+          name: muggy-chat-replay-${{ matrix.platform }}
           path: |
             replay/report.json
             replay/samples.csv
+            replay/app-tail.txt
           if-no-files-found: ignore
           retention-days: 30

@@ -16,6 +16,7 @@
 #include "Test.hpp"
 #include "util/LocalHistorySearch.hpp"
 #include "util/ModerationHistory.hpp"
+#include "util/StorageReview.hpp"
 #include "widgets/dialogs/ChatTriageTools.hpp"
 #include "widgets/dialogs/ChatMessageStyleDialog.hpp"
 #include "widgets/dialogs/RoomToolsDialog.hpp"
@@ -190,6 +191,12 @@ TEST(RoomToolsTest, RecordedChatPagesStopAtLiveMessagesAndStayInTheirRoom)
     EXPECT_EQ(recent.lines.front(), QStringLiteral("[10:00:00] alice: archived 8"));
     EXPECT_EQ(recent.lines.back(), QStringLiteral("[10:00:00] alice: archived 204"));
 
+    ASSERT_EQ(recent.timestamps.size(), recent.lines.size());
+    EXPECT_EQ(recent.timestamps.back().time(), QTime(10, 0));
+    const auto resume = localhistory::readEarlierArchivePage(query, boundary, {}, true);
+    EXPECT_EQ(resume.lines.back(), QStringLiteral("[11:00:00] alice: earliest live"));
+    EXPECT_EQ(resume.timestamps.back(), boundary);
+
     const auto middle =
         localhistory::readEarlierArchivePage(query, boundary, recent.earlier);
     ASSERT_TRUE(middle.earlier);
@@ -201,6 +208,58 @@ TEST(RoomToolsTest, RecordedChatPagesStopAtLiveMessagesAndStayInTheirRoom)
     EXPECT_EQ(first.date, QDate(2026, 12, 24));
     EXPECT_EQ(first.lines, QStringList{QStringLiteral("[21:00:00] alice: older")});
     EXPECT_FALSE(first.earlier);
+}
+
+TEST(RoomToolsTest, StorageCleanupSkipsUnknownFilesAndChangedLogs)
+{
+    QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    auto cache = profile.filePath(QStringLiteral("Cache"));
+    auto logs = profile.filePath(QStringLiteral("Logs"));
+    const auto folder = logs + QStringLiteral("/Twitch/Channels/fixture");
+    ASSERT_TRUE(QDir().mkpath(cache));
+    ASSERT_TRUE(QDir().mkpath(folder));
+
+    const auto write = [](const QString &path) {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write("data"), 4);
+        ASSERT_TRUE(file.flush());
+        ASSERT_TRUE(file.setFileTime(QDateTime::fromString(
+            QStringLiteral("2026-12-12T12:00:00Z"), Qt::ISODate),
+            QFileDevice::FileModificationTime));
+    };
+    const auto cacheFile = cache + u'/' + QString(64, u'a');
+    const auto personalFile = cache + QStringLiteral("/keep-me.txt");
+    const auto expired = folder + QStringLiteral("/fixture-2026-12-12.log");
+    const auto stream = folder + QStringLiteral("/fixture-1234567.log");
+    write(cacheFile);
+    write(personalFile);
+    write(expired);
+    write(stream);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+
+    const auto scan = storage::inspect(cache, logs);
+    ASSERT_EQ(scan.cacheFiles.size(), 1);
+    EXPECT_EQ(scan.cacheFiles.front().absoluteFilePath(), cacheFile);
+    EXPECT_EQ(scan.chatLogsBytes, 8);
+    ASSERT_EQ(scan.channels.size(), 1);
+    const auto eligible =
+        storage::olderDailyLogs(scan.channels.front(), 7, QDate(2026, 12, 30));
+    ASSERT_EQ(eligible.size(), 1);
+    EXPECT_EQ(eligible.front().absoluteFilePath(), expired);
+    EXPECT_TRUE(storage::olderDailyLogs(scan.channels.front(), 0, QDate(2026, 12, 30)).empty());
+
+    {
+        QFile changed(expired);
+        ASSERT_TRUE(changed.open(QIODevice::Append));
+        ASSERT_EQ(changed.write("more"), 4);
+    }
+    EXPECT_EQ(storage::removeUnchanged(eligible), 0);
+    EXPECT_EQ(storage::removeUnchanged(scan.cacheFiles), 1);
+    EXPECT_TRUE(QFileInfo::exists(personalFile));
+    EXPECT_TRUE(QFileInfo::exists(stream));
+    EXPECT_TRUE(QFileInfo::exists(expired));
 }
 
 TEST(RoomToolsTest, LogWorkerPreservesOrderAndDrainsWhenDirectoryChanges)

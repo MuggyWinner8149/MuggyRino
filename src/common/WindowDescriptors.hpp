@@ -6,6 +6,7 @@
 
 #include "common/ChatAppearance.hpp"
 #include "common/ChatMessageStyle.hpp"
+#include "common/ChatReadingPosition.hpp"
 #include "common/ProviderId.hpp"
 #include "util/MultiChannelIndicatorMode.hpp"
 
@@ -72,6 +73,7 @@ struct SplitDescriptor {
     std::weak_ptr<Channel> copySource;
 
     std::optional<bool> spellCheckOverride;
+    std::optional<ChatReadingPosition> readingPosition;
 
     QList<QUuid> filters_;
     ChatMessageStyles messageStyles;

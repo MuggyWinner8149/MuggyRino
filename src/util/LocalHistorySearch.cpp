@@ -546,7 +546,8 @@ LogTailPage readLogTailPage(const QString &path, qint64 end)
 }
 
 ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
-                                   std::optional<ArchiveCursor> cursor)
+                                   std::optional<ArchiveCursor> cursor,
+                                   bool includeBoundary)
 {
     ArchivePage page;
     if (!isDirectory(query.directory) || query.channel.isEmpty() ||
@@ -572,6 +573,8 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
     int blocks = 0;
     QStringView cutoffFormat;
     QTime cutoff;
+    const auto timeZone = oldestLive.isValid() ? oldestLive.timeZone()
+                                                : QTimeZone::systemTimeZone();
     for (auto it = logs.begin(); it != logs.end(); ++it)
     {
         const auto &entry = *it;
@@ -601,10 +604,10 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
                 {
                     continue;
                 }
+                auto parsed = parseLine(entry, line);
+                const auto format = readClock(parsed, query.timestampFormat);
                 if (oldestLive.isValid() && entry.date == oldestLive.date())
                 {
-                    auto parsed = parseLine(entry, line);
-                    const auto format = readClock(parsed, query.timestampFormat);
                     if (!parsed.time.isValid())
                     {
                         page.skippedUntimedLines = true;
@@ -618,12 +621,14 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
                         cutoffFormat = format;
                         cutoff = parseClock(oldestLive.toString(format), format).time;
                     }
-                    if (!cutoff.isValid() || parsed.time >= cutoff)
+                    if (!cutoff.isValid() || parsed.time > cutoff ||
+                        (!includeBoundary && parsed.time == cutoff))
                     {
                         continue;
                     }
                 }
                 page.lines.append(std::move(line));
+                page.timestamps.append(QDateTime(entry.date, parsed.time, timeZone));
             }
             end = tail.begin;
             if (!page.lines.empty())

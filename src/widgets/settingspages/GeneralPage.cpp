@@ -25,6 +25,7 @@
 #include "util/Helpers.hpp"
 #include "util/IncognitoBrowser.hpp"
 #include "widgets/BaseWindow.hpp"
+#include "widgets/dialogs/StorageReviewDialog.hpp"
 #include "widgets/helper/FontSettingWidget.hpp"
 #include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
@@ -1284,24 +1285,13 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         box->addWidget(layout.makeButton("Reset", []() {
             getSettings()->cachePath = "";
         }));
-        box->addWidget(layout.makeButton("Clear Cache", [&layout]() {
-            auto reply = QMessageBox::question(
-                layout.window(), "Clear cache",
-                "Are you sure that you want to clear your cache? Emotes may "
-                "take longer to load next time Chatterino is started.",
-                QMessageBox::Yes | QMessageBox::No);
-
-            if (reply == QMessageBox::Yes)
-            {
-                auto cacheDir = QDir(getApp()->getPaths().cacheDirectory());
-                cacheDir.removeRecursively();
-                cacheDir.mkdir(getApp()->getPaths().cacheDirectory());
-            }
-        }));
         box->addStretch(1);
 
         layout.addLayout(box);
     }
+    layout.addButton("Storage and cleanup…", [this] {
+        showStorageReview(this->window());
+    });
 
     layout.addTitle("Sound");
 

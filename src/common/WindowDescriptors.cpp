@@ -176,6 +176,8 @@ void SplitDescriptor::loadFromJSON(SplitDescriptor &descriptor,
         descriptor.channelName_ = data.value("name").toString();
     }
     descriptor.filters_ = loadFilters(root.value("filters"));
+    descriptor.readingPosition = ChatReadingPosition::fromJson(
+        root.value(QStringLiteral("readingPosition")).toObject());
 
     auto spellOverride = root["checkSpelling"];
     if (spellOverride.isBool())
