@@ -78,6 +78,9 @@ public:
     ChannelView &getChannelView();
     SplitInput &getInput();
     bool hasVisibleBanner() const;
+    std::optional<ChatReadingPosition> readingPosition();
+    void setReadingPosition(std::optional<ChatReadingPosition> position);
+    bool resumeReading();
 
     IndirectChannel getIndirectChannel();
     ChannelPtr getChannel() const;
@@ -173,9 +176,6 @@ protected:
 
 private:
     bool openRecordedChat(const QDateTime &resumeAt = {});
-    std::optional<ChatReadingPosition> readingPosition();
-    void setReadingPosition(std::optional<ChatReadingPosition> position);
-    bool resumeReading();
     void closeRecordedChat();
     SplitHeader *ensureHeader();
     AutoModReviewBar *ensureAutoModReviewBar();

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "RunGui.hpp"
+#include "widgets/Notebook.hpp"
 #include "widgets/Window.hpp"
 #include "widgets/dialogs/MuggyRinoSetupSupport.hpp"
 #include "widgets/dialogs/TestDriveDialog.hpp"
@@ -28,6 +29,7 @@
 #include "widgets/Scrollbar.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/splits/Split.hpp"
+#include "widgets/splits/SplitContainer.hpp"
 #include "widgets/splits/SplitInput.hpp"
 
 #include <pajlada/signals/signalholder.hpp>

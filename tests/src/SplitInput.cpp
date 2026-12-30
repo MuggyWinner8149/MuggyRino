@@ -1270,6 +1270,12 @@ TEST(MuggyRinoJourney, RecordedChatKeepsTheReadingSpotAndReturnsToChat)
     EXPECT_FALSE(newestSaved.contains(u"Same second as live chat"));
     EXPECT_FALSE(newestSaved.contains(u"Same minute in an old log format"));
     EXPECT_FALSE(newestSaved.contains(u"After the oldest live message"));
+    const auto historicalPosition = split.readingPosition();
+    ASSERT_TRUE(historicalPosition);
+    EXPECT_EQ(historicalPosition->timestamp.date(), QDate(2026, 12, 25));
+    const auto roundTrip = ChatReadingPosition::fromJson(historicalPosition->toJson());
+    ASSERT_TRUE(roundTrip);
+    EXPECT_EQ(roundTrip->timestamp, historicalPosition->timestamp);
     EXPECT_TRUE(std::ranges::all_of(archive->findChildren<QPushButton *>(),
                                    [archive](const auto *button) {
         return archive->rect().contains(

@@ -2749,7 +2749,10 @@ std::optional<ChatReadingPosition> Split::readingPosition()
         if (message && message->channel == this->getChannel()->getName() &&
             message->messageId.size() <= 256 && message->sentAt.isValid())
         {
-            return ChatReadingPosition{message->messageId, message->sentAt};
+            const auto timestamp = getSettings()->tryUseTwitchTimestamps.getValue()
+                                       ? message->sentAt
+                                       : message->sentAt.toLocalTime();
+            return ChatReadingPosition{message->messageId, timestamp};
         }
     }
     return this->savedReadingPosition_;
@@ -2832,7 +2835,7 @@ bool Split::openRecordedChat(const QDateTime &resumeAt)
     query.channel = channel->getName();
     query.platform = std::move(platform);
     query.timestampFormat = getSettings()->logTimestampFormat.getValue();
-    if (!getSettings()->tryUseTwitchTimestamps.getValue())
+    if (!resumeAt.isValid() && !getSettings()->tryUseTwitchTimestamps.getValue())
     {
         oldest = oldest.toLocalTime();
     }

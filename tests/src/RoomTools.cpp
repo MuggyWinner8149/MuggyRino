@@ -210,6 +210,67 @@ TEST(RoomToolsTest, RecordedChatPagesStopAtLiveMessagesAndStayInTheirRoom)
     EXPECT_FALSE(first.earlier);
 }
 
+TEST(RoomToolsTest, PersonalInboxLoadsUnreadEntriesAndRemovesReadItemsOnSave)
+{
+    QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    const auto path = profile.filePath(QStringLiteral("personal-inbox-unread.json"));
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        const QByteArray saved = R"([{"platform":"Twitch","channel":"fixture",
+                                       "author":"viewer","text":"Unread sample",
+                                       "id":"only-this-message","reason":"Replies",
+                                       "sentAt":"2026-12-30T19:05:00.000Z"}])";
+        ASSERT_EQ(file.write(saved), saved.size());
+    }
+
+    RoomProfileApp app(profile.path());
+    QWidget parent;
+    showPersonalInbox(&parent);
+    auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    QListWidget *inboxList = nullptr;
+    for (auto *list : dialog->findChildren<QListWidget *>())
+    {
+        if (list->accessibleName() == QStringLiteral("Inbox messages"))
+        {
+            inboxList = list;
+        }
+    }
+    ASSERT_NE(inboxList, nullptr);
+    ASSERT_EQ(inboxList->count(), 1);
+    EXPECT_TRUE(inboxList->item(0)->text().contains(QStringLiteral("Unread sample")));
+    inboxList->setCurrentRow(0);
+    auto *mark = namedButton(*dialog, QStringLiteral("Mark read"));
+    ASSERT_NE(mark, nullptr);
+    ASSERT_TRUE(mark->isEnabled());
+    mark->click();
+
+    QElapsedTimer wait;
+    wait.start();
+    QByteArray contents;
+    while (wait.elapsed() < 3500)
+    {
+        QCoreApplication::processEvents();
+        QFile file(path);
+        if (file.open(QIODevice::ReadOnly))
+        {
+            contents = file.readAll();
+            if (contents == "[]")
+            {
+                break;
+            }
+        }
+        QThread::msleep(20);
+    }
+    EXPECT_EQ(contents, QByteArray("[]"));
+    EXPECT_EQ(inboxList->count(), 1);
+    EXPECT_EQ(mark->text(), QStringLiteral("Mark unread"));
+    dialog->close();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
 TEST(RoomToolsTest, StorageCleanupSkipsUnknownFilesAndChangedLogs)
 {
     QTemporaryDir profile;
