@@ -609,7 +609,10 @@ def run(args, output):
                 sent += count
             wait_for(lambda: checker.caught_up(sent), process, 40, "filling scrollback")
 
+            # The timing driver waits for the warm-up and log drain. It
+            # should measure chat traffic, not the initial scrollback fill.
             ui_start = app_log.stat().st_size
+            (storage / "Misc" / "replay-ui-ready").touch()
             result["status"] = "running"
             result["started_utc"] = now_utc()
             started = time.monotonic()

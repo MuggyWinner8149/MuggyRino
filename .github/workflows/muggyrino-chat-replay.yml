@@ -105,7 +105,7 @@ jobs:
             package=$(python .CI/muggyrino-package-check.py fetch \
               --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG" --platform "$PLATFORM" \
               --portable --output "$RUNNER_TEMP/release")
-            if python -c 'import sys; sys.exit(tuple(map(int, sys.argv[1].lstrip("v").split("."))) < (1, 0, 43))' "$RELEASE_TAG"; then
+            if python -c 'import sys; sys.exit(tuple(map(int, sys.argv[1].lstrip("v").split("."))) < (1, 0, 44))' "$RELEASE_TAG"; then
               args+=(--require-ui-timings)
             fi
           fi
@@ -136,7 +136,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: muggy-chat-replay-${{ matrix.platform }}
+          name: muggy-chat-replay-${{ matrix.platform }}-${{ github.run_attempt }}
           path: |
             replay/report.json
             replay/samples.csv

@@ -83,9 +83,10 @@ namespace {
 class ReplayInputProbe final : public QObject
 {
 public:
-    explicit ReplayInputProbe(WindowManager &windows, QObject *parent)
+    ReplayInputProbe(WindowManager &windows, QString readyPath, QObject *parent)
         : QObject(parent)
         , windows_(windows)
+        , readyPath_(std::move(readyPath))
     {
         auto *timer = new QTimer(this);
         QObject::connect(timer, &QTimer::timeout, this, [this] { this->sample(); });
@@ -119,6 +120,14 @@ private:
 
     void sample()
     {
+        if (!this->ready_)
+        {
+            this->ready_ = QFile::exists(this->readyPath_);
+            if (!this->ready_)
+            {
+                return;
+            }
+        }
         if (this->applied_)
         {
             if (this->target_ && this->elapsed_.elapsed() < 3000)
@@ -182,14 +191,23 @@ private:
 
         auto &view = split->getChannelView();
         auto &scroll = view.getScrollBar();
-        const auto before = scroll.getCurrentValue();
-        if (!view.isVisible() || before <= scroll.getMinimum())
+        if (!view.isVisible() || !scroll.isAtBottom() ||
+            scroll.getBottom() <= scroll.getMinimum())
         {
             return;
         }
         const QPointer<ChannelView> guarded(&view);
-        this->start(&view, QStringLiteral("scrolling"), [guarded, before] {
-            return guarded && guarded->getScrollBar().getCurrentValue() < before;
+        this->start(&view, QStringLiteral("scrolling"), [guarded] {
+            if (!guarded)
+            {
+                return false;
+            }
+            // The scrollbar coordinate system advances as new messages
+            // arrive. Look for movement away from its current live edge.
+            const auto &bar = guarded->getScrollBar();
+            return !bar.isAtBottom() &&
+                   bar.getDesiredValue() < bar.getBottom() &&
+                   bar.getCurrentValue() < bar.getBottom();
         }, [guarded] {
             if (guarded)
             {
@@ -215,11 +233,13 @@ private:
     }
 
     WindowManager &windows_;
+    QString readyPath_;
     QPointer<QWidget> target_;
     QElapsedTimer elapsed_;
     QString action_;
     std::function<bool()> applied_;
     std::function<void()> restore_;
+    bool ready_ = false;
     bool typing_ = false;
 };
 
@@ -621,7 +641,9 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
         qgetenv("CHATTERINO2_TWITCH_SERVER_HOST") == "127.0.0.1")
     {
         qInfo("MUGGY_REPLAY_UI_READY");
-        new ReplayInputProbe(*app.getWindows(), &a);
+        new ReplayInputProbe(
+            *app.getWindows(),
+            QDir(paths.miscDirectory).filePath(QStringLiteral("replay-ui-ready")), &a);
     }
 
     pajlada::Signals::SignalHolder updateConnections;

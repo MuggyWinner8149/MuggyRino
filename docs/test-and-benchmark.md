@@ -44,7 +44,7 @@ python3 .CI/muggyrino-package-check.py upgrade --platform macos \
 
 The [chat and update workflow](../.github/workflows/muggyrino-ui-checks.yml) runs on pull requests and changes to `main`. It drives the Open channel picker, read-only composer, scroll, minimize/restore, and Jump to Live in the same test. The first failure keeps its CTest log and a screenshot when the test window is available.
 
-The [long chat replay](../.github/workflows/muggyrino-chat-replay.yml) runs weekly against the public Mac bundle, Windows x64 portable ZIP, and Linux x86-64 AppImage. It replays three hours of chat in 50 rooms with periodic reconnects and records memory, CPU time, counts, and ordering. On v1.0.43 and later it also reports median and p95 time from queued typing and scrolling events to the first widget paint that sees the change. A short run of each candidate package checks message delivery and both UI actions before publication. A manual run can pick an earlier stable tag or a shorter duration.
+The [long chat replay](../.github/workflows/muggyrino-chat-replay.yml) runs weekly against the public Mac bundle, Windows x64 portable ZIP, and Linux x86-64 AppImage. It replays three hours of chat in 50 rooms with periodic reconnects and records memory, CPU time, counts, and ordering. On v1.0.44 and later it also reports median and p95 time from queued typing and scrolling events to the first widget paint that sees the change. New builds start these measurements after scrollback warm-up, and judge scrolling relative to the live edge as messages arrive. A short run of each candidate package checks message delivery and both UI actions before publication. A manual run can pick an earlier stable tag or a shorter duration.
 
 ## Adding your own test
 
