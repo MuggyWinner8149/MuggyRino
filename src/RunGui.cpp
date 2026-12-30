@@ -137,8 +137,19 @@ private:
                                      .arg(this->action_);
         }
 
-        auto *page = this->windows_.getMainWindow().getNotebook().getSelectedPage();
-        auto *split = page ? page->getSelectedSplit() : nullptr;
+        auto &notebook = this->windows_.getMainWindow().getNotebook();
+        auto *page = notebook.getSelectedPage();
+        if (!page)
+        {
+            return;
+        }
+        auto *split = page->getSelectedSplit();
+        // A restored layout may have a visible split before a widget receives
+        // keyboard focus, particularly on hosted desktops.
+        if (!split && !page->getSplits().empty())
+        {
+            split = page->getSplits().front();
+        }
         if (!split || !split->isVisible())
         {
             return;
@@ -609,6 +620,7 @@ void runGui(QApplication &a, const Modes &modes, const Paths &paths,
         qEnvironmentVariableIntValue("MUGGYRINO_REPLAY_UI") == 1 &&
         qgetenv("CHATTERINO2_TWITCH_SERVER_HOST") == "127.0.0.1")
     {
+        qInfo("MUGGY_REPLAY_UI_READY");
         new ReplayInputProbe(*app.getWindows(), &a);
     }
 
