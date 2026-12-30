@@ -13,6 +13,7 @@ import os
 import plistlib
 import re
 import selectors
+import shutil
 import signal
 import socket
 import socketserver
