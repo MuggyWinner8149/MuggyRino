@@ -76,7 +76,7 @@ QString expressionFor(const Action &action)
             ? u"(message.content contains \"http://\" || message.content contains \"https://\")"_s
             : u"(message.content contains %1)"_s.arg(literal(term));
     return action.fields.value("mode"_L1).toString() == u"hide"
-               ? u"%1 == false"_s.arg(condition)
+               ? u"!%1"_s.arg(condition)
                : condition;
 }
 
