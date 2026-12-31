@@ -707,7 +707,10 @@ void Split::refreshSelectedYouTube()
     {
         channels.emplace_back(std::move(channel));
     }
-    getApp()->getYouTubeChatServer()->setActiveChannels(channels, this);
+    if (auto *youtube = getApp()->getYouTubeChatServer())
+    {
+        youtube->setActiveChannels(channels, this);
+    }
 }
 
 bool Split::hasVisibleBanner() const
