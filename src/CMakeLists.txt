@@ -887,6 +887,14 @@ set(SOURCE_FILES
         util/CustomMessageActions.cpp
         util/CustomMessageActions.hpp
         util/PowerCommands.cpp
+        util/AskMuggy.cpp
+        util/AskMuggy.hpp
+        util/AskMuggyClient.cpp
+        util/AskMuggyClient.hpp
+        util/AskMuggyChatGPT.cpp
+        util/AskMuggyChatGPT.hpp
+        util/AskMuggyMcp.cpp
+        util/AskMuggyMcp.hpp
         util/PowerCommands.hpp
         util/LocalHistorySearch.cpp
         util/LocalHistorySearch.hpp
@@ -1051,6 +1059,12 @@ set(SOURCE_FILES
         widgets/dialogs/SetupPackDialog.cpp
         widgets/dialogs/SetupPackDialog.hpp
         widgets/dialogs/WorkspaceScenesDialog.cpp
+        widgets/dialogs/AskMuggyActions.cpp
+        widgets/dialogs/AskMuggyDialog.cpp
+        widgets/dialogs/AskMuggyDialog.hpp
+        widgets/dialogs/AskMuggyTheme.cpp
+        widgets/dialogs/AskMuggyTheme.hpp
+        widgets/dialogs/AskMuggyActions.hpp
         widgets/dialogs/WorkspaceScenesDialog.hpp
         widgets/dialogs/SavedMessagesDialog.cpp
         widgets/dialogs/SavedMessagesDialog.hpp

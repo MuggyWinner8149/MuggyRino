@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: MIT
 
+#include "widgets/dialogs/AskMuggyActions.hpp"
+#include "widgets/dialogs/AskMuggyDialog.hpp"
 #include "widgets/splits/SplitInput.hpp"
 
 #include "common/Channel.hpp"
@@ -875,6 +877,71 @@ TEST(MuggyRinoJourney, SimplifiedComposerKeepsActivePollAvailable)
     EXPECT_TRUE(more->isVisible());
     channel->setActivePoll(std::nullopt);
     EXPECT_TRUE(more->isHidden());
+}
+
+TEST(MuggyRinoJourney, AskMuggyPreviewsAndUndoesAnOfflinePlan)
+{
+    MockApplication app;
+    Window window(WindowType::Popup, nullptr);
+    auto *tab = window.getNotebook().addPage(true);
+    auto *split = tab->appendNewSplit(false);
+    split->setChannel(IndirectChannel(std::make_shared<Channel>(u"fixture-room"_s,
+                                                                Channel::Type::Direct)));
+    window.resize(650, 530);
+    window.show();
+    const auto original = split->appearanceAtScope(ChatAppearanceScope::Split);
+    showAskMuggy(&window, split);
+    auto *dialog = window.findChild<QDialog *>(u"askMuggyDialog"_s, Qt::FindDirectChildrenOnly);
+    ASSERT_NE(dialog, nullptr);
+    auto *apply = dialog->findChild<QPushButton *>(u"askMuggyApply"_s);
+    auto *undo = dialog->findChild<QPushButton *>(u"askMuggyUndo"_s);
+    auto *preview = dialog->findChild<QPlainTextEdit *>(u"askMuggyPreview"_s);
+    ASSERT_NE(apply, nullptr);
+    ASSERT_NE(undo, nullptr);
+    ASSERT_NE(preview, nullptr);
+    EXPECT_FALSE(apply->isEnabled());
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    const auto sample = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->text() == u"Try offline";
+    });
+    ASSERT_NE(sample, buttons.end());
+    (*sample)->click();
+    EXPECT_EQ(split->appearanceAtScope(ChatAppearanceScope::Split), original);
+    EXPECT_TRUE(preview->toPlainText().contains(u"Offline preview"));
+    ASSERT_TRUE(apply->isEnabled());
+
+    for (int width : {620, 350})
+    {
+        dialog->resize(width, 620);
+        QCoreApplication::processEvents();
+        EXPECT_TRUE(dialog->rect().contains(QRect(apply->mapTo(dialog, QPoint{}), apply->size())));
+    }
+    apply->click();
+    EXPECT_EQ(split->appearanceAtScope(ChatAppearanceScope::Split).textSize, 115);
+    EXPECT_FALSE(apply->isEnabled());
+    ASSERT_TRUE(undo->isEnabled());
+    undo->click();
+    EXPECT_EQ(split->appearanceAtScope(ChatAppearanceScope::Split), original);
+}
+
+TEST(MuggyRinoJourney, AskMuggyAppliesNamedFilterWithoutReplacingExistingOnes)
+{
+    MockApplication app;
+    Window window(WindowType::Popup, nullptr);
+    auto *tab = window.getNotebook().addPage(true);
+    auto *split = tab->appendNewSplit(false);
+    split->setChannel(IndirectChannel(std::make_shared<Channel>(u"fixture-room"_s,
+                                                                Channel::Type::Direct)));
+    const auto original = split->getFilters();
+    const auto plan = askmuggy::parsePlan(
+        uR"({"summary":"Focus chat","actions":[{"kind":"filter","mode":"hide","match":"text","term":"spoiler"}]})"_s);
+    ASSERT_TRUE(plan);
+    auto applied = askmuggy::apply(&window, split, &window, *plan);
+    ASSERT_TRUE(applied) << applied.error().toStdString();
+    EXPECT_EQ(split->getFilters().size(), original.size() + 1);
+    EXPECT_TRUE(split->getFilters().contains(applied->addedFilter));
+    ASSERT_TRUE(askmuggy::undo(*applied));
+    EXPECT_EQ(split->getFilters(), original);
 }
 
 TEST(MuggyRinoJourney, GettingStartedReopensAndRoutesForkUsers)

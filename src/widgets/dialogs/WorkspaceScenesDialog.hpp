@@ -25,6 +25,9 @@ bool saveWorkspaceBeforeUpdate();
 bool hasWorkspaceBeforeUpdate();
 void openWorkspaceBeforeUpdate(Window *window);
 bool validateWorkspaceSceneLayout(const QJsonObject &layout);
+Window *openWorkspaceLayout(Window *window, const QJsonObject &layout);
+QByteArray workspaceLayoutFingerprint(Window *window);
+bool canCloseWorkspaceLayout(Window *window, const QByteArray &fingerprint);
 ExpectedStr<QJsonArray> loadWorkspaceScenes(const QString &directory);
 ExpectedStr<void> addWorkspaceScene(const QString &directory, const QString &name,
                                     const QJsonObject &layout);

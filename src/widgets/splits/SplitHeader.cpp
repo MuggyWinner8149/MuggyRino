@@ -55,6 +55,7 @@
 #include "widgets/dialogs/RoomToolsDialog.hpp"
 #include "widgets/dialogs/LocalChatHistoryDialog.hpp"
 #include "widgets/dialogs/PowerCommandPalette.hpp"
+#include "widgets/dialogs/AskMuggyDialog.hpp"
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/helper/AutoModReviewBar.hpp"
@@ -1421,6 +1422,12 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
         "Popup overlay",
         h->getDisplaySequence(HotkeyCategory::Split, "popupOverlay"),
         this->split_, &Split::showOverlayWindow);
+    moreMenu->addAction("Ask Muggy…", this->split_, [split = this->split_] {
+        if (auto *window = qobject_cast<Window *>(split->window()))
+        {
+            showAskMuggy(window, split);
+        }
+    });
     moreMenu->addAction("Command Palette…",
                     h->getDisplaySequence(HotkeyCategory::Window, "openPowerCommandPalette"),
                     this->split_, [split = this->split_] {

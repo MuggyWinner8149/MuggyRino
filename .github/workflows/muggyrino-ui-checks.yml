@@ -48,7 +48,7 @@ jobs:
       - name: Test chat layout, update controls, and settings recovery
         run: >-
           ctest --test-dir build-ui --no-tests=error --output-on-failure --timeout 40
-          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|SplitReadingSpotTest|RoomToolsTest|TestDrive|SetupPack|SettingsStorage|StorageReview|AccountCredentialMigrationTest|Updates|MuggyRinoUpdatesUi)\.'
+          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|SplitReadingSpotTest|RoomToolsTest|TestDrive|SetupPack|SettingsStorage|StorageReview|AskMuggy|AccountCredentialMigrationTest|Updates|MuggyRinoUpdatesUi)\.'
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

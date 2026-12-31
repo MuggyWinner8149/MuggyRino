@@ -428,6 +428,7 @@ inline const std::map<HotkeyCategory, ActionDefinitionMap> actionNames{
          {"openQuickSwitcher", ActionDefinition{"Open the quick switcher"}},
          {"openPowerCommandPalette", ActionDefinition{"Open Command Palette"}},
          {"runPowerCommand", ActionDefinition{"Run a user command", "<command ID>", 1, 1}},
+         {"previewAskMuggyRecipe", ActionDefinition{"Preview an Ask Muggy recipe", "<recipe name>", 1, 1}},
          {"popup",
           ActionDefinition{
               .displayName = "New popup",

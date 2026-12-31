@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
+#include "util/AskMuggyMcp.hpp"
 #include "BrowserExtension.hpp"
 #include "common/Args.hpp"
 #include "common/Env.hpp"
@@ -58,6 +59,17 @@ using namespace chatterino;
 
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && QByteArrayView(argv[1]) == "--ask-muggy-mcp")
+    {
+        if (argc != 3)
+        {
+            return 2;
+        }
+        const auto session = QString::fromLocal8Bit(argv[2]);
+        QCoreApplication bridgeApp(argc, argv);
+        return askmuggy::runMcpConnection(session);
+    }
+
 #ifdef MOLTORINO_VELOPACK_ENABLED
     try
     {

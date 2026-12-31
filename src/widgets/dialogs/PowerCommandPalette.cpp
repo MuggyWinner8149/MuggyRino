@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "widgets/dialogs/PowerCommandPalette.hpp"
+#include "widgets/dialogs/AskMuggyDialog.hpp"
 #include "widgets/dialogs/ChatMessageStyleDialog.hpp"
 #include "widgets/dialogs/TwitchPowerUpCardsDialog.hpp"
 
@@ -12,6 +13,7 @@
 #include "singletons/Paths.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
+#include "util/AskMuggy.hpp"
 #include "util/Clipboard.hpp"
 #include "util/CustomMessageActions.hpp"
 #include "util/ModerationHistory.hpp"
@@ -109,7 +111,10 @@ struct PaletteEntry {
 };
 std::vector<PaletteEntry> builtInTools(const CommandContext &context)
 {
-    return {
+    std::vector<PaletteEntry> tools{
+        {u"builtin:ask-muggy"_s, u"Ask Muggy"_s,
+         u"Describe a change, preview it, and apply it to MuggyRino."_s,
+         [context] { showAskMuggy(context.window, context.split); }},
         {u"builtin:getting-started"_s, u"Getting started"_s,
          u"Open a chat, try a sample chat, or bring settings from another Chatterino fork."_s,
          [context] {
@@ -299,6 +304,17 @@ std::vector<PaletteEntry> builtInTools(const CommandContext &context)
              SettingsDialog::showDialog(SettingsDialogPreference::Favorites);
          }},
     };
+    if (const auto recipes = askmuggy::readRecipes(commandDirectory()))
+    {
+        for (const auto &recipe : *recipes)
+        {
+            tools.push_back({u"ask-muggy:recipe:"_s + recipe.name,
+                             u"Ask Muggy · %1"_s.arg(recipe.name),
+                             u"Open a local preview of this saved recipe."_s,
+                             [context, recipe] { showAskMuggyRecipe(context.window, context.split, recipe); }});
+        }
+    }
+    return tools;
 }
 
 QString operationPreview(const PowerCommand &command,

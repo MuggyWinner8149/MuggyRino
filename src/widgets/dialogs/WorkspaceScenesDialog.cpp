@@ -1442,6 +1442,34 @@ void openWorkspaceBeforeUpdate(Window *window)
     activate(opened);
 }
 
+Window *openWorkspaceLayout(Window *window, const QJsonObject &layout)
+{
+    if (!window || !validLayout(layout))
+    {
+        return nullptr;
+    }
+    const auto tabs = layout.value("tabs"_L1).toArray();
+    auto &opened = getApp()->getWindows()->openWorkspaceScene(
+        decodeLayout(layout), [&tabs](SplitContainer &tab, size_t index) {
+            restoreSplitAppearance(tab, tabs[index].toObject());
+        });
+    opened.resize(window->size());
+    activate(opened);
+    return &opened;
+}
+
+QByteArray workspaceLayoutFingerprint(Window *window)
+{
+    return window ? QJsonDocument(layoutFingerprint(captureLayout(*window))).toJson(QJsonDocument::Compact)
+                  : QByteArray{};
+}
+
+bool canCloseWorkspaceLayout(Window *window, const QByteArray &fingerprint)
+{
+    return window && unsavedWork(*window).isEmpty() &&
+           workspaceLayoutFingerprint(window) == fingerprint;
+}
+
 void undoWorkspaceScene(Window *window)
 {
     auto &transition = lastTransition();

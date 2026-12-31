@@ -29,6 +29,7 @@
 #include "widgets/buttons/TitlebarButton.hpp"
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
 #include "widgets/dialogs/PowerCommandPalette.hpp"
+#include "widgets/dialogs/AskMuggyDialog.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/dialogs/switcher/QuickSwitcherPopup.hpp"
 #include "widgets/dialogs/UpdateDialog.hpp"
@@ -768,6 +769,11 @@ void Window::addShortcuts()
          [this](std::vector<QString>) -> QString {
              showPowerCommandPalette(this);
              return {};
+         }},
+        {"previewAskMuggyRecipe",
+         [this](const std::vector<QString> &arguments) -> QString {
+             return arguments.size() == 1 ? previewAskMuggyRecipe(this, arguments.front())
+                                          : QStringLiteral("Choose an Ask Muggy recipe name.");
          }},
         {"runPowerCommand",
          [this](const std::vector<QString> &arguments) -> QString {

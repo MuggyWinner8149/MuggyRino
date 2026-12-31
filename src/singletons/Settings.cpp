@@ -755,6 +755,11 @@ Settings::~Settings()
     Settings::instance_ = this->prevInstance_;
 }
 
+void Settings::syncFilterRecords()
+{
+    this->filterRecordsSetting.setValue(*this->filterRecords.readOnly());
+}
+
 pajlada::Settings::SettingManager::SaveResult Settings::requestSave() const
 {
     if (this->disableSaving)

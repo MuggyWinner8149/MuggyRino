@@ -195,6 +195,7 @@ public:
     ///
     /// Returns the result from the save, or Skipped if disableSave has been called
     pajlada::Settings::SettingManager::SaveResult requestSave() const;
+    void syncFilterRecords();
 
     void saveSnapshot();
     void restoreSnapshot();
