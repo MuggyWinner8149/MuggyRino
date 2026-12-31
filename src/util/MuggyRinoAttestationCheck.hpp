@@ -15,7 +15,7 @@ namespace chatterino {
 class MuggyRinoAttestationCheck
 {
 public:
-    enum class Outcome { Verified, NoRecord, Unavailable, Rejected };
+    enum class Outcome { Verified, NoRecord, Unavailable, Retryable, Rejected };
     struct Result {
         Outcome outcome;
         QString version;
@@ -33,6 +33,8 @@ public:
                const QString &expectedVersion, Finished finished);
 
 private:
+    friend struct MuggyRinoUpdatesUiFixture;
+    static Result classifyFailure(const QByteArray &errors);
     void readOutput();
     void finish(Result result);
 

@@ -25,6 +25,7 @@ if(BUILD_ONBOARDING_TESTS)
         src/SplitInput.cpp
         src/SetupPack.cpp
         src/SettingsStorage.cpp
+        src/StorageReview.cpp
         src/MuggyRinoUpdatesUi.cpp)
     target_include_directories(muggyrino-onboarding-test PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
     target_link_libraries(muggyrino-onboarding-test PRIVATE chatterino-lib chatterino-mocks gtest gmock)
@@ -33,7 +34,7 @@ if(BUILD_ONBOARDING_TESTS)
             platforms Qt::QXcbIntegrationPlugin Qt::QMinimalIntegrationPlugin)
     endif()
     add_test(NAME MuggyRino.Onboarding COMMAND muggyrino-onboarding-test
-        --gtest_filter=MuggyRinoJourney.GettingStarted*:MuggyRinoJourney.RecordedChat*:MuggyRinoJourney.Simplified*:SettingsLayout.AdvancedDetails*:SplitReadingSpotTest.ReturnAction*:SetupPack.ForkChatPreview*:MuggyRinoUpdatesUi.MacPreviewReady*:SettingsStorage.*:AccountCredentialMigrationTest.*)
+        --gtest_filter=MuggyRinoJourney.GettingStarted*:MuggyRinoJourney.RecordedChat*:MuggyRinoJourney.Simplified*:SettingsLayout.AdvancedDetails*:SplitReadingSpotTest.ReturnAction*:SetupPack.ForkChatPreview*:MuggyRinoUpdatesUi.MacPreviewReady*:MuggyRinoUpdatesUi.PausedVerification*:MuggyRinoUpdatesUi.SignatureRejection*:StorageReview.*:SettingsStorage.*:AccountCredentialMigrationTest.*)
     set_tests_properties(MuggyRino.Onboarding PROPERTIES TIMEOUT 40)
 endif()
 
@@ -83,6 +84,7 @@ set(test_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/src/ChatterLabels.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/SetupPack.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/SettingsStorage.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/StorageReview.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/InputCompletion.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/XDGDesktopFile.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/XDGHelper.cpp

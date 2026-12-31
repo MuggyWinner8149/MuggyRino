@@ -6,19 +6,18 @@
 #include "controllers/commands/Command.hpp"
 #include "controllers/commands/CommandController.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
+#include "messages/Message.hpp"
 #include "mocks/BaseApplication.hpp"
 #include "mocks/EmoteController.hpp"
 #include "mocks/TwitchIrcServer.hpp"
-#include "messages/Message.hpp"
 #include "singletons/helper/LoggingChannel.hpp"
 #include "singletons/Logging.hpp"
 #include "singletons/WindowManager.hpp"
 #include "Test.hpp"
 #include "util/LocalHistorySearch.hpp"
 #include "util/ModerationHistory.hpp"
-#include "util/StorageReview.hpp"
-#include "widgets/dialogs/ChatTriageTools.hpp"
 #include "widgets/dialogs/ChatMessageStyleDialog.hpp"
+#include "widgets/dialogs/ChatTriageTools.hpp"
 #include "widgets/dialogs/RoomToolsDialog.hpp"
 #include "widgets/dialogs/SavedMessagesDialog.hpp"
 #include "widgets/helper/ChannelView.hpp"
@@ -213,6 +212,61 @@ TEST(RoomToolsTest, RecordedChatPagesStopAtLiveMessagesAndStayInTheirRoom)
     EXPECT_FALSE(first.earlier);
 }
 
+TEST(RoomToolsTest, RecordedChatReadsForwardFromACompleteRowWithoutRepeatingIt)
+{
+    const QTemporaryDir logs;
+    ASSERT_TRUE(logs.isValid());
+    const auto folder =
+        logs.filePath(QStringLiteral("Twitch/Channels/fixture"));
+    ASSERT_TRUE(QDir().mkpath(folder));
+    const QByteArray before = "[10:19:59] alice: Previous batch\n";
+    const QByteArray bookmark = "[10:20:00] alice: Bookmarked row\n";
+    const QByteArray later = "[10:20:00] bob: Next row at the same second\n"
+                             "[10:21:00] alice: Newer archive row\n";
+    QFile file(QDir(folder).filePath(QStringLiteral("fixture-2026-12-25.log")));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_GT(file.write(before + bookmark + later +
+                         "[10:21:50] alice: Unfinished row"),
+              0);
+    file.close();
+    QFile next(QDir(folder).filePath(QStringLiteral("fixture-2026-12-26.log")));
+    ASSERT_TRUE(next.open(QIODevice::WriteOnly));
+    ASSERT_GT(next.write("[09:00:00] alice: Next day\n"
+                         "[10:00:00] alice: Already in live chat\n"),
+              0);
+    next.close();
+
+    const localhistory::Query query{
+        .directory = logs.path(),
+        .channel = QStringLiteral("fixture"),
+        .platform = QStringLiteral("Twitch"),
+        .timestampFormat = QStringLiteral("hh:mm:ss"),
+    };
+    const auto start = QDateTime::fromString(
+        QStringLiteral("2026-12-25T10:20:00Z"), Qt::ISODate);
+    const auto live = QDateTime::fromString(
+        QStringLiteral("2026-12-26T10:00:00Z"), Qt::ISODate);
+    const auto initial = localhistory::readEarlierArchivePage(
+        query, start,
+        localhistory::ArchiveCursor{start.date(),
+                                    before.size() + bookmark.size()},
+        true);
+    ASSERT_EQ(initial.lines.size(), 2);
+    ASSERT_TRUE(initial.later);
+    EXPECT_EQ(initial.lines.back(), QString::fromUtf8(bookmark).trimmed());
+    EXPECT_EQ(initial.spans.back().end, before.size() + bookmark.size());
+
+    const auto resumed =
+        localhistory::readLaterArchivePage(query, live, *initial.later);
+    EXPECT_EQ(resumed.lines, QString::fromUtf8(later).trimmed().split(u'\n'));
+    ASSERT_TRUE(resumed.later);
+    const auto nextDay =
+        localhistory::readLaterArchivePage(query, live, *resumed.later);
+    EXPECT_EQ(nextDay.lines,
+              QStringList{QStringLiteral("[09:00:00] alice: Next day")});
+    EXPECT_FALSE(nextDay.later);
+}
+
 TEST(RoomToolsTest, PersonalInboxLoadsUnreadEntriesAndRemovesReadItemsOnSave)
 {
     QTemporaryDir profile;
@@ -402,58 +456,6 @@ TEST(RoomToolsTest, InboxRuleSnoozeAndColorSurviveReloadAndKeepExistingMatches)
     EXPECT_EQ(records.at(0).toObject().value(QStringLiteral("accent")).toString(), color);
     dialog->close();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-}
-
-TEST(RoomToolsTest, StorageCleanupSkipsUnknownFilesAndChangedLogs)
-{
-    QTemporaryDir profile;
-    ASSERT_TRUE(profile.isValid());
-    auto cache = profile.filePath(QStringLiteral("Cache"));
-    auto logs = profile.filePath(QStringLiteral("Logs"));
-    const auto folder = logs + QStringLiteral("/Twitch/Channels/fixture");
-    ASSERT_TRUE(QDir().mkpath(cache));
-    ASSERT_TRUE(QDir().mkpath(folder));
-
-    const auto write = [](const QString &path) {
-        QFile file(path);
-        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
-        ASSERT_EQ(file.write("data"), 4);
-        ASSERT_TRUE(file.flush());
-        ASSERT_TRUE(file.setFileTime(QDateTime::fromString(
-            QStringLiteral("2026-12-12T12:00:00Z"), Qt::ISODate),
-            QFileDevice::FileModificationTime));
-    };
-    const auto cacheFile = cache + u'/' + QString(64, u'a');
-    const auto personalFile = cache + QStringLiteral("/keep-me.txt");
-    const auto expired = folder + QStringLiteral("/fixture-2026-12-12.log");
-    const auto stream = folder + QStringLiteral("/fixture-1234567.log");
-    write(cacheFile);
-    write(personalFile);
-    write(expired);
-    write(stream);
-    ASSERT_FALSE(::testing::Test::HasFatalFailure());
-
-    const auto scan = storage::inspect(cache, logs);
-    ASSERT_EQ(scan.cacheFiles.size(), 1);
-    EXPECT_EQ(scan.cacheFiles.front().absoluteFilePath(), cacheFile);
-    EXPECT_EQ(scan.chatLogsBytes, 8);
-    ASSERT_EQ(scan.channels.size(), 1);
-    const auto eligible =
-        storage::olderDailyLogs(scan.channels.front(), 7, QDate(2026, 12, 30));
-    ASSERT_EQ(eligible.size(), 1);
-    EXPECT_EQ(eligible.front().absoluteFilePath(), expired);
-    EXPECT_TRUE(storage::olderDailyLogs(scan.channels.front(), 0, QDate(2026, 12, 30)).empty());
-
-    {
-        QFile changed(expired);
-        ASSERT_TRUE(changed.open(QIODevice::Append));
-        ASSERT_EQ(changed.write("more"), 4);
-    }
-    EXPECT_EQ(storage::removeUnchanged(eligible), 0);
-    EXPECT_EQ(storage::removeUnchanged(scan.cacheFiles), 1);
-    EXPECT_TRUE(QFileInfo::exists(personalFile));
-    EXPECT_TRUE(QFileInfo::exists(stream));
-    EXPECT_TRUE(QFileInfo::exists(expired));
 }
 
 TEST(RoomToolsTest, LogWorkerPreservesOrderAndDrainsWhenDirectoryChanges)

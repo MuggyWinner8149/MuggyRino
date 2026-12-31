@@ -3,6 +3,7 @@
 
 #include "singletons/MuggyRinoUpdater.hpp"
 #include "util/Clipboard.hpp"
+#include "util/MuggyRinoPackageUpdate.hpp"
 #include "widgets/settingspages/AboutHero.hpp"
 
 #include <gtest/gtest.h>
@@ -43,6 +44,35 @@ struct MuggyRinoUpdatesUiFixture {
         updater.packageStatus_ = status;
         updater.downloadPercent_ = percent;
         updater.changed.invoke();
+    }
+
+    static auto classifyVerifierFailure(const QByteArray &error)
+    {
+        return MuggyRinoAttestationCheck::classifyFailure(error);
+    }
+
+    static MuggyRinoPackageUpdate *prepareDownload(MuggyRinoUpdater &updater)
+    {
+        updater.package_ = std::make_unique<MuggyRinoPackageUpdate>();
+        if (updater.release_)
+        {
+            updater.release_->downloadSha256 = QByteArray(64, 'a');
+            updater.release_->downloadSize = 8192;
+        }
+        updater.downloadPercent_ = 100;
+        return updater.package_.get();
+    }
+
+    static MuggyRinoPackageUpdate *currentDownload(MuggyRinoUpdater &updater)
+    {
+        return updater.package_.get();
+    }
+
+    static void finishCheck(MuggyRinoUpdater &updater,
+                            MuggyRinoAttestationCheck::Result result,
+                            bool retryRequired = false)
+    {
+        updater.finishSignedCheck(std::move(result), retryRequired);
     }
 
     static void showVerified(MuggyRinoUpdater &updater)
@@ -205,6 +235,79 @@ TEST(MuggyRinoUpdatesUi, VerificationFailureHasItsOwnWarning)
         ASSERT_NE(button, buttons.end());
         EXPECT_TRUE((*button)->isVisible());
     }
+}
+
+TEST(MuggyRinoUpdatesUi, PausedVerificationKeepsDownloadAndRequiresRetry)
+{
+    using Outcome = MuggyRinoAttestationCheck::Outcome;
+    using Status = MuggyRinoUpdater::PackageStatus;
+    MuggyRinoUpdater updater;
+    QWidget parent;
+    MuggyRinoUpdatesUiFixture::offer(
+        updater,
+        QUrl(QStringLiteral("https://github.com/example/MuggyRino/releases/"
+                            "download/v1.42.3/MuggyRino-macos-universal.dmg")));
+    const auto *download = MuggyRinoUpdatesUiFixture::prepareDownload(updater);
+    const auto offline = MuggyRinoUpdatesUiFixture::classifyVerifierFailure(
+        "error initializing sigstore verifier: network is down");
+    ASSERT_EQ(offline.outcome, Outcome::Retryable);
+    MuggyRinoUpdatesUiFixture::finishCheck(updater, offline);
+
+    ASSERT_EQ(updater.packageStatus(), Status::VerificationPaused);
+    EXPECT_EQ(updater.indicatorText(), QStringLiteral("Retry verification"));
+    EXPECT_TRUE(updater.hasActivePackage());
+    EXPECT_TRUE(updater.canDownloadPackage());
+    EXPECT_TRUE(updater.canRetrySignedCheck());
+    updater.openDownloadedPackage();
+    EXPECT_FALSE(updater.restartToApply());
+    updater.downloadPackage();
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::currentDownload(updater), download);
+
+    updater.showDialog(&parent, false);
+    auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+    dialog->resize(350, dialog->height());
+    QApplication::processEvents();
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    const auto retry = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->text() == QStringLiteral("Retry verification");
+    });
+    ASSERT_NE(retry, buttons.end());
+    EXPECT_TRUE((*retry)->isVisible());
+    EXPECT_TRUE(dialog->rect().contains((*retry)->geometry()));
+    EXPECT_TRUE(std::ranges::none_of(buttons, [](const auto *button) {
+        return button->isVisible() &&
+               button->text() == QStringLiteral("Open disk image");
+    }));
+
+    MuggyRinoUpdatesUiFixture::finishCheck(
+        updater, {Outcome::Unavailable, {}, {}}, true);
+    EXPECT_EQ(updater.packageStatus(), Status::VerificationPaused);
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::currentDownload(updater), download);
+    MuggyRinoUpdatesUiFixture::finishCheck(updater, {Outcome::Verified, {}, {}},
+                                           true);
+    EXPECT_EQ(updater.packageStatus(), Status::Ready);
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::currentDownload(updater), download);
+}
+
+TEST(MuggyRinoUpdatesUi, SignatureRejectionStillBlocksInstalling)
+{
+    using Outcome = MuggyRinoAttestationCheck::Outcome;
+    using Status = MuggyRinoUpdater::PackageStatus;
+    auto rejection = MuggyRinoUpdatesUiFixture::classifyVerifierFailure(
+        "Signature does not match the selected workflow (see http "
+        "documentation)");
+    ASSERT_EQ(rejection.outcome, Outcome::Rejected);
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::classifyVerifierFailure(
+                  "HTTP 503: try later")
+                  .outcome,
+              Outcome::Retryable);
+    MuggyRinoUpdater updater;
+    MuggyRinoUpdatesUiFixture::prepareDownload(updater);
+    MuggyRinoUpdatesUiFixture::finishCheck(updater, std::move(rejection), true);
+    EXPECT_EQ(updater.packageStatus(), Status::VerificationFailed);
+    EXPECT_FALSE(updater.canRetrySignedCheck());
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::currentDownload(updater), nullptr);
 }
 
 TEST(MuggyRinoUpdatesUi, FifthRainbowClickUnlocksOnlyThePreview)

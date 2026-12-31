@@ -93,12 +93,27 @@ public:
         });
         connect(&this->scanner_, &QFutureWatcher<storage::Overview>::finished, this,
                 [this] { this->applyScan(); });
-        connect(&this->cleanup_, &QFutureWatcher<qsizetype>::finished, this, [this] {
-            const auto removed = this->cleanup_.result();
-            this->lastCleanup_ = tr("Removed %1 of %2 reviewed files.")
-                                     .arg(removed).arg(this->selectedCount_);
-            this->refresh();
-        });
+        connect(&this->cleanup_,
+                &QFutureWatcher<storage::CleanupResult>::finished, this,
+                [this] {
+                    const auto result = this->cleanup_.result();
+                    this->lastCleanup_ = tr("Removed %1 of %2 reviewed files.")
+                                             .arg(result.removed)
+                                             .arg(this->selectedCount_);
+                    this->refresh();
+                    if (!result.retainedPaths.isEmpty())
+                    {
+                        QMessageBox saved(
+                            QMessageBox::Information,
+                            tr("Files kept during cleanup"),
+                            tr("Some files changed during cleanup. MuggyRino "
+                               "saved them at the locations below."),
+                            QMessageBox::Ok, this);
+                        saved.setTextFormat(Qt::PlainText);
+                        saved.setDetailedText(result.retainedPaths.join(u'\n'));
+                        saved.exec();
+                    }
+                });
         this->refresh();
     }
 
@@ -156,10 +171,10 @@ private:
         this->updatePreview();
     }
 
-    QFileInfoList selection() const
+    storage::ReviewedFiles selection() const
     {
         auto files = this->cache_->isChecked() ? this->overview_.cacheFiles
-                                                : QFileInfoList{};
+                                               : storage::ReviewedFiles{};
         const auto index = this->channel_->currentIndex();
         if (index >= 0)
         {
@@ -221,7 +236,7 @@ private:
 
     QSettings retention_;
     QFutureWatcher<storage::Overview> scanner_;
-    QFutureWatcher<qsizetype> cleanup_;
+    QFutureWatcher<storage::CleanupResult> cleanup_;
     storage::Overview overview_;
     QString scanCachePath_;
     QString scanLogPath_;

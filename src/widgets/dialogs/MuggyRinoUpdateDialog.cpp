@@ -226,6 +226,7 @@ private:
         const bool macPreviewReady = ready && this->updater_.isMacPreview();
         const bool downloading = stage == PackageStatus::Downloading;
         const bool verifying = stage == PackageStatus::Verifying;
+        const bool paused = stage == PackageStatus::VerificationPaused;
         const bool restarting = stage == PackageStatus::Restarting;
         const bool needsRelaunch = stage == PackageStatus::NeedsRelaunch;
         QString heading = QStringLiteral("MuggyRino updates");
@@ -270,6 +271,11 @@ private:
         {
             heading = QStringLiteral("Checking MuggyRino %1").arg(version);
             status = QStringLiteral("The download checksum matched. Checking the signed build record…");
+        }
+        else if (paused)
+        {
+            heading = QStringLiteral("Verification paused · MuggyRino %1")
+                          .arg(version);
         }
         else if (restarting)
         {
@@ -324,13 +330,14 @@ private:
             blocked || (!downloading && !verifying && !restarting && !needsRelaunch &&
                         !this->updater_.releasePage().isEmpty()));
         const bool retrySigned = !this->preview_ && this->updater_.canRetrySignedCheck();
-        this->retrySigned_->setVisible(retrySigned);
+        this->retrySigned_->setVisible(retrySigned && !paused);
         this->primary_->setEnabled(this->preview_ || !this->updater_.isChecking());
-        this->secondary_->setText(
-            blocked     ? QStringLiteral("Details")
-            : downloading ? QStringLiteral("Cancel download")
-            : (ready || verifying) ? QStringLiteral("Discard download")
-                        : QStringLiteral("Check for updates"));
+        this->secondary_->setText(blocked ? QStringLiteral("Details")
+                                  : downloading
+                                      ? QStringLiteral("Cancel download")
+                                  : (ready || verifying || paused)
+                                      ? QStringLiteral("Discard download")
+                                      : QStringLiteral("Check for updates"));
         this->secondary_->setVisible(blocked || (!restarting && !needsRelaunch &&
                                                 this->updater_.isConfigured()));
         this->secondary_->setEnabled(this->preview_ || !this->updater_.isChecking());
@@ -356,6 +363,10 @@ private:
         if (stage == PackageStatus::VerificationFailed)
         {
             return QStringLiteral("Retry download");
+        }
+        if (stage == PackageStatus::VerificationPaused)
+        {
+            return QStringLiteral("Retry verification");
         }
         if (stage == PackageStatus::Ready)
         {
@@ -396,6 +407,11 @@ private:
             return;
         }
         this->actionError_.clear();
+        if (this->updater_.packageStatus() == PackageStatus::VerificationPaused)
+        {
+            this->updater_.retrySignedCheck();
+            return;
+        }
         if (this->updater_.packageStatus() == PackageStatus::Ready)
         {
             if (!this->updater_.canRestartToApply())

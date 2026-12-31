@@ -509,28 +509,14 @@ void saveSessionState(Settings &settings)
 
 void clearCache(const QDir &dir, bool knownFilesOnly = false)
 {
-    size_t deletedCount = 0;
-    if (QFileInfo(dir.absolutePath()).isSymLink())
-    {
-        return;
-    }
-    for (const auto &info : dir.entryInfoList(QDir::Files | QDir::NoSymLinks))
-    {
-        if (knownFilesOnly && !storage::isManagedCacheFile(info.fileName()))
-        {
-            continue;
-        }
-        if (info.lastModified().addDays(14) < QDateTime::currentDateTime())
-        {
-            bool res = QFile(info.absoluteFilePath()).remove();
-            if (res)
-            {
-                ++deletedCount;
-            }
-        }
-    }
+    auto reviewed = storage::reviewCache(dir, knownFilesOnly);
+    const auto cutoff = QDateTime::currentDateTime().addDays(-14);
+    reviewed.removeIf([&cutoff](const storage::ReviewedFile &entry) {
+        return !entry.modifiedAt.isValid() || entry.modifiedAt >= cutoff;
+    });
+    const auto result = storage::removeUnchanged(reviewed);
     qCDebug(chatterinoCache)
-        << "Deleted" << deletedCount << "files in" << dir.path();
+        << "Deleted" << result.removed << "files in" << dir.path();
 }
 
 void clearCrashes(QDir dir)

@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QString>
 
 #include <optional>
@@ -15,12 +17,22 @@ namespace chatterino {
 struct ChatReadingPosition {
     QString messageId;
     QDateTime timestamp;
+    qint64 archiveEnd = -1;
+    QByteArray archiveDigest{};
 
     QJsonObject toJson() const
     {
-        return {{QStringLiteral("messageId"), this->messageId},
-                {QStringLiteral("timestamp"),
-                 this->timestamp.toString(Qt::ISODateWithMs)}};
+        QJsonObject json{{QStringLiteral("messageId"), this->messageId},
+                         {QStringLiteral("timestamp"),
+                          this->timestamp.toString(Qt::ISODateWithMs)}};
+        if (this->archiveEnd > 0 && !this->archiveDigest.isEmpty())
+        {
+            json.insert(QStringLiteral("archiveEnd"),
+                        QString::number(this->archiveEnd));
+            json.insert(QStringLiteral("archiveDigest"),
+                        QString::fromLatin1(this->archiveDigest.toHex()));
+        }
+        return json;
     }
 
     static std::optional<ChatReadingPosition> fromJson(const QJsonObject &json)
@@ -34,6 +46,19 @@ struct ChatReadingPosition {
         if (!position.timestamp.isValid() || position.messageId.size() > 256)
         {
             return std::nullopt;
+        }
+        bool haveOffset = false;
+        const auto end = json.value(QStringLiteral("archiveEnd"))
+                             .toString()
+                             .toLongLong(&haveOffset);
+        const auto digest =
+            json.value(QStringLiteral("archiveDigest")).toString();
+        static const QRegularExpression sha256(
+            QStringLiteral("^[0-9a-f]{64}$"));
+        if (haveOffset && end > 0 && sha256.match(digest).hasMatch())
+        {
+            position.archiveEnd = end;
+            position.archiveDigest = QByteArray::fromHex(digest.toLatin1());
         }
         return position;
     }

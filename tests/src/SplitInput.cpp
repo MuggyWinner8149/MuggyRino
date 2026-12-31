@@ -30,20 +30,20 @@
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/PollDialog.hpp"
+#include "widgets/dialogs/PowerCommandPalette.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
 #include "widgets/dialogs/TestDriveDialog.hpp"
-#include "widgets/dialogs/PowerCommandPalette.hpp"
 #include "widgets/helper/ChannelView.hpp"
+#include "widgets/helper/NotebookTab.hpp"
 #include "widgets/helper/ResizingTextEdit.hpp"
 #include "widgets/helper/SettingsDialogTab.hpp"
 #include "widgets/Notebook.hpp"
-#include "widgets/helper/NotebookTab.hpp"
+#include "widgets/Scrollbar.hpp"
 #include "widgets/settingspages/GeneralPageView.hpp"
 #include "widgets/settingspages/SettingsPage.hpp"
 #include "widgets/settingspages/SettingWidget.hpp"
-#include "widgets/Scrollbar.hpp"
-#include "widgets/splits/RecordedChatView.hpp"
 #include "widgets/splits/ClosedSplits.hpp"
+#include "widgets/splits/RecordedChatView.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 #include "widgets/splits/SplitHeader.hpp"
@@ -55,6 +55,7 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -79,8 +80,9 @@
 #include <QString>
 #include <QTemporaryDir>
 #include <QTextBlock>
-#include <QToolButton>
 #include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
 #include <QWidgetAction>
 
 #include <algorithm>
@@ -1310,6 +1312,160 @@ TEST(MuggyRinoJourney, RecordedChatKeepsTheReadingSpotAndReturnsToChat)
     ASSERT_FALSE(view.getMessagesSnapshot().empty());
     EXPECT_EQ(view.getMessagesSnapshot().back()->getMessage()->messageText,
               u"While reading history"_s);
+}
+
+TEST(MuggyRinoJourney, RecordedChatReopensTheExactRowAndPagesTowardLive)
+{
+    const QTemporaryDir logs;
+    ASSERT_TRUE(logs.isValid());
+    const auto folder = logs.filePath(u"Twitch/Channels/fixture_chat"_s);
+    ASSERT_TRUE(QDir().mkpath(folder));
+    const auto before = QByteArray("[10:19:00] viewer: Earlier recorded row "
+                                   "with enough text to wrap.\n")
+                            .repeated(24);
+    const QByteArray bookmark = "[10:20:00] viewer: Exact bookmarked row";
+    const QByteArray more = "[10:20:00] viewer: Later row at the same second\n"
+                            "[10:21:00] viewer: Next recorded message\n"
+                            "[11:00:00] viewer: Already in live chat\n";
+    QFile file(QDir(folder).filePath(u"fixture_chat-2026-12-25.log"_s));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_GT(file.write(before + bookmark + '\n' + more), 0);
+    file.close();
+
+    const auto timestamp =
+        QDateTime::fromString(u"2026-12-25T10:20:00Z"_s, Qt::ISODate);
+    const ChatReadingPosition position{
+        {},
+        timestamp,
+        before.size() + bookmark.size() + 1,
+        QCryptographicHash::hash(bookmark, QCryptographicHash::Sha256),
+    };
+    const auto restored = ChatReadingPosition::fromJson(position.toJson());
+    ASSERT_TRUE(restored);
+
+    QWidget parent;
+    auto *layout = new QVBoxLayout(&parent);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto *archive = new RecordedChatView({.directory = logs.path(),
+                                          .channel = u"fixture_chat"_s,
+                                          .platform = u"Twitch"_s,
+                                          .timestampFormat = u"hh:mm:ss"_s},
+                                         timestamp.addSecs(2400), parent.font(),
+                                         QColor(Qt::black), QColor(Qt::white),
+                                         &parent, restored);
+    layout->addWidget(archive);
+    parent.resize(280, 310);
+    parent.show();
+
+    QEventLoop initial;
+    bool found = false;
+    QObject::connect(archive, &RecordedChatView::initialPageReady, &initial,
+                     [&](bool hasHistory) {
+                         found = hasHistory;
+                         archive->scrollToReadingSpot();
+                         initial.quit();
+                     });
+    QTimer::singleShot(4000, &initial, &QEventLoop::quit);
+    initial.exec();
+    ASSERT_TRUE(found);
+    const auto *firstFrame = archive->findChild<QPlainTextEdit *>();
+    ASSERT_NE(firstFrame, nullptr);
+    EXPECT_TRUE(firstFrame->toPlainText().endsWith(QString::fromUtf8(bookmark) +
+                                                   u'\n'));
+    const auto resumed = archive->readingPosition();
+    ASSERT_TRUE(resumed);
+    EXPECT_EQ(resumed->archiveEnd, position.archiveEnd);
+    EXPECT_EQ(resumed->archiveDigest, position.archiveDigest);
+    EXPECT_TRUE(firstFrame->cursorForPosition(QPoint(2, 2))
+                    .block()
+                    .text()
+                    .contains(u"Exact bookmarked row"));
+
+    QEventLoop moved;
+    QObject::connect(firstFrame, &QPlainTextEdit::textChanged, &moved,
+                     &QEventLoop::quit);
+    QTimer::singleShot(4000, &moved, &QEventLoop::quit);
+    archive->scrollToNewest();
+    archive->scrollPage(false);
+    moved.exec();
+    const auto text = firstFrame->toPlainText();
+    EXPECT_TRUE(text.contains(u"Later row at the same second"));
+    EXPECT_TRUE(text.contains(u"Next recorded message"));
+    EXPECT_FALSE(text.contains(u"Already in live chat"));
+    EXPECT_EQ(text.count(u"Exact bookmarked row"), 1);
+
+    bool returned = false;
+    QObject::connect(archive, &RecordedChatView::returnToChat, &parent,
+                     [&returned] {
+                         returned = true;
+                     });
+    archive->scrollToNewest();
+    archive->scrollPage(false);
+    EXPECT_TRUE(returned);
+}
+
+TEST(MuggyRinoJourney, RecordedChatReloadsNewerRowsAfterTrimming)
+{
+    const QTemporaryDir logs;
+    ASSERT_TRUE(logs.isValid());
+    const auto folder = logs.filePath(u"Twitch/Channels/fixture_chat"_s);
+    ASSERT_TRUE(QDir().mkpath(folder));
+    QFile file(QDir(folder).filePath(u"fixture_chat-2026-12-25.log"_s));
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    QByteArray rows;
+    for (int i = 0; i < 2160; ++i)
+    {
+        rows +=
+            "[10:19:00] viewer: saved-message-" + QByteArray::number(i) + '\n';
+    }
+    ASSERT_EQ(file.write(rows), rows.size());
+    file.close();
+
+    QWidget parent;
+    auto *layout = new QVBoxLayout(&parent);
+    auto *archive = new RecordedChatView(
+        {.directory = logs.path(),
+         .channel = u"fixture_chat"_s,
+         .platform = u"Twitch"_s,
+         .timestampFormat = u"hh:mm:ss"_s},
+        QDateTime::fromString(u"2026-12-25T11:00:00Z"_s, Qt::ISODate),
+        parent.font(), QColor(Qt::black), QColor(Qt::white), &parent);
+    layout->addWidget(archive);
+    parent.resize(320, 350);
+    parent.show();
+    auto *messages = archive->findChild<QPlainTextEdit *>();
+    ASSERT_NE(messages, nullptr);
+
+    const auto page = [&](bool earlier, bool request) {
+        QEventLoop loaded;
+        bool changed = false;
+        QObject::connect(messages, &QPlainTextEdit::textChanged, &loaded, [&] {
+            changed = true;
+            loaded.quit();
+        });
+        if (request)
+        {
+            archive->scrollPage(earlier);
+        }
+        QTimer::singleShot(2000, &loaded, &QEventLoop::quit);
+        loaded.exec();
+        return changed;
+    };
+    ASSERT_TRUE(page(true, false));
+    EXPECT_TRUE(messages->toPlainText().contains(u"saved-message-2159"));
+    for (int i = 0; i < 10; ++i)
+    {
+        messages->verticalScrollBar()->setValue(
+            messages->verticalScrollBar()->minimum());
+        ASSERT_TRUE(page(true, true)) << i;
+    }
+    EXPECT_FALSE(messages->toPlainText().contains(u"saved-message-2159"));
+    EXPECT_LE(messages->document()->blockCount(), 2000);
+
+    archive->scrollToNewest();
+    ASSERT_TRUE(page(false, true));
+    EXPECT_TRUE(messages->toPlainText().contains(u"saved-message-2159"));
+    EXPECT_LE(messages->document()->blockCount(), 2000);
 }
 
 TEST(SplitAppearanceTest, SplitMenuAppliesAndSavesChannelOverrides)

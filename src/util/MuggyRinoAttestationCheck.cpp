@@ -55,42 +55,58 @@ QString verifiedReleaseVersion(const QJsonObject &verification)
     return tag.match(certificate.value(QStringLiteral("sourceRepositoryRef")).toString()).captured(1);
 }
 
-MuggyRinoAttestationCheck::Result failedVerification(const QByteArray &errors)
+}  // namespace
+
+MuggyRinoAttestationCheck::Result MuggyRinoAttestationCheck::classifyFailure(
+    const QByteArray &errors)
 {
-    using Outcome = MuggyRinoAttestationCheck::Outcome;
-    const auto text = errors.toLower();
+    const auto text = errors.trimmed().toLower();
     if (text.contains("no attestations found") ||
         (text.contains("http 404:") && text.contains("/attestations/")))
     {
         return {Outcome::NoRecord, {},
                 QStringLiteral("No signed MuggyRino build record was found for this file.")};
     }
-    if (text.contains("unknown flag") || text.contains("unknown command"))
+    if (text.startsWith("unknown flag") || text.startsWith("unknown command"))
     {
         return {Outcome::Unavailable, {},
                 QStringLiteral("Update GitHub CLI to check signed build records.")};
     }
-    if (text.contains("http ") || text.contains("no such host") ||
-        text.contains("connection refused") || text.contains("network is unreachable") ||
-        text.contains("i/o timeout") || text.contains("tls handshake timeout") ||
-        text.contains("rate limit"))
+    // An error starting the verifier or fetching its inputs isn't a verdict
+    // about the package. The caller must still verify it before installing.
+    static const QRegularExpression temporaryHttp(
+        QStringLiteral(R"(\bhttp (?:403|429|5[0-9]{2})\b)"));
+    if (text.contains("initializing verifier") ||
+        text.contains("initialize verifier") ||
+        text.contains("initializing sigstore verifier") ||
+        text.contains("initialize sigstore verifier") ||
+        text.contains("sigstore verifier initialization") ||
+        text.contains("no such host") || text.contains("connection refused") ||
+        text.contains("connection reset") ||
+        text.contains("network is unreachable") ||
+        text.contains("i/o timeout") ||
+        text.contains("tls handshake timeout") || text.contains("rate limit") ||
+        temporaryHttp.match(QString::fromUtf8(text)).hasMatch())
     {
-        return {Outcome::Unavailable, {},
-                QStringLiteral("The signed build record couldn’t be checked. Try again when GitHub is reachable.")};
+        return {Outcome::Retryable,
+                {},
+                QStringLiteral("The signed build record couldn’t be checked. "
+                               "Try again when GitHub is reachable.")};
     }
     return {Outcome::Rejected, {},
             QStringLiteral("The signed build record failed verification.")};
 }
 
-}  // namespace
-
 MuggyRinoAttestationCheck::MuggyRinoAttestationCheck()
 {
     this->deadline_.setSingleShot(true);
-    QObject::connect(&this->deadline_, &QTimer::timeout, &this->process_, [this] {
-        this->finish({Outcome::Unavailable, {},
-                      QStringLiteral("The signed build record check timed out.")});
-    });
+    QObject::connect(
+        &this->deadline_, &QTimer::timeout, &this->process_, [this] {
+            this->finish(
+                {Outcome::Retryable,
+                 {},
+                 QStringLiteral("The signed build record check timed out.")});
+        });
     QObject::connect(&this->process_, &QProcess::readyReadStandardOutput,
                      &this->process_, [this] { this->readOutput(); });
     QObject::connect(&this->process_, &QProcess::readyReadStandardError,
@@ -99,8 +115,10 @@ MuggyRinoAttestationCheck::MuggyRinoAttestationCheck()
                      [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
         {
-            this->finish({Outcome::Unavailable, {},
-                          QStringLiteral("GitHub CLI couldn’t start. Install or update it and try again.")});
+            this->finish({Outcome::Retryable,
+                          {},
+                          QStringLiteral("GitHub CLI couldn’t start. Install "
+                                         "or update it and try again.")});
         }
     });
     QObject::connect(&this->process_, &QProcess::finished, &this->process_,
@@ -129,11 +147,14 @@ MuggyRinoAttestationCheck::MuggyRinoAttestationCheck()
         }
         if (exit != QProcess::NormalExit)
         {
-            this->finish({Outcome::Unavailable, {},
-                          QStringLiteral("GitHub CLI stopped before finishing the signed check.")});
+            this->finish(
+                {Outcome::Retryable,
+                 {},
+                 QStringLiteral(
+                     "GitHub CLI stopped before finishing the signed check.")});
             return;
         }
-        this->finish(failedVerification(this->errors_));
+        this->finish(classifyFailure(this->errors_));
     });
 }
 
@@ -159,8 +180,10 @@ void MuggyRinoAttestationCheck::start(const QString &filePath,
 {
     if (this->process_.state() != QProcess::NotRunning)
     {
-        finished({Outcome::Unavailable, {},
-                  QStringLiteral("A signed build record check is already running.")});
+        finished({Outcome::Retryable,
+                  {},
+                  QStringLiteral(
+                      "A signed build record check is already running.")});
         return;
     }
     this->finished_ = std::move(finished);
@@ -175,8 +198,11 @@ void MuggyRinoAttestationCheck::start(const QString &filePath,
     const auto path = file.canonicalFilePath();
     if (!this->configuration_.isValid() || path.isEmpty() || !file.isFile() || !file.isReadable())
     {
-        this->finish({Outcome::Unavailable, {},
-                      QStringLiteral("MuggyRino couldn’t read the package for verification.")});
+        this->finish(
+            {Outcome::Retryable,
+             {},
+             QStringLiteral(
+                 "MuggyRino couldn’t read the package for verification.")});
         return;
     }
 
@@ -224,8 +250,10 @@ void MuggyRinoAttestationCheck::readOutput()
     if (this->output_.size() + this->errors_.size() + output.size() + errors.size() >
         MAX_VERIFIER_OUTPUT)
     {
-        this->finish({Outcome::Unavailable, {},
-                      QStringLiteral("The signed build record response was too large.")});
+        this->finish({Outcome::Retryable,
+                      {},
+                      QStringLiteral(
+                          "The signed build record response was too large.")});
         return;
     }
     this->output_.append(output);

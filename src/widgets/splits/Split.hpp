@@ -175,7 +175,7 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
-    bool openRecordedChat(const QDateTime &resumeAt = {});
+    bool openRecordedChat(std::optional<ChatReadingPosition> resume = {});
     void closeRecordedChat();
     SplitHeader *ensureHeader();
     AutoModReviewBar *ensureAutoModReviewBar();

@@ -2736,10 +2736,9 @@ std::optional<ChatReadingPosition> Split::readingPosition()
 {
     if (this->recordedChat_)
     {
-        const auto timestamp = this->recordedChat_->readingTime();
-        if (timestamp.isValid())
+        if (const auto saved = this->recordedChat_->readingPosition())
         {
-            return ChatReadingPosition{{}, timestamp};
+            return saved;
         }
     }
     if (const auto anchor = this->view_->readingAnchorForSession();
@@ -2775,10 +2774,10 @@ bool Split::resumeReading()
     {
         return true;
     }
-    return this->openRecordedChat(position->timestamp);
+    return this->openRecordedChat(position);
 }
 
-bool Split::openRecordedChat(const QDateTime &resumeAt)
+bool Split::openRecordedChat(std::optional<ChatReadingPosition> resume)
 {
     if (this->recordedChat_)
     {
@@ -2819,10 +2818,6 @@ bool Split::openRecordedChat(const QDateTime &resumeAt)
             oldest = timestamp;
         }
     }
-    if (resumeAt.isValid())
-    {
-        oldest = resumeAt;
-    }
     if (auto *app = getApp(); !app->isTest())
     {
         app->getChatLogger()->sync();
@@ -2835,7 +2830,7 @@ bool Split::openRecordedChat(const QDateTime &resumeAt)
     query.channel = channel->getName();
     query.platform = std::move(platform);
     query.timestampFormat = getSettings()->logTimestampFormat.getValue();
-    if (!resumeAt.isValid() && !getSettings()->tryUseTwitchTimestamps.getValue())
+    if (!getSettings()->tryUseTwitchTimestamps.getValue())
     {
         oldest = oldest.toLocalTime();
     }
@@ -2844,9 +2839,10 @@ bool Split::openRecordedChat(const QDateTime &resumeAt)
     const float textScale = textSize > 0 ? textSize / 100.F : 1.F;
     const auto font = getApp()->getFonts()->getFont(
         FontStyle::ChatMedium, this->scale() * textScale);
+    const bool resuming = resume.has_value();
     this->recordedChat_ = new RecordedChatView(
         std::move(query), oldest, font, theme->messages.backgrounds.regular,
-        theme->messages.textColors.regular, this, resumeAt.isValid());
+        theme->messages.textColors.regular, this, std::move(resume));
     this->recordedChat_->hide();
     connect(this->recordedChat_, &RecordedChatView::jumpToLive, this, [this] {
         this->closeRecordedChat();
@@ -2856,8 +2852,7 @@ bool Split::openRecordedChat(const QDateTime &resumeAt)
     this->vbox_->insertWidget(this->vbox_->indexOf(this->view_),
                               this->recordedChat_, 1);
     connect(this->recordedChat_, &RecordedChatView::initialPageReady, this,
-            [this, archive = this->recordedChat_,
-             resuming = resumeAt.isValid()](bool hasHistory) {
+            [this, archive = this->recordedChat_, resuming](bool hasHistory) {
                 if (archive != this->recordedChat_)
                 {
                     return;
@@ -2882,9 +2877,10 @@ bool Split::openRecordedChat(const QDateTime &resumeAt)
                 }
                 const auto anchor = this->view_->captureReadingAnchor();
                 connect(archive, &RecordedChatView::returnToChat, this,
-                        [this, anchor] {
+                        [this, anchor, resuming] {
                             this->closeRecordedChat();
-                            if (!anchor || !this->view_->restoreReadingAnchor(*anchor))
+                            if (resuming || !anchor ||
+                                !this->view_->restoreReadingAnchor(*anchor))
                             {
                                 this->view_->getScrollBar().scrollToTop(false);
                             }
@@ -2893,7 +2889,7 @@ bool Split::openRecordedChat(const QDateTime &resumeAt)
                 this->view_->hide();
                 archive->show();
                 archive->setFocus(Qt::OtherFocusReason);
-                archive->scrollToNewest();
+                archive->scrollToReadingSpot();
             });
     return true;
 }
@@ -2904,10 +2900,9 @@ void Split::closeRecordedChat()
     {
         if (!archive->isHidden())
         {
-            const auto timestamp = archive->readingTime();
-            if (timestamp.isValid())
+            if (const auto resume = archive->readingPosition())
             {
-                this->savedReadingPosition_ = ChatReadingPosition{{}, timestamp};
+                this->savedReadingPosition_ = resume;
             }
         }
         archive->hide();

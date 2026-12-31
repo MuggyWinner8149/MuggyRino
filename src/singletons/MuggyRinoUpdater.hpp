@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "util/MuggyRinoAttestationCheck.hpp"
+
 #include <pajlada/signals/signal.hpp>
 #include <QByteArray>
 #include <QPointer>
@@ -19,7 +21,6 @@ class QWidget;
 namespace chatterino {
 
 class MuggyRinoPackageUpdate;
-class MuggyRinoAttestationCheck;
 
 enum class MuggyRinoPackageTarget {
     MacUniversal,
@@ -56,6 +57,7 @@ public:
         Idle,
         Downloading,
         Verifying,
+        VerificationPaused,
         Ready,
         Restarting,
         NeedsRelaunch,
@@ -112,6 +114,8 @@ private:
 
     void setStatus(Status status, QString detail);
     void verifyDownloadedPackage();
+    void finishSignedCheck(MuggyRinoAttestationCheck::Result result,
+                           bool retryRequired);
     void resetSignedCheck();
 
     enum class SignedCheck { NotChecked, Verified, Unavailable, Rejected };

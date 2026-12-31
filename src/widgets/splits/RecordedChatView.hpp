@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "common/ChatReadingPosition.hpp"
 #include "util/LocalHistorySearch.hpp"
 
 #include <QFutureWatcher>
@@ -22,10 +23,11 @@ public:
     RecordedChatView(localhistory::Query query, QDateTime oldestLive,
                      const QFont &font, const QColor &background,
                      const QColor &textColor, QWidget *parent,
-                     bool includeBoundary = false);
+                     std::optional<ChatReadingPosition> resume = {});
     void scrollPage(bool earlier);
     void scrollToNewest();
-    QDateTime readingTime() const;
+    void scrollToReadingSpot();
+    std::optional<ChatReadingPosition> readingPosition() const;
 
 Q_SIGNALS:
     void jumpToLive();
@@ -36,19 +38,28 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    void loadEarlier();
+    enum class Direction { Earlier, Later };
+
+    void loadPage(Direction direction);
     void showPage();
+    void insertPage(const localhistory::ArchivePage &page, bool earlier);
+    void trimPages(bool keptEarlier);
     bool scrollPastEdge(bool earlier);
 
     localhistory::Query query_;
     QDateTime oldestLive_;
-    bool includeBoundary_;
+    std::optional<ChatReadingPosition> resume_;
+    std::optional<ChatReadingPosition> initialReadingPosition_;
     QDate firstShownDate_;
-    std::optional<localhistory::ArchiveCursor> cursor_;
+    QDate lastShownDate_;
+    std::optional<localhistory::ArchiveCursor> earlierCursor_;
+    std::optional<localhistory::ArchiveCursor> laterCursor_;
+    Direction direction_ = Direction::Earlier;
     bool firstPage_ = true;
     bool loading_ = false;
     QLabel *status_;
     QPushButton *earlier_;
+    QPushButton *later_;
     QPlainTextEdit *messages_;
     QFutureWatcher<localhistory::ArchivePage> watcher_;
 };

@@ -545,6 +545,139 @@ LogTailPage readLogTailPage(const QString &path, qint64 end)
     return page;
 }
 
+namespace {
+
+template <class Visitor>
+void visitArchiveRows(const LogTailPage &bytes, Visitor visit)
+{
+    qsizetype start = 0;
+    // A logger can be interrupted mid-row. Leave the unfinished line for a
+    // later read instead of showing or saving a bookmark into partial text.
+    for (auto end = bytes.bytes.indexOf('\n', start); end >= 0;
+         end = bytes.bytes.indexOf('\n', start))
+    {
+        auto line = QString::fromUtf8(
+            QByteArrayView(bytes.bytes).sliced(start, end - start));
+        if (line.endsWith(u'\r'))
+        {
+            line.chop(1);
+        }
+        if (!line.isEmpty() && !isLogMarker(line))
+        {
+            visit(std::move(line),
+                  ArchiveSpan{bytes.begin + start, bytes.begin + end + 1});
+        }
+        start = end + 1;
+    }
+}
+
+void appendArchiveRows(ArchivePage &page, const LogFile &entry,
+                       const LogTailPage &bytes, const Query &query,
+                       const QDateTime &boundary, bool includeBoundary)
+{
+    QStringView cutoffFormat;
+    QTime cutoff;
+    const auto zone =
+        boundary.isValid() ? boundary.timeZone() : QTimeZone::systemTimeZone();
+    visitArchiveRows(bytes, [&](QString line, ArchiveSpan span) {
+        auto parsed = parseLine(entry, line);
+        const auto format = readClock(parsed, query.timestampFormat);
+        if (boundary.isValid() && entry.date == boundary.date())
+        {
+            if (!parsed.time.isValid())
+            {
+                page.skippedUntimedLines = true;
+                return;
+            }
+            // Compare in the timestamp format actually used by this row.
+            if (format != cutoffFormat)
+            {
+                cutoffFormat = format;
+                cutoff = parseClock(boundary.toString(format), format).time;
+            }
+            if (!cutoff.isValid() || parsed.time > cutoff ||
+                (!includeBoundary && parsed.time == cutoff))
+            {
+                return;
+            }
+        }
+        page.lines.append(std::move(line));
+        page.timestamps.append(QDateTime(entry.date, parsed.time, zone));
+        page.spans.append(span);
+    });
+}
+
+// A bounded forward read that always advances over oversized physical rows
+// and only returns complete lines. The final unfinished row stays on disk.
+LogTailPage readLogHeadPage(const QString &path, qint64 start)
+{
+    constexpr qint64 MAX_PAGE_BYTES = 64 * 1024;
+    constexpr int MAX_PAGE_LINES = 200;
+    LogTailPage page;
+    const QFileInfo info(path);
+    QFile file(path);
+    if (info.isSymLink() || !info.isFile() || !file.open(QIODevice::ReadOnly))
+    {
+        page.error = QStringLiteral("This daily log is no longer available.");
+        return page;
+    }
+    const auto size = file.size();
+    if (start < 0 || start > size)
+    {
+        page.error = QStringLiteral("The log changed. Refresh to reload it.");
+        return page;
+    }
+    const bool startsOnNewLine =
+        start == 0 || (file.seek(start - 1) && file.read(1) == "\n");
+    if (!file.seek(start))
+    {
+        page.error = QStringLiteral("Could not open this part of the log.");
+        return page;
+    }
+    const auto length = std::min(MAX_PAGE_BYTES, size - start);
+    auto bytes = file.read(length);
+    if (bytes.size() != length)
+    {
+        page.error = QStringLiteral("The log changed or could not be read.");
+        return page;
+    }
+    const auto firstNewline = startsOnNewLine ? -1 : bytes.indexOf('\n');
+    if (!startsOnNewLine && firstNewline < 0)
+    {
+        page.begin = page.end = start + length;
+        page.skippedLongLine = true;
+        return page;
+    }
+    const auto begin = firstNewline + 1;
+    auto end = begin;
+    for (int i = 0; i < MAX_PAGE_LINES; ++i)
+    {
+        const auto newline = bytes.indexOf('\n', end);
+        if (newline < 0)
+        {
+            break;
+        }
+        end = newline + 1;
+    }
+    page.begin = start + begin;
+    if (end == begin ||
+        (length < MAX_PAGE_BYTES && bytes.indexOf('\n', end) < 0))
+    {
+        // Treat end-of-file as reached when only a partial tail remains.
+        page.end = start + length;
+    }
+    else
+    {
+        page.end = start + end;
+    }
+    page.bytes = bytes.mid(begin, end - begin);
+    return page;
+}
+
+constexpr int ARCHIVE_BLOCKS_PER_REQUEST = 8;
+
+}  // namespace
+
 ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
                                    std::optional<ArchiveCursor> cursor,
                                    bool includeBoundary)
@@ -569,12 +702,7 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
         return a.date != b.date ? a.date > b.date : a.path < b.path;
     });
 
-    constexpr int MAX_BLOCKS_PER_REQUEST = 8;
     int blocks = 0;
-    QStringView cutoffFormat;
-    QTime cutoff;
-    const auto timeZone = oldestLive.isValid() ? oldestLive.timeZone()
-                                                : QTimeZone::systemTimeZone();
     for (auto it = logs.begin(); it != logs.end(); ++it)
     {
         const auto &entry = *it;
@@ -582,7 +710,7 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
         const auto nextLog = std::next(it);
         while (end != 0)
         {
-            if (++blocks > MAX_BLOCKS_PER_REQUEST)
+            if (++blocks > ARCHIVE_BLOCKS_PER_REQUEST)
             {
                 page.earlier = ArchiveCursor{entry.date, end};
                 return page;
@@ -593,43 +721,8 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
                 page.error = tail.error;
                 break;
             }
-            for (auto line : QString::fromUtf8(tail.bytes)
-                                 .split(u'\n', Qt::SkipEmptyParts))
-            {
-                if (line.endsWith(u'\r'))
-                {
-                    line.chop(1);
-                }
-                if (isLogMarker(line))
-                {
-                    continue;
-                }
-                auto parsed = parseLine(entry, line);
-                const auto format = readClock(parsed, query.timestampFormat);
-                if (oldestLive.isValid() && entry.date == oldestLive.date())
-                {
-                    if (!parsed.time.isValid())
-                    {
-                        page.skippedUntimedLines = true;
-                        continue;
-                    }
-                    // A whole-second or whole-minute log row can cover the
-                    // live message's finer timestamp. Compare in the clock
-                    // format that was actually written to this file.
-                    if (format != cutoffFormat)
-                    {
-                        cutoffFormat = format;
-                        cutoff = parseClock(oldestLive.toString(format), format).time;
-                    }
-                    if (!cutoff.isValid() || parsed.time > cutoff ||
-                        (!includeBoundary && parsed.time == cutoff))
-                    {
-                        continue;
-                    }
-                }
-                page.lines.append(std::move(line));
-                page.timestamps.append(QDateTime(entry.date, parsed.time, timeZone));
-            }
+            appendArchiveRows(page, entry, tail, query, oldestLive,
+                              includeBoundary);
             end = tail.begin;
             if (!page.lines.empty())
             {
@@ -641,6 +734,86 @@ ArchivePage readEarlierArchivePage(Query query, const QDateTime &oldestLive,
                 else if (nextLog != logs.end())
                 {
                     page.earlier = ArchiveCursor{nextLog->date, -1};
+                }
+                if (includeBoundary)
+                {
+                    page.later =
+                        ArchiveCursor{entry.date, page.spans.back().end};
+                }
+                return page;
+            }
+        }
+    }
+    return page;
+}
+
+ArchivePage readLaterArchivePage(Query query, const QDateTime &oldestLive,
+                                 ArchiveCursor cursor)
+{
+    ArchivePage page;
+    if (!isDirectory(query.directory) || query.channel.isEmpty() ||
+        query.platform.isEmpty())
+    {
+        return page;
+    }
+    query.exactChannel = true;
+    query.from = cursor.date;
+    query.through =
+        oldestLive.isValid() ? oldestLive.date() : QDate::currentDate();
+    QElapsedTimer clock;
+    clock.start();
+    Result scan;
+    const std::atomic_bool cancel{false};
+    auto logs = findLogs(query, cancel, clock, scan);
+    std::ranges::sort(logs, [](const LogFile &a, const LogFile &b) {
+        return a.date != b.date ? a.date < b.date : a.path < b.path;
+    });
+
+    int blocks = 0;
+    for (auto it = logs.begin(); it != logs.end(); ++it)
+    {
+        const auto &entry = *it;
+        auto start =
+            entry.date == cursor.date ? std::max<qint64>(0, cursor.end) : 0;
+        const auto nextLog = std::next(it);
+        const auto size = QFileInfo(entry.path).size();
+        if (start > size)
+        {
+            page.error = QStringLiteral(
+                "The log changed. Reopen recorded chat to refresh.");
+            page.later = ArchiveCursor{entry.date, start};
+            return page;
+        }
+        while (start < size)
+        {
+            if (++blocks > ARCHIVE_BLOCKS_PER_REQUEST)
+            {
+                page.later = ArchiveCursor{entry.date, start};
+                return page;
+            }
+            const auto head = readLogHeadPage(entry.path, start);
+            if (!head.error.isEmpty())
+            {
+                page.error = head.error;
+                page.later = ArchiveCursor{entry.date, start};
+                return page;
+            }
+            appendArchiveRows(page, entry, head, query, oldestLive, false);
+            if (head.end <= start)
+            {
+                break;
+            }
+            start = head.end;
+            if (!page.lines.isEmpty())
+            {
+                page.date = entry.date;
+                if (start < size)
+                {
+                    page.later = ArchiveCursor{entry.date, start};
+                }
+                else if (nextLog != logs.end())
+                {
+                    page.later = ArchiveCursor{nextLog->date, 0};
                 }
                 return page;
             }

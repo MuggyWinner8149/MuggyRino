@@ -276,6 +276,7 @@ bool MuggyRinoUpdater::hasActivePackage() const
 {
     return this->packageStatus_ == PackageStatus::Downloading ||
            this->packageStatus_ == PackageStatus::Verifying ||
+           this->packageStatus_ == PackageStatus::VerificationPaused ||
            this->packageStatus_ == PackageStatus::Ready ||
            this->packageStatus_ == PackageStatus::Restarting ||
            this->packageStatus_ == PackageStatus::NeedsRelaunch;
@@ -308,8 +309,10 @@ QString MuggyRinoUpdater::signedCheckMessage() const
 
 bool MuggyRinoUpdater::canRetrySignedCheck() const
 {
-    return this->packageStatus_ == PackageStatus::Ready && this->package_ &&
-           this->signedCheck_ == SignedCheck::Unavailable;
+    return this->package_ &&
+           (this->packageStatus_ == PackageStatus::VerificationPaused ||
+            (this->packageStatus_ == PackageStatus::Ready &&
+             this->signedCheck_ == SignedCheck::Unavailable));
 }
 
 bool MuggyRinoUpdater::signedRecordWasRejected() const
@@ -325,6 +328,8 @@ QString MuggyRinoUpdater::indicatorText() const
             return u"%1%"_s.arg(this->downloadPercent_);
         case PackageStatus::Verifying:
             return u"Checking build record…"_s;
+        case PackageStatus::VerificationPaused:
+            return u"Retry verification"_s;
         case PackageStatus::Ready:
             return this->canRestartToApply() ? u"Restart"_s : u"Update ready"_s;
         case PackageStatus::Restarting:
@@ -411,8 +416,22 @@ void MuggyRinoUpdater::verifyDownloadedPackage()
     {
         return;
     }
+    const bool retryRequired =
+        this->packageStatus_ == PackageStatus::VerificationPaused;
+    const auto downloadedPath = this->package_->downloadedPath();
+    const QFileInfo downloaded(downloadedPath);
+    if (!downloaded.exists() || !downloaded.isFile() || downloaded.isSymLink())
+    {
+        this->finishSignedCheck(
+            {MuggyRinoAttestationCheck::Outcome::Rejected,
+             {},
+             u"The saved download is missing or has changed. Download it again."_s},
+            retryRequired);
+        return;
+    }
     this->signedCheck_ = SignedCheck::NotChecked;
     this->signedCheckMessage_.clear();
+    this->packageMessage_.clear();
     this->packageStatus_ = PackageStatus::Verifying;
     if (!this->attestation_)
     {
@@ -424,32 +443,49 @@ void MuggyRinoUpdater::verifyDownloadedPackage()
         return;
     }
     this->attestation_->start(
-        this->package_->downloadedPath(), muggyRinoReleaseRepository(),
-        this->availableVersion(), [this](MuggyRinoAttestationCheck::Result result) {
-        using Outcome = MuggyRinoAttestationCheck::Outcome;
-        if (result.outcome == Outcome::Rejected)
+        downloadedPath, muggyRinoReleaseRepository(), this->availableVersion(),
+        [this, retryRequired](MuggyRinoAttestationCheck::Result result) {
+            this->finishSignedCheck(std::move(result), retryRequired);
+        });
+}
+
+void MuggyRinoUpdater::finishSignedCheck(
+    MuggyRinoAttestationCheck::Result result, bool retryRequired)
+{
+    using Outcome = MuggyRinoAttestationCheck::Outcome;
+    if (result.outcome == Outcome::Rejected)
+    {
+        this->signedCheck_ = SignedCheck::Rejected;
+        this->package_.reset();
+        this->packageMessage_ = std::move(result.message);
+        this->packageStatus_ = PackageStatus::VerificationFailed;
+    }
+    else if (result.outcome == Outcome::Retryable ||
+             (retryRequired && result.outcome != Outcome::Verified))
+    {
+        this->signedCheck_ = SignedCheck::Unavailable;
+        this->packageStatus_ = PackageStatus::VerificationPaused;
+        this->packageMessage_ =
+            u"The download is saved. %1"_s.arg(result.message);
+    }
+    else
+    {
+        this->packageStatus_ = PackageStatus::Ready;
+        this->packageMessage_.clear();
+        if (result.outcome == Outcome::Verified)
         {
-            this->signedCheck_ = SignedCheck::Rejected;
-            this->package_.reset();
-            this->packageMessage_ = std::move(result.message);
-            this->packageStatus_ = PackageStatus::VerificationFailed;
+            this->signedCheck_ = SignedCheck::Verified;
+            this->signedCheckMessage_ =
+                u"Verified from MuggyRino’s GitHub build."_s;
         }
         else
         {
-            this->packageStatus_ = PackageStatus::Ready;
-            if (result.outcome == Outcome::Verified)
-            {
-                this->signedCheck_ = SignedCheck::Verified;
-                this->signedCheckMessage_ = u"Verified from MuggyRino’s GitHub build."_s;
-            }
-            else
-            {
-                this->signedCheck_ = SignedCheck::Unavailable;
-                this->signedCheckMessage_ = u"Download checksum matched. %1"_s.arg(result.message);
-            }
+            this->signedCheck_ = SignedCheck::Unavailable;
+            this->signedCheckMessage_ =
+                u"Download checksum matched. %1"_s.arg(result.message);
         }
-        this->changed.invoke();
-    });
+    }
+    this->changed.invoke();
 }
 
 void MuggyRinoUpdater::retrySignedCheck()
