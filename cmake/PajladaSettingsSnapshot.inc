@@ -3,7 +3,9 @@
 #include <QFileInfo>
 #include <QLockFile>
 #include <QString>
-#include <QTemporaryFile>
+#include <QTemporaryDir>
+
+#include <optional>
 
 namespace pajlada::Settings::Backup {
 namespace {
@@ -40,7 +42,7 @@ void saveWithSnapshot(
         return;
     }
 
-    QTemporaryFile previous(name + u".snapshot-XXXXXX"_s);
+    std::optional<QTemporaryDir> previous;
     std::filesystem::path snapshot;
     if (options.enabled && options.numSlots > 0) {
         const bool existed = std::filesystem::exists(path, error);
@@ -48,12 +50,14 @@ void saveWithSnapshot(
             return;
         }
         if (existed) {
-            if (!previous.open()) {
+            // QTemporaryFile retains its native handle after close().
+            // Stage in a private directory so Windows can commit the file.
+            previous.emplace(name + u".snapshot-XXXXXX"_s);
+            if (!previous->isValid()) {
                 error = std::make_error_code(std::errc::io_error);
                 return;
             }
-            const auto snapshotName = previous.fileName();
-            previous.close();
+            const auto snapshotName = previous->filePath(u"settings.json"_s);
             const auto staged = nativePath(snapshotName);
             options.snapshot(path, staged, error);
             if (error) {
