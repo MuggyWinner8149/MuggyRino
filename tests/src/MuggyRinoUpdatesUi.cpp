@@ -8,13 +8,18 @@
 
 #include <gtest/gtest.h>
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDialog>
+#include <QDir>
 #include <QEvent>
+#include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTemporaryDir>
 #include <QToolButton>
 
 #include <algorithm>
@@ -73,6 +78,26 @@ struct MuggyRinoUpdatesUiFixture {
                             bool retryRequired = false)
     {
         updater.finishSignedCheck(std::move(result), retryRequired);
+    }
+
+    static auto installAppImage(
+        const QString &download, QByteArrayView expected,
+        const QString &destination,
+        const std::function<bool()> &originMatches = [] {
+            return true;
+        })
+    {
+        return MuggyRinoPackageUpdate::installAppImage(
+            download, expected.size(),
+            QCryptographicHash::hash(expected, QCryptographicHash::Sha256),
+            destination, originMatches);
+    }
+
+    static bool finishRestart(MuggyRinoUpdater &updater,
+                              MuggyRinoPackageUpdate::RestartResult result,
+                              QString error = {})
+    {
+        return updater.finishRestart(result, std::move(error));
     }
 
     static void showVerified(MuggyRinoUpdater &updater)
@@ -307,6 +332,152 @@ TEST(MuggyRinoUpdatesUi, SignatureRejectionStillBlocksInstalling)
     MuggyRinoUpdatesUiFixture::finishCheck(updater, std::move(rejection), true);
     EXPECT_EQ(updater.packageStatus(), Status::VerificationFailed);
     EXPECT_FALSE(updater.canRetrySignedCheck());
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::currentDownload(updater), nullptr);
+}
+
+namespace {
+
+bool writeFixture(const QString &path, const QByteArray &bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) &&
+           file.write(bytes) == bytes.size() && file.flush();
+}
+
+QByteArray readFixture(const QString &path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+}  // namespace
+
+TEST(MuggyRinoUpdatesUi, AppImageInstallRetryReusesTheVerifiedFile)
+{
+    using Result = MuggyRinoPackageUpdate::RestartResult;
+    const QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto download = dir.filePath(QStringLiteral("download.AppImage"));
+    const auto destination =
+        dir.filePath(QStringLiteral("install/MuggyRino.AppImage"));
+    const QByteArray expected("verified package bytes");
+    ASSERT_TRUE(writeFixture(download, expected));
+
+    // The install directory is unavailable on the first attempt.
+    const auto failed = MuggyRinoUpdatesUiFixture::installAppImage(
+        download, expected, destination);
+    EXPECT_EQ(failed.result, Result::RetryableFailure);
+    EXPECT_FALSE(failed.message.isEmpty());
+    EXPECT_EQ(readFixture(download), expected);
+    EXPECT_FALSE(QFile::exists(destination));
+
+    ASSERT_TRUE(QDir().mkpath(QFileInfo(destination).absolutePath()));
+    ASSERT_TRUE(writeFixture(destination, "previous installation"));
+    const auto retry = MuggyRinoUpdatesUiFixture::installAppImage(
+        download, expected, destination);
+    EXPECT_EQ(retry.result, Result::Installed);
+    EXPECT_EQ(readFixture(destination), expected);
+    EXPECT_EQ(readFixture(download), expected);
+}
+
+TEST(MuggyRinoUpdatesUi, AppImageInstallRetryBlocksChangedOrMissingFiles)
+{
+    using Result = MuggyRinoPackageUpdate::RestartResult;
+    const QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto download = dir.filePath(QStringLiteral("download.AppImage"));
+    const auto destination = dir.filePath(QStringLiteral("MuggyRino.AppImage"));
+    const QByteArray expected("verified package bytes");
+    auto changed = expected;
+    changed[0] = 'V';
+    ASSERT_TRUE(writeFixture(download, changed));
+    ASSERT_TRUE(writeFixture(destination, "previous installation"));
+
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::installAppImage(download, expected,
+                                                         destination)
+                  .result,
+              Result::VerificationFailed);
+    EXPECT_EQ(readFixture(destination), "previous installation");
+
+    ASSERT_TRUE(QFile::remove(download));
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::installAppImage(download, expected,
+                                                         destination)
+                  .result,
+              Result::VerificationFailed);
+    EXPECT_EQ(readFixture(destination), "previous installation");
+}
+
+TEST(MuggyRinoUpdatesUi,
+     AppImageInstallRetryRechecksTheRunningImageBeforeCommit)
+{
+    using Result = MuggyRinoPackageUpdate::RestartResult;
+    const QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const auto download = dir.filePath(QStringLiteral("download.AppImage"));
+    const auto destination = dir.filePath(QStringLiteral("MuggyRino.AppImage"));
+    const QByteArray expected("verified package bytes");
+    ASSERT_TRUE(writeFixture(download, expected));
+    ASSERT_TRUE(writeFixture(destination, "previous installation"));
+
+    int originChecks = 0;
+    const auto result = MuggyRinoUpdatesUiFixture::installAppImage(
+        download, expected, destination, [&] {
+            return ++originChecks == 1;
+        });
+    EXPECT_EQ(originChecks, 2);
+    EXPECT_EQ(result.result, Result::RetryableFailure);
+    EXPECT_EQ(readFixture(destination), "previous installation");
+    EXPECT_EQ(readFixture(download), expected);
+}
+
+TEST(MuggyRinoUpdatesUi, AppImageInstallRetryOffersInstallWithoutRedownloading)
+{
+    using Result = MuggyRinoPackageUpdate::RestartResult;
+    using Status = MuggyRinoUpdater::PackageStatus;
+    MuggyRinoUpdater updater;
+    QWidget parent;
+    MuggyRinoUpdatesUiFixture::offer(
+        updater, QUrl(QStringLiteral(
+                     "https://github.com/example/MuggyRino/releases/"
+                     "download/v1.42.3/MuggyRino-linux-x86_64.AppImage")));
+    auto *download = MuggyRinoUpdatesUiFixture::prepareDownload(updater);
+    MuggyRinoUpdatesUiFixture::showVerified(updater);
+    updater.showDialog(&parent, false);
+    auto *dialog = parent.findChild<QDialog *>();
+    ASSERT_NE(dialog, nullptr);
+
+    EXPECT_FALSE(MuggyRinoUpdatesUiFixture::finishRestart(
+        updater, Result::RetryableFailure,
+        QStringLiteral("Could not write the replacement AppImage.")));
+    ASSERT_EQ(updater.packageStatus(), Status::InstallPaused);
+    EXPECT_TRUE(updater.hasActivePackage());
+    ASSERT_TRUE(updater.canDownloadPackage());
+    EXPECT_EQ(updater.indicatorText(), QStringLiteral("Retry install"));
+    updater.downloadPackage();
+    EXPECT_EQ(MuggyRinoUpdatesUiFixture::currentDownload(updater), download);
+
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    const auto retry = std::ranges::find_if(buttons, [](const auto *button) {
+        return button->text() == QStringLiteral("Retry install");
+    });
+    ASSERT_NE(retry, buttons.end());
+    for (const auto width : {450, 350})
+    {
+        dialog->resize(width, dialog->height());
+        QApplication::processEvents();
+        EXPECT_TRUE((*retry)->isVisible());
+        EXPECT_TRUE(dialog->rect().contains((*retry)->geometry()));
+    }
+    EXPECT_TRUE(std::ranges::none_of(buttons, [](const auto *button) {
+        return button->isVisible() &&
+               button->text() == QStringLiteral("Retry download");
+    }));
+
+    EXPECT_FALSE(MuggyRinoUpdatesUiFixture::finishRestart(
+        updater, Result::VerificationFailed,
+        QStringLiteral("The saved download has changed.")));
+    EXPECT_EQ(updater.packageStatus(), Status::VerificationFailed);
+    EXPECT_FALSE(updater.hasActivePackage());
     EXPECT_EQ(MuggyRinoUpdatesUiFixture::currentDownload(updater), nullptr);
 }
 

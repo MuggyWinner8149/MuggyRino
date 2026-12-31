@@ -18,7 +18,13 @@ public:
     using Progress = std::function<void(qint64 received, qint64 total)>;
     enum class Failure { Other, Verification };
     using Finished = std::function<void(const QString &error, Failure failure)>;
-    enum class RestartResult { Failed, Installed, Scheduled };
+    enum class RestartResult {
+        Failed,
+        RetryableFailure,
+        VerificationFailed,
+        Installed,
+        Scheduled,
+    };
 
     explicit MuggyRinoPackageUpdate(QObject *parent = nullptr);
     ~MuggyRinoPackageUpdate() override;
@@ -36,6 +42,17 @@ public:
     const QString &errorString() const;
 
 private:
+    friend struct MuggyRinoUpdatesUiFixture;
+
+    struct InstallAttempt {
+        RestartResult result;
+        QString message;
+    };
+
+    static InstallAttempt installAppImage(
+        const QString &download, qint64 size, const QByteArray &digest,
+        const QString &destination, const std::function<bool()> &originMatches);
+
     void readAvailable();
     void downloadFinished();
     void stop(QString error, Failure failure = Failure::Other);

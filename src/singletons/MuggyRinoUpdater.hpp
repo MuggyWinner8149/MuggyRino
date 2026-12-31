@@ -3,6 +3,7 @@
 #pragma once
 
 #include "util/MuggyRinoAttestationCheck.hpp"
+#include "util/MuggyRinoPackageUpdate.hpp"
 
 #include <pajlada/signals/signal.hpp>
 #include <QByteArray>
@@ -19,8 +20,6 @@ class QJsonObject;
 class QWidget;
 
 namespace chatterino {
-
-class MuggyRinoPackageUpdate;
 
 enum class MuggyRinoPackageTarget {
     MacUniversal,
@@ -59,6 +58,7 @@ public:
         Verifying,
         VerificationPaused,
         Ready,
+        InstallPaused,
         Restarting,
         NeedsRelaunch,
         Failed,
@@ -117,6 +117,8 @@ private:
     void finishSignedCheck(MuggyRinoAttestationCheck::Result result,
                            bool retryRequired);
     void resetSignedCheck();
+    bool finishRestart(MuggyRinoPackageUpdate::RestartResult result,
+                       QString error);
 
     enum class SignedCheck { NotChecked, Verified, Unavailable, Rejected };
 

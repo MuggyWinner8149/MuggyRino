@@ -666,6 +666,53 @@ void MuggyRinoPackageUpdate::cancel()
     this->stop({});
 }
 
+MuggyRinoPackageUpdate::InstallAttempt MuggyRinoPackageUpdate::installAppImage(
+    const QString &download, qint64 size, const QByteArray &digest,
+    const QString &destination, const std::function<bool()> &originMatches)
+{
+    const auto originError =
+        tr("The running AppImage could not be verified. Check its location and "
+           "permissions before retrying.");
+    const auto retryIfDownloadIsValid = [&](QString error) -> InstallAttempt {
+        if (!checkPackageFile(download, size, digest))
+        {
+            return {RestartResult::VerificationFailed,
+                    tr("The saved download is missing or has changed. Download "
+                       "it again.")};
+        }
+        return {RestartResult::RetryableFailure, std::move(error)};
+    };
+
+    if (!originMatches())
+    {
+        return retryIfDownloadIsValid(originError);
+    }
+
+    QSaveFile replacement(destination);
+    replacement.setDirectWriteFallback(false);
+    if (!replacement.open(QIODevice::WriteOnly) ||
+        !replacement.setPermissions(QFileInfo(destination).permissions()) ||
+        !checkPackageFile(download, size, digest, &replacement))
+    {
+        // The copy can fail on either side. Keep the staged download only
+        // when it still passes an independent check.
+        return retryIfDownloadIsValid(
+            tr("Could not write the replacement AppImage. %1")
+                .arg(replacement.errorString()));
+    }
+    if (!originMatches())
+    {
+        return {RestartResult::RetryableFailure, originError};
+    }
+    if (!replacement.commit())
+    {
+        return {RestartResult::RetryableFailure,
+                tr("Could not install the update. %1")
+                    .arg(replacement.errorString())};
+    }
+    return {RestartResult::Installed, {}};
+}
+
 MuggyRinoPackageUpdate::RestartResult MuggyRinoPackageUpdate::restart()
 {
 #ifdef Q_OS_LINUX
@@ -675,30 +722,20 @@ MuggyRinoPackageUpdate::RestartResult MuggyRinoPackageUpdate::restart()
         this->error_ = tr("Download the update before restarting.");
         return RestartResult::Failed;
     }
-    if (!sameOrigin(state.origin))
+    auto attempt = installAppImage(state.downloadPath, state.expected,
+                                   state.digest, state.origin.path, [&state] {
+                                       return sameOrigin(state.origin);
+                                   });
+    if (attempt.result != RestartResult::Installed)
     {
-        this->cancel();
-        this->error_ =
-            tr("The AppImage changed before the update could be applied.");
-        return RestartResult::Failed;
+        if (attempt.result == RestartResult::VerificationFailed)
+        {
+            this->cancel();
+        }
+        this->error_ = std::move(attempt.message);
+        return attempt.result;
     }
-    QSaveFile replacement(state.origin.path);
-    replacement.setDirectWriteFallback(false);
-    if (!replacement.open(QIODevice::WriteOnly) ||
-        !replacement.setPermissions(QFileInfo(state.origin.path).permissions()) ||
-        !checkPackageFile(state.downloadPath, state.expected, state.digest, &replacement) ||
-        !sameOrigin(state.origin))
-    {
-        this->error_ = tr("MuggyRino couldn’t prepare a verified replacement AppImage.");
-        return RestartResult::Failed;
-    }
-    const bool committed = replacement.commit();
-    const auto fileError = replacement.errorString();
-    if (!committed)
-    {
-        this->error_ = tr("Could not install the update. %1").arg(fileError);
-        return RestartResult::Failed;
-    }
+
     state.ready = false;
     if (!launchReplacement(state.origin))
     {

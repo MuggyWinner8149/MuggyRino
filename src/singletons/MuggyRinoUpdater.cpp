@@ -278,6 +278,7 @@ bool MuggyRinoUpdater::hasActivePackage() const
            this->packageStatus_ == PackageStatus::Verifying ||
            this->packageStatus_ == PackageStatus::VerificationPaused ||
            this->packageStatus_ == PackageStatus::Ready ||
+           this->packageStatus_ == PackageStatus::InstallPaused ||
            this->packageStatus_ == PackageStatus::Restarting ||
            this->packageStatus_ == PackageStatus::NeedsRelaunch;
 }
@@ -332,6 +333,8 @@ QString MuggyRinoUpdater::indicatorText() const
             return u"Retry verification"_s;
         case PackageStatus::Ready:
             return this->canRestartToApply() ? u"Restart"_s : u"Update ready"_s;
+        case PackageStatus::InstallPaused:
+            return u"Retry install"_s;
         case PackageStatus::Restarting:
             return u"Restarting…"_s;
         case PackageStatus::NeedsRelaunch:
@@ -547,29 +550,48 @@ void MuggyRinoUpdater::openDownloadedPackage()
 
 bool MuggyRinoUpdater::restartToApply()
 {
-    if (this->packageStatus_ != PackageStatus::Ready ||
+    if ((this->packageStatus_ != PackageStatus::Ready &&
+         this->packageStatus_ != PackageStatus::InstallPaused) ||
         !this->canRestartToApply())
     {
         return false;
     }
-    using Result = MuggyRinoPackageUpdate::RestartResult;
     if (!saveWorkspaceBeforeUpdate())
     {
         qWarning("Could not save the optional MuggyRino workspace snapshot.");
     }
     const auto result = this->package_->restart();
-    if (result != Result::Scheduled)
+    return this->finishRestart(result, this->package_->errorString());
+}
+
+bool MuggyRinoUpdater::finishRestart(
+    MuggyRinoPackageUpdate::RestartResult result, QString error)
+{
+    using Result = MuggyRinoPackageUpdate::RestartResult;
+    this->packageMessage_ = std::move(error);
+    switch (result)
     {
-        this->packageStatus_ = result == Result::Installed
-                                   ? PackageStatus::NeedsRelaunch
-                                   : PackageStatus::Failed;
-        this->packageMessage_ = this->package_->errorString();
-        this->changed.invoke();
-        return false;
+        case Result::RetryableFailure:
+            this->packageStatus_ = PackageStatus::InstallPaused;
+            this->packageMessage_.prepend(u"The download is saved. "_s);
+            break;
+        case Result::VerificationFailed:
+            this->resetSignedCheck();
+            this->package_.reset();
+            this->packageStatus_ = PackageStatus::VerificationFailed;
+            break;
+        case Result::Failed:
+            this->packageStatus_ = PackageStatus::Failed;
+            break;
+        case Result::Installed:
+            this->packageStatus_ = PackageStatus::NeedsRelaunch;
+            break;
+        case Result::Scheduled:
+            this->packageStatus_ = PackageStatus::Restarting;
+            break;
     }
-    this->packageStatus_ = PackageStatus::Restarting;
     this->changed.invoke();
-    return true;
+    return result == Result::Scheduled;
 }
 
 QString MuggyRinoUpdater::statusSummary() const
