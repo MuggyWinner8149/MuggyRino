@@ -20,6 +20,10 @@ After publishing, the workflow checks the public GitHub endpoint used by **Check
 
 On Windows, Setup adds a Start menu shortcut. The portable ZIP stores the profile in the extracted folder. On Linux, make the AppImage executable before opening it. If the desktop cannot mount the AppImage, run it with `--appimage-extract-and-run`.
 
+MuggyRino moves YouTube and TikTok logins saved in existing settings into the system credential store. Windows protects these entries with the current Windows account. On Linux, use a desktop session with an unlocked Secret Service keyring. Keep the entire portable folder when moving it on the same system. Reconnect accounts when moving to a different system or if an older login could not be associated with the current profile.
+
+New settings backups and exports omit the old YouTube and TikTok credentials. A backup made before this change can still contain them. Keep such copies private.
+
 Clients built with the correct public MuggyRino feed can discover a newer release and download the matching asset. The workflow's `updateRepository` input lets a manual build target that feed for testing. Users of a build without a feed need to install a feed-enabled package once. Test upgrades and profile retention on all supported platforms against an earlier feed-enabled build. Windows Authenticode signing uses a separate publisher certificate or signing service. Until that is set up, Windows can show an unknown-publisher prompt for the generated installer.
 
 The update button shows download progress and the target version on hover. Hiding the card leaves the download running. Cancel or quit to discard a download in progress. MuggyRino checks the package size and SHA-256 before offering the next action. AppImages that can be replaced in place offer **Restart now**. Windows Setup, portable archives, and Mac disk images open for installation after the download.

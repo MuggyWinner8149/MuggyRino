@@ -1,6 +1,7 @@
 #include "util/SettingsTransfer.hpp"
 
 #include "singletons/Settings.hpp"
+#include "util/Backup.hpp"
 #include "util/CombinePath.hpp"
 
 #include <pajlada/settings/signalargs.hpp>
@@ -143,7 +144,9 @@ bool isValidTargetJson(const QString &target, const QJsonValue &value)
 ExpectedStr<void> writeFile(const QString &path, const QByteArray &contents)
 {
     QSaveFile file(path);
+    file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) ||
+        !file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner) ||
         file.write(contents) != contents.size() || !file.commit())
     {
         return makeUnexpected(QStringLiteral("Couldn't write %1.").arg(path));
@@ -638,7 +641,12 @@ ExpectedStr<void> stageFiles(const QString &settingsDirectory,
             it.key() + u'.' +
             QUuid::createUuid().toString(QUuid::WithoutBraces) +
             QStringLiteral(".pending");
-        auto write = writeFile(combinePath(staging, stagedName), it.value());
+        auto contents = it.key() == QStringLiteral("settings.json")
+                            ? backup::settingsSnapshot(it.value())
+                            : ExpectedStr<QByteArray>(it.value());
+        auto write = contents
+                         ? writeFile(combinePath(staging, stagedName), *contents)
+                         : ExpectedStr<void>(makeUnexpected(contents.error()));
         if (!write)
         {
             for (const auto &created : newlyStagedFiles)
@@ -1549,6 +1557,7 @@ bool applyPendingRestore(const QString &settingsDirectory,
         QString targetPath;
         QString rescuePath;
         bool targetExisted = false;
+        std::optional<QByteArray> originalSettings;
     };
     QVector<Rescue> rescues;
     rescues.reserve(pending.size());
@@ -1564,12 +1573,39 @@ bool applyPendingRestore(const QString &settingsDirectory,
             .rescuePath = targetPath + QStringLiteral(".rescue-") + stamp,
             .targetExisted = QFileInfo::exists(targetPath),
         };
-        if (rescue.targetExisted &&
-            !QFile::copy(rescue.targetPath, rescue.rescuePath))
+        bool savedRescue = true;
+        if (rescue.targetExisted && file.target == QStringLiteral("settings.json"))
+        {
+            auto current = readFile(rescue.targetPath);
+            if (!current)
+            {
+                savedRescue = false;
+            }
+            else
+            {
+                // Retain the exact original in memory for rollback, while
+                // the on-disk rescue copy omits reusable credentials.
+                rescue.originalSettings = std::move(*current);
+                const auto snapshot = backup::settingsSnapshot(*rescue.originalSettings);
+                if (!snapshot)
+                {
+                    rescue.rescuePath.clear();
+                }
+                else
+                {
+                    savedRescue = writeFile(rescue.rescuePath, *snapshot).has_value();
+                }
+            }
+        }
+        else if (rescue.targetExisted)
+        {
+            savedRescue = QFile::copy(rescue.targetPath, rescue.rescuePath);
+        }
+        if (!savedRescue)
         {
             for (const auto &created : rescues)
             {
-                if (created.targetExisted)
+                if (created.targetExisted && !created.rescuePath.isEmpty())
                 {
                     QFile::remove(created.rescuePath);
                 }
@@ -1584,7 +1620,13 @@ bool applyPendingRestore(const QString &settingsDirectory,
     {
         const auto &file = pending.at(index);
         const auto &rescue = rescues.at(index);
-        auto write = writeFile(rescue.targetPath, file.contents);
+        auto contents = file.target == QStringLiteral("settings.json")
+                            ? backup::settingsSnapshot(
+                                  file.contents,
+                                  rescue.originalSettings.value_or(QByteArray{}))
+                            : ExpectedStr<QByteArray>(file.contents);
+        auto write = contents ? writeFile(rescue.targetPath, *contents)
+                              : ExpectedStr<void>(makeUnexpected(contents.error()));
         if (!write)
         {
             QString rollbackError;
@@ -1601,7 +1643,9 @@ bool applyPendingRestore(const QString &settingsDirectory,
                     }
                     continue;
                 }
-                auto original = readFile(previous.rescuePath);
+                auto original = previous.originalSettings
+                                    ? ExpectedStr<QByteArray>(*previous.originalSettings)
+                                    : readFile(previous.rescuePath);
                 if (!original ||
                     !writeFile(previous.targetPath, original.value()))
                 {

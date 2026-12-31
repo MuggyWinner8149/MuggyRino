@@ -461,6 +461,8 @@ Settings::Settings(const Modes &modes, const Args &args,
 
     // get global instance of the settings library
     auto settingsInstance = pajlada::Settings::SettingManager::getInstance();
+    settingsInstance->setBackupSnapshot(backup::writeSettingsSnapshot,
+                                        backup::filterClearedCredentials);
 
     if (settingsArgs.isTest)
     {
@@ -494,6 +496,8 @@ Settings::Settings(const Modes &modes, const Args &args,
                         return makeUnexpected("Failed to seek in file");
                     case LoadError::JSONParseError:
                         return makeUnexpected("File contained malformed JSON");
+                    case LoadError::SavingFromTemporaryFileFailed:
+                        return makeUnexpected("Could not save the recovered settings.");
                 }
                 assert(false);
                 return makeUnexpected("Unknown error");

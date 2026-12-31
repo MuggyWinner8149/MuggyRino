@@ -1488,6 +1488,9 @@ target_link_libraries(${LIBRARY_PROJECT} PRIVATE ${CHATTERINO_WEBP_TARGETS})
 
 if(MOLTORINO_YOUTUBE_ACCOUNTS OR MOLTORINO_TIKTOK_ACCOUNTS)
     target_link_libraries(${LIBRARY_PROJECT} PUBLIC keychain::keychain)
+    if(WIN32)
+        target_link_libraries(${LIBRARY_PROJECT} PRIVATE crypt32)
+    endif()
 endif()
 
 target_compile_definitions(${LIBRARY_PROJECT} PUBLIC

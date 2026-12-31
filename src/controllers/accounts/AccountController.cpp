@@ -4,6 +4,7 @@
 
 #include "controllers/accounts/AccountController.hpp"
 
+#include "common/AccountCredentials.hpp"
 #include "controllers/accounts/Account.hpp"
 #include "controllers/accounts/AccountModel.hpp"
 #include "providers/kick/KickAccount.hpp"
@@ -142,6 +143,7 @@ void AccountController::load()
     this->kick.load();
     this->youtube.load();
     this->tiktok.load();
+    accountCredentials().migrateProfile();
 }
 
 AccountModel *AccountController::createModel(QObject *parent)

@@ -115,7 +115,7 @@ if(BUILD_BENCHMARKS)
 endif()
 
 project(chatterino
-    VERSION 1.0.45
+    VERSION 1.0.46
     DESCRIPTION "MuggyRino chat client"
     HOMEPAGE_URL "https://moltorino.com/"
 )
@@ -398,14 +398,16 @@ FetchContent_Declare(
     EXCLUDE_FROM_ALL
     FIND_PACKAGE_ARGS 0.3.0 CONFIG
 )
+include(cmake/PajladaSettingsSafety.cmake)
+muggy_stage_settings_library(MUGGYRINO_SETTINGS_SOURCE_DIR)
 FetchContent_Declare(
     PajladaSettings
-    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/lib/settings
+    SOURCE_DIR "${MUGGYRINO_SETTINGS_SOURCE_DIR}"
     EXCLUDE_FROM_ALL
-    FIND_PACKAGE_ARGS 0.5.1 CONFIG
 )
 
 FetchContent_MakeAvailable(RapidJSON PajladaSignals PajladaSerialize PajladaSettings)
+target_link_libraries(PajladaSettings PRIVATE Qt${MAJOR_QT_VERSION}::Core)
 
 find_package(LRUCache REQUIRED)
 find_package(MagicEnum REQUIRED)

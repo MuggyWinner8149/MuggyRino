@@ -109,18 +109,34 @@ RestoreBackupsDialog::RestoreBackupsDialog(backup::FileData fileData,
             qCDebug(chatterinoSettings)
                 << "Copying" << stdPathToQString(data->path) << "to"
                 << stdPathToQString(data->dstPath);
-            if (!std::filesystem::copy_file(
-                    data->path, data->dstPath,
-                    std::filesystem::copy_options::overwrite_existing, ec))
+            QString error;
+            if (this->fileData.fileName == u"settings.json")
+            {
+                const auto result = backup::restoreSettingsBackup(*data);
+                if (!result)
+                {
+                    error = result.error();
+                }
+            }
+            else if (!std::filesystem::copy_file(
+                         data->path, data->dstPath,
+                         std::filesystem::copy_options::overwrite_existing, ec))
+            {
+                error = QString::fromStdString(ec.message());
+            }
+            if (!error.isEmpty())
             {
                 retry = QMessageBox::critical(
                             this, "Failed to restore file",
                             u"Failed to copy '%1' to '%2': %3"_s.arg(
                                 stdPathToQString(data->path),
-                                stdPathToQString(data->dstPath),
-                                QString::fromStdString(ec.message())),
+                                stdPathToQString(data->dstPath), error),
                             QMessageBox::Retry | QMessageBox::Ok) ==
                         QMessageBox::Retry;
+                if (!retry)
+                {
+                    return;
+                }
             }
         }
 

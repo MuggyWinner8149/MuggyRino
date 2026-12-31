@@ -45,10 +45,10 @@ jobs:
             -DCMAKE_PREFIX_PATH="$MOLTORINO_VIDEO_PREFIX;$Qt6_DIR/lib/cmake" \
             -DMOLTORINO_MEDIA_TOOLS_DIR="$MOLTORINO_VIDEO_PREFIX/support/media"
           cmake --build build-ui --target chatterino-test --parallel 4
-      - name: Open and scroll a narrow chat, restore tabs, and check update controls
+      - name: Test chat layout, update controls, and settings recovery
         run: >-
           ctest --test-dir build-ui --no-tests=error --output-on-failure --timeout 40
-          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|SplitReadingSpotTest|RoomToolsTest|TestDrive|SetupPack|Updates|MuggyRinoUpdatesUi)\.'
+          -R '^(MuggyRinoJourney|ChannelViewTest|NotebookTabFixture|ReopenClosedChatTest|SplitReadingSpotTest|RoomToolsTest|TestDrive|SetupPack|SettingsStorage|AccountCredentialMigrationTest|Updates|MuggyRinoUpdatesUi)\.'
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

@@ -14,10 +14,15 @@ public:
     using ReadCallback = std::function<void(ExpectedStr<QString>)>;
     using WriteCallback = std::function<void(ExpectedStr<void>)>;
 
-    static void read(const QString &key, ReadCallback callback);
+    // New provider credentials use the system store. On Windows, whose
+    // Credential Manager has a smaller entry limit, use user-bound DPAPI
+    // blobs in the supplied profile directory.
+    static void read(const QString &key, ReadCallback callback,
+                     const QString &profileDirectory = {});
     static void write(const QString &key, const QString &secret,
-                      WriteCallback callback);
-    static void remove(const QString &key, WriteCallback callback);
+                      WriteCallback callback, const QString &profileDirectory = {});
+    static void remove(const QString &key, WriteCallback callback,
+                       const QString &profileDirectory = {});
 };
 
 }

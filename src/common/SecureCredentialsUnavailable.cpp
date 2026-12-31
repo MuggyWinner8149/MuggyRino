@@ -14,7 +14,7 @@ QString unavailableMessage()
 
 }
 
-void SecureCredentials::read(const QString &, ReadCallback callback)
+void SecureCredentials::read(const QString &, ReadCallback callback, const QString &)
 {
     QTimer::singleShot(0, [callback = std::move(callback)] {
         if (callback)
@@ -25,7 +25,7 @@ void SecureCredentials::read(const QString &, ReadCallback callback)
 }
 
 void SecureCredentials::write(const QString &, const QString &,
-                              WriteCallback callback)
+                              WriteCallback callback, const QString &)
 {
     QTimer::singleShot(0, [callback = std::move(callback)] {
         if (callback)
@@ -35,7 +35,8 @@ void SecureCredentials::write(const QString &, const QString &,
     });
 }
 
-void SecureCredentials::remove(const QString &, WriteCallback callback)
+void SecureCredentials::remove(const QString &, WriteCallback callback,
+                               const QString &)
 {
     QTimer::singleShot(0, [callback = std::move(callback)] {
         if (callback)
