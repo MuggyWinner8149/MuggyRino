@@ -70,7 +70,7 @@ jobs:
           sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
       - name: Download the candidate package
         id: candidate-download
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         if: inputs.candidate
         timeout-minutes: 3
         continue-on-error: true
@@ -78,7 +78,7 @@ jobs:
           name: ${{ matrix.artifact }}
           path: candidate
       - name: Retry the candidate package download
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         if: inputs.candidate && steps.candidate-download.outcome == 'failure'
         timeout-minutes: 3
         with:
