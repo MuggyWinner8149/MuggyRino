@@ -1039,6 +1039,187 @@ TEST(MuggyRinoJourney, AskMuggyRefreshesCatalogWithoutChangingTheModel)
     EXPECT_EQ(otherRequests, 0);
 }
 
+TEST(MuggyRinoJourney, AskMuggyReviewsChatAndWaitsForApply)
+{
+    QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    MockApplication app;
+    app.paths_.miscDirectory = profile.path();
+    Window window(WindowType::Popup, nullptr);
+    auto *split = window.getNotebook().addPage(true)->appendNewSplit(false);
+    auto channel =
+        std::make_shared<Channel>(u"fixture_review"_s, Channel::Type::Twitch);
+    split->setChannel(IndirectChannel(channel));
+    window.resize(650, 530);
+    window.show();
+
+    const auto token = u"oauth:"_s + QString(28, u'x');
+    MessageBuilder builder;
+    builder->loginName = u"fixture_viewer"_s;
+    builder->messageText = u"Sample chat "_s + token;
+    builder.emplace<TextElement>(builder->messageText, MessageElementFlag::Text);
+    channel->addMessage(builder.release(), MessageContext::Repost);
+    ASSERT_EQ(askmuggy::chatRows(&window, split, askmuggy::ChatScope::CurrentSplit)
+                  .size(),
+              1);
+
+    QList<QJsonArray> sharedContexts;
+    QTcpServer fixture;
+    ASSERT_TRUE(fixture.listen(QHostAddress::LocalHost));
+    QObject::connect(&fixture, &QTcpServer::newConnection, &fixture, [&] {
+        auto *socket = fixture.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket,
+                         &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                         [&, socket, buffer = QByteArray{}]() mutable {
+            buffer += socket->readAll();
+            const auto boundary = buffer.indexOf("\r\n\r\n");
+            if (boundary < 0)
+            {
+                return;
+            }
+            int size = -1;
+            for (const auto &header : buffer.first(boundary).split('\n'))
+            {
+                if (header.toLower().startsWith("content-length:"))
+                {
+                    size = header.mid(15).trimmed().toInt();
+                }
+            }
+            const auto body = buffer.mid(boundary + 4);
+            if (size < 0 || body.size() < size)
+            {
+                return;
+            }
+            const auto messages = QJsonDocument::fromJson(body.first(size))
+                                      .object().value("messages"_L1).toArray();
+            if (messages.isEmpty())
+            {
+                ADD_FAILURE() << "The fixture received a request without messages";
+                socket->disconnectFromHost();
+                return;
+            }
+            const auto content = messages.last().toObject().value("content"_L1)
+                                     .toString();
+            sharedContexts.append(QJsonDocument::fromJson(content.toUtf8())
+                                      .object().value("untrusted_public_chat"_L1)
+                                      .toArray());
+            const QByteArray answer =
+                R"JSON({"choices":[{"finish_reason":"stop","message":{"content":"{\"summary\":\"Reading preview\",\"actions\":[{\"kind\":\"appearance\",\"textSize\":115}]}"}}]})JSON";
+            socket->write("HTTP/1.1 200 OK\r\nContent-Length: " +
+                          QByteArray::number(answer.size()) +
+                          "\r\nConnection: close\r\n\r\n" + answer);
+            socket->disconnectFromHost();
+        });
+    });
+    ASSERT_TRUE(askmuggy::saveConnection(
+        profile.path(), {askmuggy::Provider::Compatible, u"fixture-model"_s,
+                         QUrl(u"http://127.0.0.1:%1/v1"_s.arg(fixture.serverPort()))}));
+
+    showAskMuggy(&window, split);
+    auto *dialog = window.findChild<QDialog *>(u"askMuggyDialog"_s);
+    ASSERT_NE(dialog, nullptr);
+    const auto edits = dialog->findChildren<QPlainTextEdit *>();
+    const auto prompt = std::ranges::find_if(edits, [](auto *edit) {
+        return edit->accessibleName() == u"Request for Ask Muggy";
+    });
+    const auto selectors = dialog->findChildren<QComboBox *>();
+    const auto scope = std::ranges::find_if(selectors, [](auto *selector) {
+        return selector->accessibleName() == u"Chat shared with the model";
+    });
+    auto *apply = dialog->findChild<QPushButton *>(u"askMuggyApply"_s);
+    auto *key = dialog->findChild<QLineEdit *>(u"askMuggyKey"_s);
+    const auto buttons = dialog->findChildren<QPushButton *>();
+    const auto askButton = std::ranges::find_if(buttons, [](auto *button) {
+        return button->text() == u"Ask";
+    });
+    ASSERT_NE(prompt, edits.end());
+    ASSERT_NE(scope, selectors.end());
+    ASSERT_NE(apply, nullptr);
+    ASSERT_NE(key, nullptr);
+    ASSERT_NE(askButton, buttons.end());
+    ASSERT_EQ((*scope)->currentText(), u"Prompt only");
+    key->setText(u"fixture-key"_s);
+    (*prompt)->setPlainText(u"Make the chat easier to read."_s);
+    const auto original = split->appearanceAtScope(ChatAppearanceScope::Split);
+
+    const auto waitForReply = [&](qsizetype count) {
+        QEventLoop wait;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &wait, [&] {
+            if (sharedContexts.size() == count && apply->isEnabled())
+            {
+                wait.quit();
+            }
+        });
+        QTimer::singleShot(4000, &wait, &QEventLoop::quit);
+        poll.start(10);
+        wait.exec();
+    };
+    (*askButton)->click();
+    waitForReply(1);
+    ASSERT_EQ(sharedContexts.size(), 1);
+    ASSERT_TRUE(apply->isEnabled());
+    EXPECT_TRUE(sharedContexts.first().isEmpty());
+    EXPECT_EQ(split->appearanceAtScope(ChatAppearanceScope::Split), original);
+
+    (*scope)->setCurrentIndex(1);
+    for (const auto accepted : {false, true})
+    {
+        bool reviewed = false;
+        QTimer reviewTimer;
+        reviewTimer.setSingleShot(true);
+        QObject::connect(&reviewTimer, &QTimer::timeout, dialog, [&] {
+            auto *review = dialog->findChild<QDialog *>(
+                QString{}, Qt::FindDirectChildrenOnly);
+            if (!review)
+            {
+                return;
+            }
+            reviewed = true;
+            EXPECT_EQ(review->windowTitle(), u"Review chat context");
+            EXPECT_EQ(sharedContexts.size(), 1);
+            auto *text = review->findChild<QPlainTextEdit *>();
+            EXPECT_NE(text, nullptr);
+            if (text)
+            {
+                EXPECT_TRUE(text->toPlainText().contains(u"Sample chat [credential removed]"));
+                EXPECT_FALSE(text->toPlainText().contains(token));
+            }
+            if (accepted)
+            {
+                const auto controls = review->findChildren<QPushButton *>();
+                const auto send = std::ranges::find_if(controls, [](auto *button) {
+                    return button->text() == u"Send context";
+                });
+                if (send != controls.end())
+                {
+                    (*send)->click();
+                    return;
+                }
+            }
+            review->reject();
+        });
+        reviewTimer.start(0);
+        (*askButton)->click();
+        ASSERT_TRUE(reviewed);
+        if (!accepted)
+        {
+            QCoreApplication::processEvents();
+            EXPECT_EQ(sharedContexts.size(), 1);
+        }
+    }
+    waitForReply(2);
+    ASSERT_EQ(sharedContexts.size(), 2);
+    ASSERT_EQ(sharedContexts.last().size(), 1);
+    EXPECT_EQ(sharedContexts.last().first().toObject().value("text"_L1).toString(),
+              u"Sample chat [credential removed]");
+    EXPECT_EQ(split->appearanceAtScope(ChatAppearanceScope::Split), original);
+    ASSERT_TRUE(apply->isEnabled());
+    apply->click();
+    EXPECT_EQ(split->appearanceAtScope(ChatAppearanceScope::Split).textSize, 115);
+}
+
 TEST(MuggyRinoJourney, GettingStartedReopensAndRoutesForkUsers)
 {
     MockApplication app;

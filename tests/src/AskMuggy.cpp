@@ -437,6 +437,59 @@ TEST(AskMuggy, ProviderRedirectsNeverForwardThePromptOrCredential)
     EXPECT_FALSE(redirect.hasPendingConnections());
 }
 
+TEST(AskMuggy, FreeProviderQuotaStopsTheRequestWithoutFallback)
+{
+    QTcpServer fixture;
+    ASSERT_TRUE(fixture.listen(QHostAddress::LocalHost));
+    int connections = 0;
+    QObject::connect(&fixture, &QTcpServer::newConnection, &fixture, [&] {
+        ++connections;
+        auto *socket = fixture.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket,
+                         &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+            socket->readAll();
+            socket->write("HTTP/1.1 429 Too Many Requests\r\n"
+                          "Retry-After: 1\r\nContent-Length: 0\r\n"
+                          "Connection: close\r\n\r\n");
+            socket->disconnectFromHost();
+        });
+    });
+
+    const Connection free{Provider::OpenRouter, u"openrouter/free"_s,
+                          defaultEndpoint(Provider::OpenRouter), false, true};
+    auto request = buildRequest(free, u"fixture-key"_s, u"Preview a layout"_s, {});
+    ASSERT_TRUE(request);
+    request->url = QUrl(u"http://127.0.0.1:%1/v1/chat/completions"_s.arg(
+        fixture.serverPort()));
+    QEventLoop wait;
+    QString error;
+    bool replied = false;
+    Client client;
+    client.start(std::move(*request), [&](ExpectedStr<QByteArray> result) {
+        replied = true;
+        EXPECT_FALSE(result);
+        if (!result)
+        {
+            error = result.error();
+        }
+        wait.quit();
+    });
+    QTimer::singleShot(4000, &wait, &QEventLoop::quit);
+    if (!replied)
+    {
+        wait.exec();
+    }
+    ASSERT_TRUE(replied);
+    EXPECT_TRUE(error.contains(u"request or usage limit"));
+    EXPECT_FALSE(client.busy());
+
+    QEventLoop settled;
+    QTimer::singleShot(1250, &settled, &QEventLoop::quit);
+    settled.exec();
+    EXPECT_EQ(connections, 1);
+}
+
 TEST(AskMuggy, DraftsArePlainTextAndNotChatCommands)
 {
     EXPECT_TRUE(parsePlan(

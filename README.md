@@ -6,7 +6,7 @@ A desktop chat app for Twitch, YouTube, Kick, and TikTok. Open chats side by sid
 
 Made by **Marvin**. Idea by **MuggyWinner8149**.
 
-[Download MuggyRino](https://muggywinner8149.github.io/MuggyRino/) · [User guide](README-MuggyRino.md) · [Report a bug](https://github.com/MuggyWinner8149/MuggyRino/issues/new?template=a_make_a_report.yml)
+[Download MuggyRino](https://muggywinner8149.github.io/MuggyRino/) · [User guide](README-MuggyRino.md) · [Report a bug](https://github.com/MuggyWinner8149/MuggyRino/issues/new?template=a_make_a_report.yml) · [Report a security issue](SECURITY.md)
 
 <img src="docs/screenshots/muggyrino-workspace.png" alt="MuggyRino desktop app showing two chat splits in a demo workspace" width="960">
 

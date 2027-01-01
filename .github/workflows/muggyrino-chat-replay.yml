@@ -68,8 +68,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libopengl0 libegl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0
-      - uses: actions/download-artifact@v7
+      - name: Download the candidate package
+        id: candidate-download
+        uses: actions/download-artifact@v7
         if: inputs.candidate
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          name: ${{ matrix.artifact }}
+          path: candidate
+      - name: Retry the candidate package download
+        uses: actions/download-artifact@v7
+        if: inputs.candidate && steps.candidate-download.outcome == 'failure'
+        timeout-minutes: 3
         with:
           name: ${{ matrix.artifact }}
           path: candidate

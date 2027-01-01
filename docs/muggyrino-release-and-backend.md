@@ -18,6 +18,8 @@ Set the repository variable `MUGGYRINO_MAC_PREVIEW=true` to publish the manual M
 
 After publishing, the workflow checks the public GitHub endpoint used by **Check for updates** and confirms that the latest stable release has every verified package. For each public update, push the source and a matching version tag. GitHub Actions handles the packages and release publication from that tag.
 
+After changing Qt or Mac packaging, run **MuggyRino native packages** with the `macos` platform before tagging. It builds the universal DMG and smoke-tests it on Apple silicon and Intel macOS 15. Tagged releases also rehearse upgrades from the previous public version. macOS 12 is the bundle's deployment target. A runtime compatibility check on macOS 12 needs a Mac running that version.
+
 On Windows, Setup adds a Start menu shortcut. The portable ZIP stores the profile in the extracted folder. On Linux, make the AppImage executable before opening it. If the desktop cannot mount the AppImage, run it with `--appimage-extract-and-run`.
 
 MuggyRino moves YouTube and TikTok logins saved in existing settings into the system credential store. Windows protects these entries with the current Windows account. On Linux, use a desktop session with an unlocked Secret Service keyring. Keep the entire portable folder when moving it on the same system. Reconnect accounts when moving to a different system or if an older login could not be associated with the current profile.
