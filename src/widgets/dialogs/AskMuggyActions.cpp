@@ -662,7 +662,7 @@ QJsonArray publicContext(const QList<ChatRow> &rows)
                         {"time"_L1, message.sentAt.toString(Qt::ISODate)},
                         {"text"_L1, message.text}});
     }
-    return result;
+    return sanitizeChatContext(result);
 }
 
 bool jumpToRow(const ChatRow &row)

@@ -18,6 +18,7 @@ namespace {
 using namespace Qt::StringLiterals;
 
 constexpr qsizetype MAX_FRAME = 64 * 1024;
+constexpr qsizetype MAX_PEERS = 2;
 constexpr int WAIT_MS = 2500;
 
 QByteArray frame(const QJsonObject &object)
@@ -127,6 +128,13 @@ McpConnection::McpConnection(QObject *parent)
     connect(&this->server_, &QLocalServer::newConnection, this, [this] {
         while (auto *socket = this->server_.nextPendingConnection())
         {
+            if (this->server_.findChildren<QLocalSocket *>(
+                    QString{}, Qt::FindDirectChildrenOnly).size() > MAX_PEERS)
+            {
+                socket->abort();
+                socket->deleteLater();
+                continue;
+            }
             socket->setReadBufferSize(MAX_FRAME + 1);
             connect(socket, &QLocalSocket::disconnected, socket,
                     &QObject::deleteLater);

@@ -21,14 +21,18 @@
 #include "widgets/splits/SplitContainer.hpp"
 #include "widgets/Window.hpp"
 
+#include <QCheckBox>
 #include <QComboBox>
+#include <QCompleter>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QHash>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
@@ -53,6 +57,13 @@ using namespace Qt::StringLiterals;
 using namespace askmuggy;
 
 constexpr int MAX_HISTORY = 12;
+constexpr qint64 MODEL_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
+
+struct ModelCatalog {
+    QUrl endpoint;
+    QStringList ids;
+    QElapsedTimer lastAttempt;
+};
 
 QLabel *description(const QString &text, QWidget *parent)
 {
@@ -90,7 +101,8 @@ public:
         auto *layout = new QVBoxLayout(this);
         this->tabs_ = new QTabWidget(this);
         this->tabs_->addTab(this->askPage(), u"Ask"_s);
-        this->tabs_->addTab(this->modelsPage(), u"Models"_s);
+        auto *models = this->modelsPage();
+        this->tabs_->addTab(models, u"Models"_s);
         this->tabs_->addTab(this->recipesPage(), u"Recipes"_s);
         this->tabs_->addTab(this->connectPage(), u"Connect"_s);
         layout->addWidget(this->tabs_, 1);
@@ -105,6 +117,13 @@ public:
         this->loadConnection();
         this->loadRecipes();
         this->refreshControls();
+        connect(this->tabs_, &QTabWidget::currentChanged, this,
+                [this, models](int index) {
+                    if (this->tabs_->widget(index) == models)
+                    {
+                        this->listModels(false);
+                    }
+                });
         this->resize(620, 650);
     }
 
@@ -159,7 +178,7 @@ private:
                                 u"Current split · since reading bookmark"_s});
         layout->addWidget(this->scope_);
         layout->addWidget(description(
-            u"Live chat is optional. Review the exact sample before sharing it with a model."_s,
+            u"Live chat is optional. Review what will be shared after MuggyRino hides recognizable credentials."_s,
             page));
 
         auto *askButtons = new QDialogButtonBox(page);
@@ -246,20 +265,31 @@ private:
         auto *form = new QFormLayout;
         form->setRowWrapPolicy(QFormLayout::WrapLongRows);
         this->provider_ = new QComboBox(page);
-        for (int i = 0; i < 5; ++i)
+        for (const auto provider : PROVIDERS)
         {
-            this->provider_->addItem(providerName(static_cast<Provider>(i)));
+            this->provider_->addItem(providerName(provider),
+                                     static_cast<int>(provider));
         }
         this->endpoint_ = new QLineEdit(page);
+        this->endpoint_->setObjectName(u"askMuggyEndpoint"_s);
         this->endpoint_->setMaxLength(512);
         this->endpoint_->setPlaceholderText(u"http://127.0.0.1:11434/v1"_s);
         this->model_ = new QComboBox(page);
+        this->model_->setObjectName(u"askMuggyModel"_s);
         this->model_->setEditable(true);
         this->model_->setInsertPolicy(QComboBox::NoInsert);
+        this->model_->setSizeAdjustPolicy(
+            QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        this->model_->setMinimumContentsLength(18);
+        this->model_->completer()->setCompletionMode(
+            QCompleter::PopupCompletion);
+        this->model_->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+        this->model_->completer()->setFilterMode(Qt::MatchContains);
         this->model_->lineEdit()->setMaxLength(144);
         this->model_->lineEdit()->setPlaceholderText(
             u"Enter a model ID or list models"_s);
         this->key_ = new QLineEdit(page);
+        this->key_->setObjectName(u"askMuggyKey"_s);
         this->key_->setMaxLength(2048);
         this->key_->setEchoMode(QLineEdit::Password);
         this->key_->setPlaceholderText(u"Enter a key to use or save"_s);
@@ -268,6 +298,17 @@ private:
         form->addRow(u"Model"_s, this->model_);
         form->addRow(u"API key"_s, this->key_);
         layout->addLayout(form);
+
+        this->freeModelsOnly_ = new QCheckBox(u"Free models only"_s, page);
+        layout->addWidget(this->freeModelsOnly_);
+        this->openRouterInfo_ = description(
+            u"Use your own OpenRouter key. openrouter/free chooses an available free model for each request. Free quotas come from OpenRouter."_s,
+            page);
+        layout->addWidget(this->openRouterInfo_);
+        this->autoRefreshModels_ =
+            new QCheckBox(u"Refresh the list when opening Models"_s, page);
+        this->autoRefreshModels_->setObjectName(u"askMuggyAutoRefresh"_s);
+        layout->addWidget(this->autoRefreshModels_);
 
         auto *connection = new QDialogButtonBox(page);
         this->listModels_ = connection->addButton(u"List models"_s,
@@ -292,22 +333,34 @@ private:
 
         connect(this->provider_,
                 QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this](int index) {
-                    const auto config = readConnection(
-                        this->profile_, static_cast<Provider>(index));
-                    this->endpoint_->setText(config.endpoint.toString());
-                    this->endpoint_->setReadOnly(config.provider !=
-                                                 Provider::Compatible);
-                    this->model_->clear();
-                    this->model_->setEditText(config.model);
-                    this->key_->clear();
+                [this] {
+                    this->loadModelFields(readConnection(
+                        this->profile_, this->selectedProvider()));
                     this->refreshControls();
+                    this->listModels(false);
                 });
         connect(this->endpoint_, &QLineEdit::textEdited, this, [this] {
             this->key_->clear();
+            this->displayModelCatalog();
         });
         connect(this->listModels_, &QPushButton::clicked, this,
-                &AskMuggyDialog::listModels);
+                [this] { this->listModels(true); });
+        connect(this->freeModelsOnly_, &QCheckBox::clicked, this, [this] {
+            const auto count = this->displayModelCatalog();
+            const auto current = this->connection();
+            if (current.freeOnly && !current.model.isEmpty() &&
+                !isOpenRouterFreeModel(current.model.trimmed()))
+            {
+                this->setStatus(
+                    u"Choose openrouter/free or a model ending in :free before asking."_s);
+            }
+            else if (count > 0)
+            {
+                this->showModelCount(count, current.freeOnly);
+            }
+        });
+        connect(this->autoRefreshModels_, &QCheckBox::clicked, this,
+                [this] { this->listModels(false); });
         connect(save, &QPushButton::clicked, this, [this] {
             if (!getSettings()->isSaveEnabled())
             {
@@ -466,21 +519,90 @@ private:
         return scrollPage(page);
     }
 
+    Provider selectedProvider() const
+    {
+        return static_cast<Provider>(this->provider_->currentData().toInt());
+    }
+
     Connection connection() const
     {
-        return {static_cast<Provider>(this->provider_->currentIndex()),
-                this->model_->currentText(),
-                QUrl(this->endpoint_->text().trimmed(), QUrl::StrictMode)};
+        const auto provider = this->selectedProvider();
+        return {provider, this->model_->currentText(),
+                QUrl(this->endpoint_->text().trimmed(), QUrl::StrictMode),
+                this->autoRefreshModels_->isChecked(),
+                provider == Provider::OpenRouter &&
+                    this->freeModelsOnly_->isChecked()};
+    }
+
+    ExpectedStr<Connection> modelCatalogConnection() const
+    {
+        auto connection = this->connection();
+        connection.model.clear();
+        return validateConnection(std::move(connection), false);
     }
 
     void loadConnection()
     {
         const auto saved = readConnection(this->profile_);
         const QSignalBlocker blocked(this->provider_);
-        this->provider_->setCurrentIndex(static_cast<int>(saved.provider));
+        this->provider_->setCurrentIndex(
+            this->provider_->findData(static_cast<int>(saved.provider)));
+        this->loadModelFields(saved);
+    }
+
+    void loadModelFields(const Connection &saved)
+    {
         this->endpoint_->setText(saved.endpoint.toString());
         this->endpoint_->setReadOnly(saved.provider != Provider::Compatible);
+        this->freeModelsOnly_->setChecked(saved.freeOnly);
+        this->autoRefreshModels_->setChecked(saved.autoRefresh);
+        this->key_->clear();
         this->model_->setEditText(saved.model);
+        this->displayModelCatalog();
+    }
+
+    qsizetype displayModelCatalog()
+    {
+        const auto connection = this->modelCatalogConnection();
+        QStringList models;
+        if (connection)
+        {
+            const auto found =
+                this->modelCatalogs_.constFind(connection->provider);
+            if (found != this->modelCatalogs_.cend() &&
+                found->endpoint == connection->endpoint)
+            {
+                models = found->ids;
+                if (connection->freeOnly)
+                {
+                    models.removeIf([](const QString &model) {
+                        return !isOpenRouterFreeModel(model);
+                    });
+                }
+            }
+        }
+
+        const auto selected = this->model_->currentText();
+        const QSignalBlocker blocked(this->model_);
+        this->model_->clear();
+        this->model_->addItems(models);
+        this->model_->setCurrentIndex(-1);
+        this->model_->setEditText(selected);
+        return models.size();
+    }
+
+    void showModelCount(qsizetype count, bool freeOnly)
+    {
+        if (freeOnly && count == 0)
+        {
+            this->setStatus(
+                u"No free models were listed. You can enter openrouter/free to let OpenRouter choose one."_s);
+            return;
+        }
+        this->setStatus(
+            (freeOnly ? u"Found %1 free model IDs. Type to search."_s
+                      : u"Found %1 model IDs. Type to search."_s)
+                .arg(count));
     }
 
     void loadRecipes()
@@ -523,7 +645,11 @@ private:
         this->undo_->setEnabled(!this->applied_.isEmpty() && !this->working_);
         this->clear_->setEnabled(this->pending_.has_value() && !this->working_);
         this->listModels_->setEnabled(!this->working_);
-        const bool chatGpt = this->connection().provider == Provider::ChatGPT;
+        const auto provider = this->selectedProvider();
+        const bool chatGpt = provider == Provider::ChatGPT;
+        this->freeModelsOnly_->setVisible(provider == Provider::OpenRouter);
+        this->freeModelsOnly_->setEnabled(!this->working_);
+        this->openRouterInfo_->setVisible(provider == Provider::OpenRouter);
         this->key_->setEnabled(!chatGpt);
         this->saveKey_->setVisible(!chatGpt);
         this->forgetKey_->setVisible(!chatGpt);
@@ -671,15 +797,16 @@ private:
             }
             else if (list)
             {
-                const auto models = readModels(connection.provider, *received);
+                auto models = readModels(connection.provider, *received);
                 if (!models)
                 {
                     self->setStatus(models.error());
                 }
                 else
                 {
-                    const auto current =
-                        validateConnection(self->connection(), false);
+                    auto &catalog = self->modelCatalogs_[connection.provider];
+                    catalog.ids = std::move(*models);
+                    const auto current = self->modelCatalogConnection();
                     if (!current || current->provider != connection.provider ||
                         current->endpoint != connection.endpoint)
                     {
@@ -688,16 +815,8 @@ private:
                     }
                     else
                     {
-                        const auto selected = self->model_->currentText();
-                        self->model_->clear();
-                        self->model_->addItems(*models);
-                        if (!selected.isEmpty())
-                        {
-                            self->model_->setEditText(selected);
-                        }
-                        self->setStatus(
-                            u"Found %1 model IDs. Choose one or enter an ID."_s
-                                .arg(models->size()));
+                        self->showModelCount(self->displayModelCatalog(),
+                                             current->freeOnly);
                     }
                 }
             }
@@ -757,7 +876,11 @@ private:
 
         this->setStatus(u"Preparing the connection…"_s);
         this->refreshControls();
-        if (connection.provider == Provider::ChatGPT)
+        if (list && connection.provider == Provider::OpenRouter)
+        {
+            start(QString{});
+        }
+        else if (connection.provider == Provider::ChatGPT)
         {
             this->chatGpt_.accessToken(start);
         }
@@ -772,14 +895,33 @@ private:
         }
     }
 
-    void listModels()
+    void listModels(bool manual)
     {
-        const auto config = validateConnection(this->connection(), false);
-        if (!config)
+        if (this->working_ || this->chatGpt_.busy() ||
+            (!manual && !this->autoRefreshModels_->isChecked()))
         {
-            this->setStatus(config.error());
             return;
         }
+        const auto config = this->modelCatalogConnection();
+        if (!config)
+        {
+            if (manual)
+            {
+                this->setStatus(config.error());
+            }
+            return;
+        }
+        auto &catalog = this->modelCatalogs_[config->provider];
+        if (catalog.endpoint != config->endpoint)
+        {
+            catalog = ModelCatalog{config->endpoint, {}, {}};
+        }
+        if (!manual && catalog.lastAttempt.isValid() &&
+            !catalog.lastAttempt.hasExpired(MODEL_REFRESH_INTERVAL_MS))
+        {
+            return;
+        }
+        catalog.lastAttempt.start();
         this->request(*config, true, {}, {});
     }
 
@@ -793,14 +935,16 @@ private:
             return;
         }
         const auto prompt = this->prompt_->toPlainText().trimmed();
-        if (prompt.isEmpty() || prompt.size() > 4800)
+        const auto checkedPrompt = validatePrompt(prompt);
+        if (!checkedPrompt)
         {
-            this->setStatus(u"Enter a request of up to 4,800 characters."_s);
+            this->setStatus(checkedPrompt.error());
             this->prompt_->setFocus();
             return;
         }
 
         QList<ChatRow> rows;
+        QJsonArray context;
         const auto scope = this->scope_->currentIndex();
         const auto reviewedRoom = roomId(this->split_);
         if (scope > 0)
@@ -817,7 +961,7 @@ private:
             }
 
             // Show the same bounded, de-identified rows that go into the request.
-            const auto sample = publicContext(rows);
+            context = publicContext(rows);
             QDialog review(this);
             review.setWindowTitle(u"Review chat context"_s);
             auto *layout = new QVBoxLayout(&review);
@@ -829,7 +973,7 @@ private:
             auto *text = new QPlainTextEdit(&review);
             text->setReadOnly(true);
             text->setAccessibleName(u"Exact chat context to share"_s);
-            for (const auto &value : sample)
+            for (const auto &value : context)
             {
                 const auto row = value.toObject();
                 text->appendPlainText(u"[%1] %2 · %3 · %4"_s.arg(
@@ -863,8 +1007,8 @@ private:
                 u"The selected chat changed. Review the new context before sending."_s);
             return;
         }
-        const auto context = publicContext(rows);
-        this->request(*config, false, prompt, context, std::move(rows));
+        this->request(*config, false, prompt, std::move(context),
+                      std::move(rows));
     }
 
     void showSample()
@@ -1253,8 +1397,14 @@ private:
         }
         else
         {
-            const auto session = this->mcp_.start([this](Plan plan)
-                                                      -> ExpectedStr<void> {
+            const auto room = roomId(this->split_);
+            const auto session = this->mcp_.start([this, room](Plan plan)
+                                                            -> ExpectedStr<void> {
+                if (roomId(this->split_) != room)
+                {
+                    return makeUnexpected(
+                        u"The selected chat changed. Restart the local connection in your current split."_s);
+                }
                 if (this->working_ || this->pending_)
                 {
                     return makeUnexpected(
@@ -1335,6 +1485,7 @@ private:
     QList<ChatRow> rows_;
     QList<Recipe> storedRecipes_;
     QList<Applied> applied_;
+    QHash<Provider, ModelCatalog> modelCatalogs_;
 
     QTabWidget *tabs_{};
     QLabel *status_{};
@@ -1351,6 +1502,9 @@ private:
     QComboBox *model_{};
     QLineEdit *endpoint_{};
     QLineEdit *key_{};
+    QCheckBox *freeModelsOnly_{};
+    QCheckBox *autoRefreshModels_{};
+    QLabel *openRouterInfo_{};
     QPushButton *listModels_{};
     QPushButton *saveKey_{};
     QPushButton *forgetKey_{};

@@ -17,8 +17,6 @@
 #include <QTemporaryDir>
 #include <QTimer>
 
-#include <array>
-
 using namespace chatterino;
 using namespace chatterino::askmuggy;
 using namespace Qt::StringLiterals;
@@ -68,10 +66,7 @@ TEST(AskMuggy, ValidatesEndpointsAndKeepsCredentialSlotsSeparate)
 
 TEST(AskMuggy, AdaptsProviderRequestsWithoutExposingKeysInPayloads)
 {
-    constexpr auto providers =
-        std::array{Provider::OpenAI, Provider::Claude, Provider::Gemini,
-                   Provider::Compatible, Provider::ChatGPT};
-    for (const auto provider : providers)
+    for (const auto provider : PROVIDERS)
     {
         const Connection connection{provider, u"fixture-model"_s,
                                     defaultEndpoint(provider)};
@@ -94,6 +89,195 @@ TEST(AskMuggy, AdaptsProviderRequestsWithoutExposingKeysInPayloads)
             EXPECT_FALSE(payload.contains("max_output_tokens"_L1));
         }
     }
+}
+
+TEST(AskMuggy, OpenRouterDefaultsToFreeAndDoesNotSendKeysForTheCatalog)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    auto connection = readConnection(dir.path(), Provider::OpenRouter);
+    EXPECT_TRUE(connection.freeOnly);
+    EXPECT_TRUE(connection.autoRefresh);
+    EXPECT_EQ(connection.model, u"openrouter/free"_s);
+    const auto publicCatalog = modelsRequest(connection, u"fixture-key"_s);
+    ASSERT_TRUE(publicCatalog);
+    EXPECT_EQ(publicCatalog->url.toString(),
+              u"https://openrouter.ai/api/v1/models"_s);
+    EXPECT_TRUE(publicCatalog->modelCatalog);
+    EXPECT_EQ(publicCatalog->headers.size(), 1);
+
+    EXPECT_FALSE(buildRequest(connection, {}, u"A reading setup"_s, {}));
+    const auto free = buildRequest(connection, u"fixture-key"_s,
+                                   u"A reading setup"_s, {});
+    ASSERT_TRUE(free);
+    EXPECT_EQ(free->url.toString(),
+              u"https://openrouter.ai/api/v1/chat/completions"_s);
+    const auto body = QJsonDocument::fromJson(free->body).object();
+    EXPECT_EQ(body.value("model"_L1).toString(), connection.model);
+    EXPECT_FALSE(body.contains("models"_L1));
+    EXPECT_FALSE(body.contains("plugins"_L1));
+    const auto maxPrice =
+        body.value("provider"_L1).toObject().value("max_price"_L1).toObject();
+    ASSERT_EQ(maxPrice.size(), 4);
+    for (const auto field : {"prompt"_L1, "completion"_L1, "request"_L1,
+                             "image"_L1})
+    {
+        EXPECT_EQ(maxPrice.value(field).toInt(-1), 0);
+    }
+    EXPECT_FALSE(free->modelCatalog);
+    connection.model = u"~example/text-latest:free"_s;
+    EXPECT_TRUE(isOpenRouterFreeModel(connection.model));
+    EXPECT_TRUE(buildRequest(connection, u"fixture-key"_s,
+                             u"A reading setup"_s, {}));
+
+    connection.model = u"example/text:online:free"_s;
+    EXPECT_FALSE(buildRequest(connection, u"fixture-key"_s,
+                              u"A reading setup"_s, {}));
+    connection.model = u"example/paid"_s;
+    EXPECT_FALSE(buildRequest(connection, u"fixture-key"_s,
+                              u"A reading setup"_s, {}));
+    connection.freeOnly = false;
+    connection.autoRefresh = false;
+    ASSERT_TRUE(saveConnection(dir.path(), connection));
+    const auto saved = readConnection(dir.path());
+    EXPECT_EQ(saved.provider, Provider::OpenRouter);
+    EXPECT_EQ(saved.model, connection.model);
+    EXPECT_FALSE(saved.freeOnly);
+    EXPECT_FALSE(saved.autoRefresh);
+    const auto paid = buildRequest(saved, u"fixture-key"_s,
+                                   u"A reading setup"_s, {});
+    ASSERT_TRUE(paid);
+    EXPECT_FALSE(QJsonDocument::fromJson(paid->body).object().contains(
+        "provider"_L1));
+    const auto other = readConnection(dir.path(), Provider::ChatGPT);
+    EXPECT_EQ(other.provider, Provider::ChatGPT);
+    EXPECT_FALSE(other.autoRefresh);
+}
+
+TEST(AskMuggy, BlocksCredentialPromptsAndRedactsSharedChat)
+{
+    const auto token = u"oauth:"_s + QString(28, u'x');
+    const auto privateKey =
+        u"-----BEGIN RSA PRIVATE KEY-----\nfixture-only\n-----END RSA PRIVATE KEY-----"_s;
+    EXPECT_TRUE(validatePrompt(u"Make chat easier to read."_s));
+    EXPECT_TRUE(validatePrompt(u"اشرح ما الذي يمكنني تغييره"_s));
+    EXPECT_FALSE(validatePrompt(u"Explain this "_s + token));
+    EXPECT_FALSE(validatePrompt(u"password = testpass123"_s));
+    EXPECT_FALSE(validatePrompt(privateKey));
+    EXPECT_FALSE(validatePrompt(u"Changed "_s + u'\u202e' + u"label"_s));
+
+    const Connection local{Provider::Compatible, u"fixture-model"_s,
+                           defaultEndpoint(Provider::Compatible)};
+    EXPECT_FALSE(buildRequest(local, {}, token, {}));
+    const QJsonArray rows{QJsonObject{
+        {"row"_L1, 1},
+        {"room"_L1, "twitch/fixture"},
+        {"text"_L1, u"Found "_s + token + u" and "_s + privateKey},
+        {"private"_L1, "unexpected fixture field"}}};
+    const auto reviewed = sanitizeChatContext(rows);
+    EXPECT_EQ(reviewed.at(0).toObject().value("text"_L1).toString(),
+              u"Found [credential removed] and [credential removed]"_s);
+    EXPECT_EQ(reviewed, sanitizeChatContext(reviewed));
+    const auto request = buildRequest(local, {}, u"Summarize the sample."_s,
+                                      rows);
+    ASSERT_TRUE(request);
+    const auto messages = QJsonDocument::fromJson(request->body)
+                              .object()
+                              .value("messages"_L1)
+                              .toArray();
+    const auto content = messages.last()
+                             .toObject()
+                             .value("content"_L1)
+                             .toString();
+    EXPECT_EQ(QJsonDocument::fromJson(content.toUtf8())
+                  .object()
+                  .value("untrusted_public_chat"_L1)
+                  .toArray(),
+              reviewed);
+    EXPECT_FALSE(request->body.contains(token.toUtf8()));
+    EXPECT_FALSE(request->body.contains("fixture-only"));
+    EXPECT_FALSE(request->body.contains("unexpected fixture field"));
+}
+
+TEST(AskMuggy, RejectsCredentialsInSummariesAndDraftActions)
+{
+    const auto token = u"sk-example-"_s + QString(24, u'x');
+    EXPECT_FALSE(decodePlan(QJsonObject{{"summary"_L1, token},
+                                       {"actions"_L1, QJsonArray{}}}));
+    EXPECT_FALSE(decodePlan(QJsonObject{
+        {"summary"_L1, "A draft"},
+        {"actions"_L1, QJsonArray{QJsonObject{{"kind"_L1, "draft_reply"},
+                                             {"text"_L1, token}}}}}));
+    EXPECT_TRUE(parsePlan(
+        uR"({"summary":"Ask Muggy is ready to help.","actions":[]})"_s));
+}
+
+TEST(AskMuggy, CatalogKeepsModelsBeyondTheFirstThreeHundred)
+{
+    QJsonArray entries;
+    for (int i = 0; i < 520; ++i)
+    {
+        entries.append(QJsonObject{
+            {"id"_L1, u"example/model-%1"_s.arg(i)},
+            {"description"_L1, QString(2200, u'x')}});
+    }
+    entries.append(QJsonObject{{"id"_L1, "~example/late-entry-latest:free"_L1}});
+    entries.append(QJsonObject{{"id"_L1, "~example/late-entry-latest:free"_L1}});
+    entries.append(QJsonObject{{"id"_L1, "invalid model ID"_L1}});
+    const auto catalog =
+        QJsonDocument(QJsonObject{{"data"_L1, entries}})
+            .toJson(QJsonDocument::Compact);
+    ASSERT_GT(catalog.size(), MAX_MODEL_REPLY_BYTES);
+    const auto models = readModels(Provider::OpenRouter, catalog);
+    ASSERT_TRUE(models);
+    EXPECT_EQ(models->size(), 521);
+    EXPECT_TRUE(models->contains(u"~example/late-entry-latest:free"_s));
+    EXPECT_TRUE(models->contains(u"example/model-519"_s));
+
+    QTcpServer server;
+    ASSERT_TRUE(server.listen(QHostAddress::LocalHost));
+    const auto response = QByteArray("HTTP/1.1 200 OK\r\nContent-Length: ") +
+                          QByteArray::number(catalog.size()) +
+                          "\r\nConnection: close\r\n\r\n" + catalog;
+    QObject::connect(&server, &QTcpServer::newConnection, &server,
+                     [&server, &response] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket,
+                         &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                         [socket, &response] {
+            // Consume the request headers before returning the catalog.
+            while (socket->canReadLine())
+            {
+                if (socket->readLine() == "\r\n")
+                {
+                    socket->write(response);
+                    socket->disconnectFromHost();
+                    return;
+                }
+            }
+        });
+    });
+    const Connection local{
+        Provider::Compatible, {},
+        QUrl(u"http://127.0.0.1:%1/v1"_s.arg(server.serverPort()))};
+    auto request = modelsRequest(local, {});
+    ASSERT_TRUE(request);
+    Client client;
+    QEventLoop wait;
+    auto received = ExpectedStr<QByteArray>(
+        makeUnexpected(u"Timed out waiting for the catalog fixture"_s));
+    client.start(std::move(*request), [&](auto result) {
+        received = std::move(result);
+        wait.quit();
+    });
+    QTimer::singleShot(4000, &wait, &QEventLoop::quit);
+    if (client.busy())
+    {
+        wait.exec();
+    }
+    ASSERT_TRUE(received) << received.error();
+    EXPECT_EQ(received->size(), catalog.size());
 }
 
 TEST(AskMuggy, ConsumesOnlyCompleteProviderResponses)

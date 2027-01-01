@@ -65,6 +65,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -80,6 +81,9 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QString>
+#include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTextBlock>
 #include <QTimer>
@@ -942,6 +946,97 @@ TEST(MuggyRinoJourney, AskMuggyAppliesNamedFilterWithoutReplacingExistingOnes)
     EXPECT_TRUE(split->getFilters().contains(applied->addedFilter));
     ASSERT_TRUE(askmuggy::undo(*applied));
     EXPECT_EQ(split->getFilters(), original);
+}
+
+TEST(MuggyRinoJourney, AskMuggyRefreshesCatalogWithoutChangingTheModel)
+{
+    QTemporaryDir profile;
+    ASSERT_TRUE(profile.isValid());
+    MockApplication app;
+    app.paths_.miscDirectory = profile.path();
+    Window window(WindowType::Popup, nullptr);
+
+    int catalogRequests = 0;
+    int otherRequests = 0;
+    QTcpServer server;
+    ASSERT_TRUE(server.listen(QHostAddress::LocalHost));
+    QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        QObject::connect(socket, &QTcpSocket::disconnected, socket,
+                         &QObject::deleteLater);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                         [&, socket] {
+            while (socket->canReadLine())
+            {
+                const auto line = socket->readLine();
+                if (line.startsWith("GET /v1/models "))
+                {
+                    ++catalogRequests;
+                }
+                else if (line.startsWith("GET ") || line.startsWith("POST "))
+                {
+                    ++otherRequests;
+                }
+                if (line == "\r\n")
+                {
+                    const QByteArray body = catalogRequests == 1
+                        ? R"({"data":[{"id":"fixture/first"}]})"
+                        : R"({"data":[{"id":"fixture/new"}]})";
+                    socket->write(
+                        "HTTP/1.1 200 OK\r\nContent-Length: " +
+                        QByteArray::number(body.size()) +
+                        "\r\nConnection: close\r\n\r\n" + body);
+                    socket->disconnectFromHost();
+                    return;
+                }
+            }
+        });
+    });
+    const askmuggy::Connection connection{
+        askmuggy::Provider::Compatible, u"fixture/keep-my-selection"_s,
+        QUrl(u"http://127.0.0.1:%1/v1"_s.arg(server.serverPort())), true};
+    ASSERT_TRUE(askmuggy::saveConnection(profile.path(), connection));
+
+    const auto waitForModel = [](QComboBox *model, const QString &id) {
+        QEventLoop loop;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+            if (model->findText(id) >= 0)
+            {
+                loop.quit();
+            }
+        });
+        QTimer::singleShot(4500, &loop, &QEventLoop::quit);
+        poll.start(10);
+        loop.exec();
+        return model->findText(id) >= 0;
+    };
+
+    for (const auto &id : {u"fixture/first"_s, u"fixture/new"_s})
+    {
+        showAskMuggy(&window, nullptr);
+        auto *dialog = window.findChild<QDialog *>(u"askMuggyDialog"_s);
+        ASSERT_NE(dialog, nullptr);
+        auto *tabs = dialog->findChild<QTabWidget *>();
+        auto *model = dialog->findChild<QComboBox *>(u"askMuggyModel"_s);
+        auto *key = dialog->findChild<QLineEdit *>(u"askMuggyKey"_s);
+        auto *autoRefresh =
+            dialog->findChild<QCheckBox *>(u"askMuggyAutoRefresh"_s);
+        ASSERT_NE(tabs, nullptr);
+        ASSERT_NE(model, nullptr);
+        ASSERT_NE(key, nullptr);
+        ASSERT_NE(autoRefresh, nullptr);
+        EXPECT_TRUE(autoRefresh->isChecked());
+        // A temporary value keeps this loopback test out of the OS keychain.
+        key->setText(u"fixture-key"_s);
+        tabs->setCurrentIndex(1);
+        ASSERT_TRUE(waitForModel(model, id));
+        EXPECT_EQ(model->currentText(), connection.model);
+        dialog->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    EXPECT_EQ(catalogRequests, 2);
+    EXPECT_EQ(otherRequests, 0);
 }
 
 TEST(MuggyRinoJourney, GettingStartedReopensAndRoutesForkUsers)

@@ -11,19 +11,28 @@
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 #include <QUrl>
 
+#include <array>
 #include <optional>
 #include <utility>
 
 namespace chatterino::askmuggy {
 
-enum class Provider { OpenAI, Claude, Gemini, Compatible, ChatGPT };
+enum class Provider { OpenAI, Claude, Gemini, Compatible, ChatGPT, OpenRouter };
+
+// Connection files store these indices. Append new providers to preserve them.
+inline constexpr std::array PROVIDERS{
+    Provider::OpenAI, Provider::Claude,  Provider::Gemini,
+    Provider::Compatible, Provider::ChatGPT, Provider::OpenRouter};
 
 struct Connection {
     Provider provider = Provider::OpenAI;
     QString model;
     QUrl endpoint;
+    bool autoRefresh = false;
+    bool freeOnly = false;
 };
 
 enum class ActionKind {
@@ -50,11 +59,16 @@ struct Request {
     QUrl url;
     QByteArray body;
     QList<std::pair<QByteArray, QByteArray>> headers;
+    bool modelCatalog = false;
 };
+
+inline constexpr qsizetype MAX_MODEL_REPLY_BYTES = 1024 * 1024;
+inline constexpr qsizetype MAX_MODEL_CATALOG_BYTES = 8 * 1024 * 1024;
 
 QString providerName(Provider provider);
 QUrl defaultEndpoint(Provider provider);
 bool needsKey(Provider provider);
+bool isOpenRouterFreeModel(QStringView model);
 ExpectedStr<Connection> validateConnection(Connection connection,
                                            bool requireModel = true);
 QString keySlot(const Connection &connection, const QString &profile);
@@ -62,6 +76,8 @@ QJsonObject encodeConnection(const Connection &connection);
 Connection decodeConnection(const QJsonObject &object);
 
 QString instructions();
+ExpectedStr<void> validatePrompt(const QString &prompt);
+QJsonArray sanitizeChatContext(const QJsonArray &rows);
 ExpectedStr<Plan> parsePlan(QString text);
 ExpectedStr<Plan> decodePlan(const QJsonObject &object);
 QJsonObject encodePlan(const Plan &plan);

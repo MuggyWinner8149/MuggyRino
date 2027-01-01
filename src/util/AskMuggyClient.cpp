@@ -15,7 +15,6 @@ namespace {
 
 using namespace Qt::StringLiterals;
 
-constexpr qsizetype RESPONSE_LIMIT = 1024 * 1024;
 constexpr int TIMEOUT_MS = 45000;
 
 QString requestError(int status)
@@ -23,6 +22,10 @@ QString requestError(int status)
     if (status == 401 || status == 403)
     {
         return u"The provider denied this request. Check the saved key and model access."_s;
+    }
+    if (status == 402)
+    {
+        return u"This request needs provider credits. Check your account or choose a free model."_s;
     }
     if (status == 404)
     {
@@ -77,6 +80,7 @@ void Client::start(Request request, Callback callback)
     }
     this->received_.clear();
     this->callback_ = std::move(callback);
+    this->modelCatalog_ = request.modelCatalog;
     const bool local = QHostAddress(request.url.host()).isLoopback();
     this->network_.setProxy(local ? QNetworkProxy::NoProxy
                                   : QNetworkProxy::DefaultProxy);
@@ -144,6 +148,8 @@ void Client::readAvailable()
     {
         return;
     }
+    const auto limit = this->modelCatalog_ ? MAX_MODEL_CATALOG_BYTES
+                                           : MAX_MODEL_REPLY_BYTES;
     while (this->reply_->bytesAvailable() > 0)
     {
         const auto chunk = this->reply_->read(64 * 1024);
@@ -152,10 +158,11 @@ void Client::readAvailable()
             break;
         }
         this->received_ += chunk;
-        if (this->received_.size() > RESPONSE_LIMIT)
+        if (this->received_.size() > limit)
         {
-            this->finish(makeUnexpected(
-                u"The model response was too large. Try a shorter request."_s));
+            this->finish(makeUnexpected(this->modelCatalog_
+                                            ? u"The model catalog is too large. You can still enter a model ID."_s
+                                            : u"The model response was too large. Try a shorter request."_s));
             return;
         }
     }

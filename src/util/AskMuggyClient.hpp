@@ -36,6 +36,7 @@ private:
     QPointer<QNetworkReply> reply_;
     QByteArray received_;
     Callback callback_;
+    bool modelCatalog_ = false;
 };
 
 }  // namespace chatterino::askmuggy
